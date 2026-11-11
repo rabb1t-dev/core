@@ -1,0 +1,7 @@
+## Interface: 11200
+## Title: RaidBuilder
+## Notes: Seat the bot guild in eight raid groups, save the seating to the server and summon it. /raidbuilder or /rb
+## Author: rabb1t
+## Version: 1.0
+## SavedVariables: RaidBuilderPlan
+RaidBuilder.lua

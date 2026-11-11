@@ -1,0 +1,9 @@
+## Interface: 11200
+## Title: GuildManager
+## Notes: The persistent bot guild: roster, member editing, gear and talent build authoring. /guildmanager or /gman
+## Author: rabb1t
+## Version: 1.0
+TalentData.lua
+Core.lua
+Roster.lua
+Talents.lua
