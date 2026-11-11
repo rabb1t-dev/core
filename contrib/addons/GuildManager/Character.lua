@@ -1,12 +1,9 @@
 -- GuildManager: a guild member's character sheet
 --
--- The client's own character frame, drawn for somebody else: its art, its slot positions, its
--- stat panels and a model in the middle. The stats come from the server, live for a member who
--- is summoned and as last saved for one who is not, because the client only knows its own.
---
--- The model is the member themselves when they are in your group and in sight, which is the only
--- way a 1.12 client can draw another character. Otherwise it is their race and sex, wearing what
--- they have on where the client lets an item be tried on.
+-- The client's own character frame, drawn for somebody else: its art, its slot positions and its
+-- stat panels, with the full stat list in the middle where the client draws its model. The stats
+-- come from the server, live for a member who is summoned and as last saved for one who is not,
+-- because the client only knows its own.
 
 local GM = GuildManager
 
@@ -14,6 +11,7 @@ local Sheet = { name = nil }
 GM.Sheet = Sheet
 
 local sheet = CreateFrame("Frame", "GuildManagerSheet", UIParent)
+Sheet.frame = sheet
 local SLOT_SIZE = 37
 local SLOT_STEP = 41
 
@@ -28,11 +26,6 @@ local SLOT_NAMES = {
     [6] = "Legs", [7] = "Feet", [8] = "Wrist", [9] = "Hands", [10] = "Finger", [11] = "Finger",
     [12] = "Trinket", [13] = "Trinket", [14] = "Back", [15] = "Main Hand", [16] = "Off Hand",
     [17] = "Ranged", [18] = "Tabard",
-}
-
-local RACE_MODEL = {
-    [1] = "Human", [2] = "Orc", [3] = "Dwarf", [4] = "NightElf",
-    [5] = "Scourge", [6] = "Tauren", [7] = "Gnome", [8] = "Troll",
 }
 
 local POWER_NAMES = { [0] = "Mana", [1] = "Rage", [3] = "Energy" }
@@ -50,8 +43,17 @@ local LEFT_STATS = {
     { "Intellect", "int" }, { "Spirit", "spi" }, { "Armor", "armor" },
 }
 local RIGHT_STATS = {
-    { "Attack Power", "ap" }, { "Crit", "crit", "%" }, { "Spell Damage", "spdmg" },
-    { "Healing", "heal" }, { "Spell Crit", "scrit", "%" }, { "Dodge", "dodge", "%" },
+    { "Health", "health" }, { "Mana", "power" }, { "Items worn", "worn" },
+}
+
+-- The middle: two columns of headed sections.
+local CENTER_LEFT = {
+    { "Melee" }, { "Attack Power", "ap" }, { "Crit", "crit", "%" },
+    { "Ranged" }, { "Attack Power", "rap" }, { "Crit", "rcrit", "%" },
+}
+local CENTER_RIGHT = {
+    { "Spell" }, { "Damage", "spdmg" }, { "Healing", "heal" }, { "Crit", "scrit", "%" },
+    { "Defense" }, { "Dodge", "dodge", "%" }, { "Parry", "parry", "%" }, { "Block", "block", "%" },
 }
 
 ----------------------------------------------------------------------------------------------------
@@ -94,22 +96,26 @@ local function SlotButton(slot, x, y)
     return button
 end
 
-local function StatPanel(x, y, width, rows)
-    local panel = CreateFrame("Frame", nil, sheet)
-    panel:SetPoint("TOPLEFT", sheet, "TOPLEFT", x, y)
+-- A row with no key is a section heading.
+local function StatPanel(parent, x, y, width, rows)
+    local panel = CreateFrame("Frame", nil, parent)
+    panel:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
     panel:SetWidth(width)
     panel:SetHeight(table.getn(rows) * 13 + 6)
-    panel:EnableMouse(true)
     panel.labels = {}
     panel.values = {}
     for n = 1, table.getn(rows) do
-        local label = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        label:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -3 - (n - 1) * 13)
-        label:SetText(rows[n][1] .. ":")
-        local value = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        value:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -4, -3 - (n - 1) * 13)
-        value:SetJustifyH("RIGHT")
-        panel.values[n] = value
+        local heading = rows[n][2] == nil
+        local label = panel:CreateFontString(nil, "OVERLAY", heading and "GameFontHighlightSmall" or "GameFontNormalSmall")
+        label:SetPoint("TOPLEFT", panel, "TOPLEFT", heading and 2 or 8, -3 - (n - 1) * 13)
+        label:SetText(heading and rows[n][1] or (rows[n][1] .. ":"))
+        panel.labels[n] = label
+        if not heading then
+            local value = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            value:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -4, -3 - (n - 1) * 13)
+            value:SetJustifyH("RIGHT")
+            panel.values[n] = value
+        end
     end
     panel.rows = rows
     return panel
@@ -161,44 +167,27 @@ local function Build()
     SlotButton(16, 122 + SLOT_SIZE + 5, -386)
     SlotButton(17, 122 + 2 * (SLOT_SIZE + 5), -386)
 
-    local model = CreateFrame("DressUpModel", "GuildManagerSheetModel", sheet)
-    model:SetWidth(233)
-    model:SetHeight(212)
-    model:SetPoint("TOPLEFT", sheet, "TOPLEFT", 66, -76)
-    model:EnableMouse(true)
-    model:SetScript("OnMouseDown", function()
-        this.dragFrom = GetCursorPosition()
-        this.dragFacing = this:GetFacing()
-    end)
-    model:SetScript("OnMouseUp", function() this.dragFrom = nil end)
-    model:SetScript("OnUpdate", function()
-        if this.dragFrom then
-            local x = GetCursorPosition()
-            this:SetFacing(this.dragFacing + (x - this.dragFrom) / 80)
-        end
-    end)
-    sheet.model = model
+    local center = CreateFrame("Frame", nil, sheet)
+    center:SetWidth(233)
+    center:SetHeight(212)
+    center:SetPoint("TOPLEFT", sheet, "TOPLEFT", 66, -76)
+    local shade = center:CreateTexture(nil, "BACKGROUND")
+    shade:SetAllPoints(center)
+    shade:SetTexture(0, 0, 0, 0.55)
+    sheet.center = center
 
-    local function Rotate(texture, x, step)
-        local button = CreateFrame("Button", nil, model)
-        button:SetWidth(35)
-        button:SetHeight(35)
-        button:SetPoint("TOPLEFT", model, "TOPLEFT", x, -3)
-        button:SetNormalTexture("Interface\\Buttons\\UI-Rotation" .. texture .. "-Button-Up")
-        button:SetPushedTexture("Interface\\Buttons\\UI-Rotation" .. texture .. "-Button-Down")
-        button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Round", "ADD")
-        button:SetScript("OnClick", function() model:SetFacing(model:GetFacing() + step) end)
-    end
-    Rotate("Left", 3, -0.4)
-    Rotate("Right", 38, 0.4)
+    sheet.source = center:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    sheet.source:SetPoint("TOP", center, "TOP", 0, -6)
+    sheet.centerLeft = StatPanel(center, 4, -20, 110, CENTER_LEFT)
+    sheet.centerRight = StatPanel(center, 119, -20, 110, CENTER_RIGHT)
 
     sheet.resistances = {}
     for n = 1, table.getn(RESISTANCES) do
         local res = RESISTANCES[n]
-        local frame = CreateFrame("Frame", nil, model)
+        local frame = CreateFrame("Frame", nil, center)
         frame:SetWidth(24)
         frame:SetHeight(24)
-        frame:SetPoint("TOPRIGHT", model, "TOPRIGHT", -3, -4 - (n - 1) * 27)
+        frame:SetPoint("TOPLEFT", center, "TOPLEFT", 39 + (n - 1) * 32, -134)
         frame:EnableMouse(true)
         local icon = frame:CreateTexture(nil, "ARTWORK")
         icon:SetAllPoints(frame)
@@ -215,38 +204,17 @@ local function Build()
         sheet.resistances[n] = frame
     end
 
-    sheet.vitals = model:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    sheet.vitals:SetPoint("BOTTOM", model, "BOTTOM", 0, 4)
-    sheet.note = model:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    sheet.note:SetPoint("BOTTOM", sheet.vitals, "TOP", 0, 4)
-    sheet.note:SetWidth(200)
+    sheet.note = center:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    sheet.note:SetPoint("BOTTOM", center, "BOTTOM", 0, 8)
+    sheet.note:SetWidth(220)
 
-    sheet.leftStats = StatPanel(67, -291, 108, LEFT_STATS)
-    sheet.rightStats = StatPanel(180, -291, 117, RIGHT_STATS)
-    sheet.rightStats:SetScript("OnEnter", function() Sheet:CombatTooltip(this) end)
-    sheet.rightStats:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    sheet.leftStats = StatPanel(sheet, 67, -291, 108, LEFT_STATS)
+    sheet.rightStats = StatPanel(sheet, 180, -291, 117, RIGHT_STATS)
 end
 
 ----------------------------------------------------------------------------------------------------
 -- Drawing it
 ----------------------------------------------------------------------------------------------------
-
-local function UnitFor(name)
-    if UnitName("target") == name then
-        return "target"
-    end
-    for n = 1, 40 do
-        if UnitName("raid" .. n) == name then
-            return "raid" .. n
-        end
-    end
-    for n = 1, 4 do
-        if UnitName("party" .. n) == name then
-            return "party" .. n
-        end
-    end
-    return nil
-end
 
 local function Stat(stats, key, suffix)
     local value = stats and stats[key]
@@ -257,155 +225,6 @@ local function Stat(stats, key, suffix)
         return string.format("%.2f%%", tonumber(value) or 0)
     end
     return value
-end
-
-function Sheet:CombatTooltip(owner)
-    local stats = self.stats
-    if not stats then
-        return
-    end
-    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-    GameTooltip:AddLine("Combat", 1, 1, 1)
-    local lines = {
-        { "Attack power", Stat(stats, "ap") }, { "Ranged attack power", Stat(stats, "rap") },
-        { "Melee crit", Stat(stats, "crit", "%") }, { "Ranged crit", Stat(stats, "rcrit", "%") },
-        { "Spell crit", Stat(stats, "scrit", "%") }, { "Spell damage", Stat(stats, "spdmg") },
-        { "Healing", Stat(stats, "heal") }, { "Dodge", Stat(stats, "dodge", "%") },
-        { "Parry", Stat(stats, "parry", "%") }, { "Block", Stat(stats, "block", "%") },
-    }
-    for n = 1, table.getn(lines) do
-        GameTooltip:AddDoubleLine(lines[n][1], lines[n][2], 1, 0.82, 0, 1, 1, 1)
-    end
-    GameTooltip:Show()
-end
-
-----------------------------------------------------------------------------------------------------
--- Mirrors
---
--- The client composites a character's textures only for a unit it knows, so a member who is not
--- in the world draws as a bare white shape. The server can send this client alone a copy of them,
--- standing out of sight below you, and with guidunit.dll loaded a unit token may be a raw guid,
--- so the model takes the copy directly and nobody's target changes. Without the dll the token
--- resolves to nothing, the first attempt says so, and the sheet stops asking.
-----------------------------------------------------------------------------------------------------
-
-local MIRROR_TIMEOUT = 1.5
-local MIRROR_POLL = 0.1
-
--- name: who; token: the copy's guid as a unit token; state: "asked", "finding", "shown" or
--- "failed"; until: when finding gives up.
-local mirror = nil
-
-local function GuidToken(guid)
-    return string.format("0x00000000%08X", guid)
-end
-
-local function ClearMirror()
-    if mirror and mirror.state ~= "failed" then
-        GM:Send(".raidguild mirror clear")
-    end
-    mirror = nil
-end
-
-local function AskMirror(member)
-    if GM.guidUnitsMissing or not member.guid or member.guid == 0 or UnitAffectingCombat("player") then
-        return
-    end
-    mirror = { name = member.name, token = GuidToken(member.guid), state = "asked" }
-    GM:Send(".raidguild mirror " .. member.name)
-end
-
-GM:Handle("mirror", function(line)
-    local name = GM.Field(line, "name")
-    if not (name and mirror and mirror.name == name and mirror.state == "asked") then
-        return
-    end
-    mirror.state = "finding"
-    mirror["until"] = GetTime() + MIRROR_TIMEOUT
-end)
-
-GM:On("error", function(text)
-    if mirror and mirror.state == "asked" and string.find(text, "'" .. mirror.name .. "'", 1, true) then
-        GM.Trace("mirror refused for " .. mirror.name)
-        mirror.state = "failed"
-    end
-end)
-
-local finder = CreateFrame("Frame")
-finder.next = 0
-finder:SetScript("OnUpdate", function()
-    if not (mirror and mirror.state == "finding") or GetTime() < finder.next then
-        return
-    end
-    finder.next = GetTime() + MIRROR_POLL
-    if not sheet:IsShown() or Sheet.name ~= mirror.name then
-        ClearMirror()
-        return
-    end
-
-    if UnitName(mirror.token) == mirror.name then
-        sheet.model:SetUnit(mirror.token)
-        sheet.model:SetPosition(0, 0, 0)
-        SetPortraitTexture(sheet.portrait, mirror.token)
-        GM.Trace("mirror shown for " .. mirror.name .. " as " .. mirror.token)
-        mirror.state = "shown"
-        Sheet:Draw()
-    elseif GetTime() > mirror["until"] then
-        GM.Trace("mirror token " .. mirror.token .. " resolved to " .. tostring(UnitName(mirror.token)))
-        GM.guidUnitsMissing = true
-        GM:SetStatus("|cffffd060Start the game with GuildLauncher.exe to see offline members textured.|r")
-        ClearMirror()
-    end
-end)
-
-function Sheet:DrawModel(member, gear)
-    local model = sheet.model
-    local unit = member.online and UnitFor(member.name)
-    if unit and UnitIsVisible(unit) then
-        if mirror then
-            ClearMirror()
-        end
-        model:SetUnit(unit)
-        SetPortraitTexture(sheet.portrait, unit)
-        self.modelNote = nil
-        return
-    end
-
-    if mirror and mirror.name ~= member.name then
-        ClearMirror()
-    end
-    if mirror and mirror.state == "shown" then
-        self.modelNote = nil
-        return
-    end
-    if not mirror then
-        AskMirror(member)
-    end
-
-    sheet.portrait:SetTexture(GM.CLASS_ICONS[member.classId] or "Interface\\Icons\\INV_Misc_QuestionMark")
-    local race = RACE_MODEL[member.race]
-    if not race then
-        if model.ClearModel then
-            model:ClearModel()
-        end
-        return
-    end
-    local sex = (member.gender == 1) and "Female" or "Male"
-    model:SetModel("Character\\" .. race .. "\\" .. sex .. "\\" .. race .. sex .. ".mdx")
-    model:SetPosition(0, 0, 0)
-
-    local dressed = false
-    if gear and model.TryOn then
-        for slot = 0, 18 do
-            local item = gear.items[slot]
-            if item and item.id > 0 then
-                if pcall(model.TryOn, model, GM.ItemLink(item.id, item.enchant, item.suffix)) then
-                    dressed = true
-                end
-            end
-        end
-    end
-    self.modelNote = dressed and nil or "Their race and sex; summon them into your group to see them as they are."
 end
 
 function Sheet:Draw()
@@ -443,14 +262,39 @@ function Sheet:Draw()
         end
     end
 
-    local panels = { sheet.leftStats, sheet.rightStats }
-    for p = 1, 2 do
+    local shown = nil
+    if stats and stats.saved then
+        shown = {}
+        for key, value in pairs(stats) do
+            shown[key] = value
+        end
+        if stats.powertype == 1 then
+            shown.power = math.floor((tonumber(stats.power) or 0) / 10)
+        end
+    end
+    if gear then
+        shown = shown or {}
+        local worn = 0
+        for slot = 0, 18 do
+            if gear.items[slot] and gear.items[slot].id > 0 then
+                worn = worn + 1
+            end
+        end
+        shown.worn = worn
+    end
+    sheet.rightStats.labels[2]:SetText((POWER_NAMES[stats and stats.powertype or 0] or "Mana") .. ":")
+
+    local panels = { sheet.leftStats, sheet.rightStats, sheet.centerLeft, sheet.centerRight }
+    for p = 1, table.getn(panels) do
         local panel = panels[p]
         for n = 1, table.getn(panel.rows) do
             local row = panel.rows[n]
-            panel.values[n]:SetText(Stat(stats and stats.saved and stats, row[2], row[3]))
+            if panel.values[n] then
+                panel.values[n]:SetText(Stat(shown, row[2], row[3]))
+            end
         end
     end
+    sheet.portrait:SetTexture(GM.CLASS_ICONS[member.classId] or "Interface\\Icons\\INV_Misc_QuestionMark")
 
     local res = stats and stats.res
     for n = 1, table.getn(sheet.resistances) do
@@ -459,21 +303,15 @@ function Sheet:Draw()
         frame.value:SetText(frame.amount or "")
     end
 
-    if stats and stats.saved then
-        local power = POWER_NAMES[stats.powertype] or "Mana"
-        local amount = tonumber(stats.power) or 0
-        if stats.powertype == 1 then
-            amount = math.floor(amount / 10)
-        end
-        sheet.vitals:SetText("Health " .. (stats.health or "?") .. "   " .. power .. " " .. amount ..
-                             (stats.live and "" or "  |cff888888(last saved)|r"))
+    if stats and stats.live then
+        sheet.source:SetText("Live")
+    elseif stats and stats.saved then
+        sheet.source:SetText("As last saved")
     else
-        sheet.vitals:SetText("")
+        sheet.source:SetText("")
     end
 
-    self:DrawModel(member, gear)
-
-    local note = self.modelNote
+    local note = nil
     if not gear then
         note = "Reading gear..."
     elseif not (stats and stats.saved) then
@@ -522,7 +360,6 @@ end
 
 Build()
 sheet:SetScript("OnShow", function() Sheet:Draw() end)
-sheet:SetScript("OnHide", function() ClearMirror() end)
 
 -- The sheet belongs to the manager: it goes when the manager goes.
 local follower = CreateFrame("Frame")
