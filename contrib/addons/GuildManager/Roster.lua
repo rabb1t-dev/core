@@ -138,6 +138,9 @@ function Roster:Select(name)
     if member and member.provisioned then
         self:RequestGear(member.name)
     end
+    if not GM.Sheet then
+        return
+    end
     if member and GM.frame:IsShown() then
         GM.Sheet:Open(member.name)
     else
@@ -305,7 +308,9 @@ function Roster:DrawGear()
     end
     detail.gearNote:SetText(note)
 
-    GM.Sheet:Draw()
+    if GM.Sheet then
+        GM.Sheet:Draw()
+    end
 end
 
 function Roster:DrawDetail()
@@ -520,6 +525,10 @@ local function BuildDetail()
     detail.sheetButton:SetScript("OnClick", function()
         local member = Selected()
         if not member then
+            return
+        end
+        if not GM.Sheet then
+            GM:SetStatus("The character sheet did not load; restart the game so it reads GuildManager.toc again.")
             return
         end
         if GM.Sheet:IsOpen() then
