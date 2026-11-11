@@ -283,6 +283,7 @@ GM:Handle("member", function(text)
         role = GM.Field(text, "role") or "auto",
         subgroup = tonumber(GM.Field(text, "subgroup") or "") or 0,
         lootgroup = tonumber(GM.Field(text, "lootgroup") or "") or 0,
+        guid = tonumber(GM.Field(text, "guid") or "") or 0,
         provisioned = (tonumber(GM.Field(text, "guid") or "") or 0) ~= 0,
         spec = (spec ~= "-") and spec or nil,
         online = GM.Field(text, "online") == "1",

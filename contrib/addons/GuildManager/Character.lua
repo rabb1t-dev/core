@@ -284,15 +284,21 @@ end
 --
 -- The client composites a character's textures only for a unit it knows, so a member who is not
 -- in the world draws as a bare white shape. The server can send this client alone a copy of them,
--- standing out of sight below you; targeting it by name gives the model a unit to copy, and your
--- own target is put back straight after.
+-- standing out of sight below you, and with guidunit.dll loaded a unit token may be a raw guid,
+-- so the model takes the copy directly and nobody's target changes. Without the dll the token
+-- resolves to nothing, the first attempt says so, and the sheet stops asking.
 ----------------------------------------------------------------------------------------------------
 
-local MIRROR_TIMEOUT = 3
-local MIRROR_POLL = 0.25
+local MIRROR_TIMEOUT = 1.5
+local MIRROR_POLL = 0.1
 
--- name: who; state: "asked", "finding", "shown" or "failed"; until: when finding gives up.
+-- name: who; token: the copy's guid as a unit token; state: "asked", "finding", "shown" or
+-- "failed"; until: when finding gives up.
 local mirror = nil
+
+local function GuidToken(guid)
+    return string.format("0x00000000%08X", guid)
+end
 
 local function ClearMirror()
     if mirror and mirror.state ~= "failed" then
@@ -301,12 +307,12 @@ local function ClearMirror()
     mirror = nil
 end
 
-local function AskMirror(name)
-    if UnitAffectingCombat("player") then
+local function AskMirror(member)
+    if GM.guidUnitsMissing or not member.guid or member.guid == 0 or UnitAffectingCombat("player") then
         return
     end
-    mirror = { name = name, state = "asked" }
-    GM:Send(".raidguild mirror " .. name)
+    mirror = { name = member.name, token = GuidToken(member.guid), state = "asked" }
+    GM:Send(".raidguild mirror " .. member.name)
 end
 
 GM:Handle("mirror", function(line)
@@ -316,7 +322,6 @@ GM:Handle("mirror", function(line)
     end
     mirror.state = "finding"
     mirror["until"] = GetTime() + MIRROR_TIMEOUT
-    mirror.next = 0
 end)
 
 GM:On("error", function(text)
@@ -326,59 +331,30 @@ GM:On("error", function(text)
     end
 end)
 
-local function CopyMirror()
-    local hadTarget = UnitExists("target")
-    local before = UnitName("target")
-    TargetByName(mirror.name)
-    local now = UnitName("target")
-    if now ~= mirror.name then
-        -- A partial match picks somebody else; put the old target back only if it moved.
-        if now ~= before then
-            if hadTarget then
-                TargetLastTarget()
-            else
-                ClearTarget()
-            end
-        end
-        return false
-    end
-
-    sheet.model:SetUnit("target")
-    sheet.model:SetPosition(0, 0, 0)
-    SetPortraitTexture(sheet.portrait, "target")
-    if hadTarget then
-        TargetLastTarget()
-    else
-        ClearTarget()
-    end
-    return true
-end
-
 local finder = CreateFrame("Frame")
+finder.next = 0
 finder:SetScript("OnUpdate", function()
-    if not (mirror and mirror.state == "finding") or GetTime() < mirror.next then
+    if not (mirror and mirror.state == "finding") or GetTime() < finder.next then
         return
     end
+    finder.next = GetTime() + MIRROR_POLL
     if not sheet:IsShown() or Sheet.name ~= mirror.name then
         ClearMirror()
         return
     end
-    if UnitAffectingCombat("player") then
-        return
-    end
-    mirror.next = GetTime() + MIRROR_POLL
 
-    local ok, copied = pcall(CopyMirror)
-    if not ok then
-        GM.Trace("ERROR mirror: " .. tostring(copied))
-        mirror.state = "failed"
-    elseif copied then
-        GM.Trace("mirror shown for " .. mirror.name)
+    if UnitName(mirror.token) == mirror.name then
+        sheet.model:SetUnit(mirror.token)
+        sheet.model:SetPosition(0, 0, 0)
+        SetPortraitTexture(sheet.portrait, mirror.token)
+        GM.Trace("mirror shown for " .. mirror.name .. " as " .. mirror.token)
         mirror.state = "shown"
         Sheet:Draw()
     elseif GetTime() > mirror["until"] then
-        GM.Trace("mirror not found for " .. mirror.name)
-        mirror.state = "failed"
+        GM.Trace("mirror token " .. mirror.token .. " resolved to " .. tostring(UnitName(mirror.token)))
+        GM.guidUnitsMissing = true
+        GM:SetStatus("|cffffd060Start the game with GuildLauncher.exe to see offline members textured.|r")
+        ClearMirror()
     end
 end)
 
@@ -403,7 +379,7 @@ function Sheet:DrawModel(member, gear)
         return
     end
     if not mirror then
-        AskMirror(member.name)
+        AskMirror(member)
     end
 
     sheet.portrait:SetTexture(GM.CLASS_ICONS[member.classId] or "Interface\\Icons\\INV_Misc_QuestionMark")
