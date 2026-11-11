@@ -279,14 +279,131 @@ function Sheet:CombatTooltip(owner)
     GameTooltip:Show()
 end
 
+----------------------------------------------------------------------------------------------------
+-- Mirrors
+--
+-- The client composites a character's textures only for a unit it knows, so a member who is not
+-- in the world draws as a bare white shape. The server can send this client alone a copy of them,
+-- standing out of sight below you; targeting it by name gives the model a unit to copy, and your
+-- own target is put back straight after.
+----------------------------------------------------------------------------------------------------
+
+local MIRROR_TIMEOUT = 3
+local MIRROR_POLL = 0.25
+
+-- name: who; state: "asked", "finding", "shown" or "failed"; until: when finding gives up.
+local mirror = nil
+
+local function ClearMirror()
+    if mirror and mirror.state ~= "failed" then
+        GM:Send(".raidguild mirror clear")
+    end
+    mirror = nil
+end
+
+local function AskMirror(name)
+    if UnitAffectingCombat("player") then
+        return
+    end
+    mirror = { name = name, state = "asked" }
+    GM:Send(".raidguild mirror " .. name)
+end
+
+GM:Handle("mirror", function(line)
+    local name = GM.Field(line, "name")
+    if not (name and mirror and mirror.name == name and mirror.state == "asked") then
+        return
+    end
+    mirror.state = "finding"
+    mirror["until"] = GetTime() + MIRROR_TIMEOUT
+    mirror.next = 0
+end)
+
+GM:On("error", function(text)
+    if mirror and mirror.state == "asked" and string.find(text, "'" .. mirror.name .. "'", 1, true) then
+        GM.Trace("mirror refused for " .. mirror.name)
+        mirror.state = "failed"
+    end
+end)
+
+local function CopyMirror()
+    local hadTarget = UnitExists("target")
+    local before = UnitName("target")
+    TargetByName(mirror.name)
+    local now = UnitName("target")
+    if now ~= mirror.name then
+        -- A partial match picks somebody else; put the old target back only if it moved.
+        if now ~= before then
+            if hadTarget then
+                TargetLastTarget()
+            else
+                ClearTarget()
+            end
+        end
+        return false
+    end
+
+    sheet.model:SetUnit("target")
+    sheet.model:SetPosition(0, 0, 0)
+    SetPortraitTexture(sheet.portrait, "target")
+    if hadTarget then
+        TargetLastTarget()
+    else
+        ClearTarget()
+    end
+    return true
+end
+
+local finder = CreateFrame("Frame")
+finder:SetScript("OnUpdate", function()
+    if not (mirror and mirror.state == "finding") or GetTime() < mirror.next then
+        return
+    end
+    if not sheet:IsShown() or Sheet.name ~= mirror.name then
+        ClearMirror()
+        return
+    end
+    if UnitAffectingCombat("player") then
+        return
+    end
+    mirror.next = GetTime() + MIRROR_POLL
+
+    local ok, copied = pcall(CopyMirror)
+    if not ok then
+        GM.Trace("ERROR mirror: " .. tostring(copied))
+        mirror.state = "failed"
+    elseif copied then
+        GM.Trace("mirror shown for " .. mirror.name)
+        mirror.state = "shown"
+        Sheet:Draw()
+    elseif GetTime() > mirror["until"] then
+        GM.Trace("mirror not found for " .. mirror.name)
+        mirror.state = "failed"
+    end
+end)
+
 function Sheet:DrawModel(member, gear)
     local model = sheet.model
     local unit = member.online and UnitFor(member.name)
     if unit and UnitIsVisible(unit) then
+        if mirror then
+            ClearMirror()
+        end
         model:SetUnit(unit)
         SetPortraitTexture(sheet.portrait, unit)
         self.modelNote = nil
         return
+    end
+
+    if mirror and mirror.name ~= member.name then
+        ClearMirror()
+    end
+    if mirror and mirror.state == "shown" then
+        self.modelNote = nil
+        return
+    end
+    if not mirror then
+        AskMirror(member.name)
     end
 
     sheet.portrait:SetTexture(GM.CLASS_ICONS[member.classId] or "Interface\\Icons\\INV_Misc_QuestionMark")
@@ -429,6 +546,7 @@ end
 
 Build()
 sheet:SetScript("OnShow", function() Sheet:Draw() end)
+sheet:SetScript("OnHide", function() ClearMirror() end)
 
 -- The sheet belongs to the manager: it goes when the manager goes.
 local follower = CreateFrame("Frame")

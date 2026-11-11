@@ -145,6 +145,7 @@ ChatCommand * ChatHandler::getCommandTable()
         { "gear",       SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildGearCommand,       "", nullptr },
         { "rename",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildRenameCommand,     "", nullptr },
         { "retire",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildRetireCommand,     "", nullptr },
+        { "mirror",     SEC_ADMINISTRATOR,      false, &ChatHandler::HandleRaidGuildMirrorCommand,     "", nullptr },
         { "add",        SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildAddCommand,        "", nullptr },
         { "remove",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildRemoveCommand,     "", nullptr },
         { "spec",       SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildSpecCommand,       "", nullptr },

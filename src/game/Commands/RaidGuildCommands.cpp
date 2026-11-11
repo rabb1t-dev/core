@@ -37,12 +37,17 @@
 #include "Maps/CellImpl.h"
 #include "PartyBotAI.h"
 #include "Bag.h"
+#include "UpdateData.h"
+#include "UpdateMask.h"
+#include "Packets/Misc.h"
 
 #include <algorithm>
 #include <cstdarg>
 #include <map>
 #include <mutex>
 #include <sstream>
+
+void RaidGuildClearMirrorsOf(uint32 memberGuid);
 
 namespace
 {
@@ -397,6 +402,9 @@ bool ChatHandler::HandleRaidGuildSummonCommand(char* args)
     uint32 failed = 0;
     for (std::string const& name : names)
     {
+        if (RaidGuildMember const* pMember = sRaidGuildMgr.FindMember(name))
+            RaidGuildClearMirrorsOf(pMember->guid);
+
         if (sRaidGuildMgr.SummonMember(name, pLeader, error))
         {
             summoned++;
@@ -1309,6 +1317,233 @@ bool ChatHandler::HandleRaidGuildGearCommand(char* args)
         lines.push_back(Format("gear name=%s equipped=%u carried=%u", name.c_str(), equipped, uint32(carried.size())));
         ReplyTo(replyGuid, lines);
     });
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mirrors
+//
+// A 1.12 client builds a character's look -- skin, face, hair and gear, composited into one
+// texture -- only for a unit it knows about, so an addon cannot draw a member who is not in the
+// world. A mirror is a create-object message for the member, sent to the one client that asked
+// and to no one else: nothing on the server exists to back it, so nothing moves it, updates it or
+// tells anyone else about it. It stands out of sight below the viewer, and is destroyed again by
+// the next mirror, by clear, and before that member is summoned for real, since the real one
+// would arrive under the same guid.
+// ---------------------------------------------------------------------------------------------
+
+namespace
+{
+    float const RAIDGUILD_MIRROR_DEPTH = 30.0f;
+
+    // Viewer to the member mirrored for them; one each.
+    std::mutex g_mirrorLock;
+    std::map<ObjectGuid, ObjectGuid> g_mirrors;
+
+    void SendMirrorDestroy(Player* pViewer, ObjectGuid member)
+    {
+        auto packet = std::make_unique<WorldPackets::Misc::DestroyObject>();
+        packet->objectGuid = member;
+        pViewer->GetSession()->SendPacket(std::move(packet));
+    }
+
+    void SetByte(std::vector<uint32>& values, uint32 index, uint32 offset, uint32 value)
+    {
+        values[index] = (values[index] & ~(0xFFu << (offset * 8))) | ((value & 0xFF) << (offset * 8));
+    }
+
+    void SetFloat(std::vector<uint32>& values, uint32 index, float value)
+    {
+        memcpy(&values[index], &value, sizeof(float));
+    }
+}
+
+void RaidGuildClearMirrorsOf(uint32 memberGuid)
+{
+    ObjectGuid const member(HIGHGUID_PLAYER, memberGuid);
+    std::vector<ObjectGuid> viewers;
+    {
+        std::lock_guard<std::mutex> lock(g_mirrorLock);
+        for (auto itr = g_mirrors.begin(); itr != g_mirrors.end();)
+        {
+            if (itr->second == member)
+            {
+                viewers.push_back(itr->first);
+                itr = g_mirrors.erase(itr);
+            }
+            else
+                ++itr;
+        }
+    }
+
+    for (ObjectGuid const& viewer : viewers)
+        if (Player* pViewer = ObjectAccessor::FindPlayer(viewer))
+            SendMirrorDestroy(pViewer, member);
+}
+
+// .raidguild mirror <name|clear>
+// Shows the typing character's client a copy of a member who is not in the world, standing out
+// of sight below them, so an addon can draw it. Replies "mirror name=", or "mirror cleared=1".
+bool ChatHandler::HandleRaidGuildMirrorCommand(char* args)
+{
+    Player* pViewer = GetSession() ? GetSession()->GetPlayer() : nullptr;
+    char* nameStr = ExtractArg(&args);
+    if (!pViewer || !nameStr)
+    {
+        SendSysMessage("Syntax: .raidguild mirror <name|clear>, typed in game");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    ObjectGuid previous;
+    {
+        std::lock_guard<std::mutex> lock(g_mirrorLock);
+        auto itr = g_mirrors.find(pViewer->GetObjectGuid());
+        if (itr != g_mirrors.end())
+        {
+            previous = itr->second;
+            g_mirrors.erase(itr);
+        }
+    }
+    if (!previous.IsEmpty())
+        SendMirrorDestroy(pViewer, previous);
+
+    if (strcmp(nameStr, "clear") == 0)
+    {
+        SendSysMessage("mirror cleared=1");
+        return true;
+    }
+
+    std::string name = nameStr;
+    normalizePlayerName(name);
+    RaidGuildMember const* pMember = sRaidGuildMgr.FindMember(name);
+    if (!pMember || !pMember->IsProvisioned())
+    {
+        PSendSysMessage("RaidGuild: '%s' is not a provisioned roster member.", name.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    if (sRaidGuildMgr.FindSummonedMember(*pMember))
+    {
+        PSendSysMessage("RaidGuild: '%s' is in the world, so there is nothing to mirror.", name.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    std::unique_ptr<QueryResult> result(CharacterDatabase.PQuery(
+        "SELECT `race`, `class`, `gender`, `level`, `skin`, `face`, `hair_style`, `hair_color`, `facial_hair`"
+        " FROM `characters` WHERE `guid` = %u", pMember->guid));
+    if (!result)
+    {
+        PSendSysMessage("RaidGuild: '%s' has no character row.", name.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    Field* fields = result->Fetch();
+    uint8 const race = fields[0].GetUInt8();
+    uint8 const classId = fields[1].GetUInt8();
+    uint8 const gender = fields[2].GetUInt8() & 1;
+
+    PlayerInfo const* pInfo = sObjectMgr.GetPlayerInfo(race, classId);
+    if (!pInfo)
+    {
+        PSendSysMessage("RaidGuild: '%s' is a race and class pair with no player info.", name.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    ObjectGuid const guid(HIGHGUID_PLAYER, pMember->guid);
+    uint32 const displayId = gender ? pInfo->displayId_f : pInfo->displayId_m;
+    uint8 const powerType = classId == CLASS_WARRIOR ? POWER_RAGE : classId == CLASS_ROGUE ? POWER_ENERGY : POWER_MANA;
+
+    std::vector<uint32> values(PLAYER_END, 0);
+    values[OBJECT_FIELD_GUID] = uint32(guid.GetRawValue() & 0xFFFFFFFF);
+    values[OBJECT_FIELD_GUID + 1] = uint32(guid.GetRawValue() >> 32);
+    values[OBJECT_FIELD_TYPE] = TYPEMASK_OBJECT | TYPEMASK_UNIT | TYPEMASK_PLAYER;
+    SetFloat(values, OBJECT_FIELD_SCALE_X, 1.0f);
+    values[UNIT_FIELD_HEALTH] = 100;
+    values[UNIT_FIELD_MAXHEALTH] = 100;
+    values[UNIT_FIELD_LEVEL] = fields[3].GetUInt32();
+    values[UNIT_FIELD_FACTIONTEMPLATE] = Player::GetFactionForRace(race);
+    SetByte(values, UNIT_FIELD_BYTES_0, UNIT_BYTES_0_OFFSET_RACE, race);
+    SetByte(values, UNIT_FIELD_BYTES_0, UNIT_BYTES_0_OFFSET_CLASS, classId);
+    SetByte(values, UNIT_FIELD_BYTES_0, UNIT_BYTES_0_OFFSET_GENDER, gender);
+    SetByte(values, UNIT_FIELD_BYTES_0, UNIT_BYTES_0_OFFSET_POWER_TYPE, powerType);
+    SetFloat(values, UNIT_FIELD_BOUNDINGRADIUS, 0.389f);
+    SetFloat(values, UNIT_FIELD_COMBATREACH, 1.5f);
+    values[UNIT_FIELD_DISPLAYID] = displayId;
+    values[UNIT_FIELD_NATIVEDISPLAYID] = displayId;
+    SetByte(values, PLAYER_BYTES, PLAYER_BYTES_OFFSET_SKIN_ID, fields[4].GetUInt8());
+    SetByte(values, PLAYER_BYTES, PLAYER_BYTES_OFFSET_FACE_ID, fields[5].GetUInt8());
+    SetByte(values, PLAYER_BYTES, PLAYER_BYTES_OFFSET_HAIR_STYLE_ID, fields[6].GetUInt8());
+    SetByte(values, PLAYER_BYTES, PLAYER_BYTES_OFFSET_HAIR_COLOR_ID, fields[7].GetUInt8());
+    SetByte(values, PLAYER_BYTES_2, PLAYER_BYTES_2_OFFSET_FACIAL_STYLE, fields[8].GetUInt8());
+    SetByte(values, PLAYER_BYTES_2, PLAYER_BYTES_2_OFFSET_UNK1, 0xEE);
+    SetByte(values, PLAYER_BYTES_2, PLAYER_BYTES_2_OFFSET_REST_STATE, REST_STATE_NORMAL);
+    SetByte(values, PLAYER_BYTES_3, PLAYER_BYTES_3_OFFSET_GENDER_AND_INEBRIATION, gender);
+
+    std::unique_ptr<QueryResult> items(CharacterDatabase.PQuery(
+        "SELECT ci.`slot`, ci.`item_id`, ii.`enchantments`, ii.`random_property_id`"
+        " FROM `character_inventory` ci JOIN `item_instance` ii ON ii.`guid` = ci.`item_guid`"
+        " WHERE ci.`guid` = %u AND ci.`bag` = 0 AND ci.`slot` < %u", pMember->guid, uint32(EQUIPMENT_SLOT_END)));
+    uint32 shown = 0;
+    if (items)
+    {
+        do
+        {
+            Field* item = items->Fetch();
+            uint32 const slot = item[0].GetUInt32();
+            uint32 const base = PLAYER_VISIBLE_ITEM_1_0 + slot * MAX_VISIBLE_ITEM_OFFSET;
+            values[base] = item[1].GetUInt32();
+            values[base + 1 + PERM_ENCHANTMENT_SLOT] = uint32(strtoul(item[2].GetCppString().c_str(), nullptr, 10));
+            values[PLAYER_VISIBLE_ITEM_1_PROPERTIES + slot * MAX_VISIBLE_ITEM_OFFSET] = uint16(item[3].GetInt32());
+            shown++;
+        }
+        while (items->NextRow());
+    }
+
+    UpdateMask mask;
+    mask.SetCount(PLAYER_END);
+    for (uint32 i = 0; i < PLAYER_END; ++i)
+        if (values[i])
+            mask.SetBit(i);
+
+    // Laid out as Object::BuildCreateUpdateBlockForPlayer writes a player seen by somebody else:
+    // living, positioned, no victim, no transport.
+    UpdateData data;
+    ByteBuffer& buf = data.AddUpdateBlockAndGetBuffer();
+    buf << uint8(UPDATETYPE_CREATE_OBJECT2);
+    buf << guid.WriteAsPacked();
+    buf << uint8(TYPEID_PLAYER);
+    buf << uint8(UPDATEFLAG_ALL | UPDATEFLAG_LIVING | UPDATEFLAG_HAS_POSITION);
+
+    MovementInfo movement;
+    movement.ChangePosition(pViewer->GetPositionX(), pViewer->GetPositionY(),
+        pViewer->GetPositionZ() - RAIDGUILD_MIRROR_DEPTH, pViewer->GetOrientation());
+    movement.UpdateTime(WorldTimer::getMSTime());
+    buf << movement;
+    for (UnitMoveType type : { MOVE_WALK, MOVE_RUN, MOVE_RUN_BACK, MOVE_SWIM, MOVE_SWIM_BACK, MOVE_TURN_RATE })
+        buf << float(baseMoveSpeed[type]);
+    buf << uint32(1);
+
+    buf << uint8(mask.GetBlockCount());
+    buf.append(mask.GetMask(), mask.GetLength());
+    for (uint32 i = 0; i < PLAYER_END; ++i)
+        if (mask.GetBit(i))
+            buf << uint32(values[i]);
+
+    // The name first, so the client can find the copy by it as soon as it arrives.
+    pViewer->GetSession()->SendNameQueryOpcodeFromDB(guid);
+    data.Send(pViewer->GetSession());
+
+    {
+        std::lock_guard<std::mutex> lock(g_mirrorLock);
+        g_mirrors[pViewer->GetObjectGuid()] = guid;
+    }
+
+    PSendSysMessage("mirror name=%s items=%u", name.c_str(), shown);
     return true;
 }
 

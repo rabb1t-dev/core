@@ -733,8 +733,9 @@ local function BuildPanel()
     Talents.classButton:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, -2)
     Talents.classButton:SetScript("OnClick", function() PickClass(this) end)
 
+    local buildCaption = Caption("Build", Talents.classButton, 10)
     Talents.buildButton = GM.Button(panel, "New build", 150)
-    Talents.buildButton:SetPoint("LEFT", Talents.classButton, "RIGHT", 6, 0)
+    Talents.buildButton:SetPoint("LEFT", buildCaption, "RIGHT", 6, 0)
     Talents.buildButton:SetScript("OnClick", function() PickBuild(this) end)
 
     local nameCaption = Caption("Name", Talents.buildButton, 12)
@@ -746,9 +747,7 @@ local function BuildPanel()
     Talents.roleButton:SetPoint("LEFT", roleCaption, "RIGHT", 6, 0)
     Talents.roleButton:SetScript("OnClick", function() PickRole(this) end)
 
-    local weightsCaption = Caption("Stat weights", Talents.roleButton, 8)
     Talents.weightsButton = GM.Button(panel, "", 96)
-    Talents.weightsButton:SetPoint("LEFT", weightsCaption, "RIGHT", 6, 0)
     Talents.weightsButton:SetScript("OnClick", function() PickWeights(this) end)
     Talents.weightsButton.fitsTooltip = true
     Talents.weightsButton:SetScript("OnEnter", function()
@@ -800,7 +799,11 @@ local function BuildPanel()
     end, Talents.deleteButton)
     local save = Action("Save", 70, function() Talents:Save() end, Talents.renameButton)
     local reset = Action("Reset", 60, function() Talents:Reset() end, save)
-    Action("Undo", 60, function() Talents:Undo() end, reset)
+    local undo = Action("Undo", 60, function() Talents:Undo() end, reset)
+
+    Talents.weightsButton:SetPoint("RIGHT", undo, "LEFT", -18, 0)
+    local weightsCaption = GM.Label(panel, "Stat weights", "GameFontNormalSmall")
+    weightsCaption:SetPoint("RIGHT", Talents.weightsButton, "LEFT", -6, 0)
 
     for t = 1, 3 do
         trees[t] = MakeTree(t)
