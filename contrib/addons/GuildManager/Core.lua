@@ -143,6 +143,37 @@ GM.queue = {}
 GM.nextSend = 0
 GM.listenUntil = 0
 
+-- Every command and reply this session, saved on logout or /reload, so what happened in the
+-- client can be read afterwards from WTF\Account\<name>\SavedVariables\GuildManager.lua.
+local TRACE_LIMIT = 400
+GuildManagerTrace = {}
+
+function GM.Trace(text)
+    table.insert(GuildManagerTrace, string.format("%.1f %s", GetTime(), text))
+    if table.getn(GuildManagerTrace) > TRACE_LIMIT then
+        table.remove(GuildManagerTrace, 1)
+    end
+end
+
+local traceReset = CreateFrame("Frame")
+traceReset:RegisterEvent("ADDON_LOADED")
+traceReset:SetScript("OnEvent", function()
+    if arg1 == "GuildManager" then
+        GuildManagerTrace = {}
+        GM.Trace("loaded")
+    end
+end)
+
+-- A handler that fails is reported on the status line rather than left to the client's error
+-- setting, which hides Lua errors by default.
+function GM.Guard(where, fn, a, b)
+    local ok, err = pcall(fn, a, b)
+    if not ok then
+        GM.Trace("ERROR " .. where .. ": " .. tostring(err))
+        GM:SetStatus("|cffff6060GuildManager error in " .. where .. ": " .. tostring(err) .. "|r")
+    end
+end
+
 function GM:Send(command)
     table.insert(self.queue, command)
 end
@@ -156,6 +187,7 @@ sender:SetScript("OnUpdate", function()
     local command = table.remove(GM.queue, 1)
     GM.nextSend = GetTime() + SEND_INTERVAL
     GM.listenUntil = GetTime() + LISTEN_WINDOW
+    GM.Trace("> " .. command)
     SendChatMessage(command, "SAY")
 end)
 
@@ -192,20 +224,28 @@ receiver:SetScript("OnEvent", function()
     end
 
     if string.find(text, "^RaidGuild: ") then
+        GM.Trace("< " .. text)
         GM:Fire("error", text)
-        return
-    end
-
-    if GetTime() > GM.listenUntil then
         return
     end
 
     local word = ReplyPrefix(text)
     local handler = word and GM.handlers[word]
+    if GetTime() > GM.listenUntil then
+        if handler then
+            GM.Trace("< late, ignored: " .. string.sub(text, 1, 60))
+        end
+        return
+    end
+
     if handler then
         -- Each reply keeps the window open, so a long list is not cut off part way through.
         GM.listenUntil = GetTime() + LISTEN_WINDOW
-        handler(text)
+        if word ~= "member" and word ~= "buildinfo" and word ~= "buildweights" and word ~= "gearitem" and
+           word ~= "carried" then
+            GM.Trace("< " .. string.sub(text, 1, 90))
+        end
+        GM.Guard(word, handler, text)
     end
 end)
 
@@ -415,6 +455,45 @@ function GM.Button(parent, text, width, height)
     return button
 end
 
+local function ShowFullText()
+    if this.fullText then
+        GameTooltip:SetOwner(this, "ANCHOR_RIGHT")
+        GameTooltip:SetText(this.fullText, 1, 1, 1)
+        GameTooltip:Show()
+    end
+end
+
+-- Sets a button's text, cut short with "..." when it would run past the button's edges, and
+-- shows the whole of it on mouseover when it was cut.
+function GM.FitText(button, text)
+    button:SetText(text)
+    button.fullText = nil
+    local label = button:GetFontString()
+    local room = button:GetWidth() - 16
+    if not label or label:GetStringWidth() <= room then
+        return
+    end
+
+    local _, _, colour = string.find(text, "^(|c%x%x%x%x%x%x%x%x)")
+    local plain = string.gsub(string.gsub(text, "|c%x%x%x%x%x%x%x%x", ""), "|r", "")
+    local length = string.len(plain)
+    while length > 1 do
+        length = length - 1
+        local short = string.sub(plain, 1, length) .. "..."
+        button:SetText(colour and (colour .. short .. "|r") or short)
+        if label:GetStringWidth() <= room then
+            break
+        end
+    end
+
+    button.fullText = plain
+    if not button.fitsTooltip then
+        button.fitsTooltip = true
+        button:SetScript("OnEnter", ShowFullText)
+        button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+end
+
 function GM.Label(parent, text, font)
     local label = parent:CreateFontString(nil, "OVERLAY", font or "GameFontHighlightSmall")
     label:SetJustifyH("LEFT")
@@ -476,7 +555,7 @@ end
 
 local function BuildPicker()
     picker = CreateFrame("Frame", "GuildManagerPicker", UIParent)
-    picker:SetWidth(210)
+    picker:SetWidth(260)
     picker:SetFrameStrata("FULLSCREEN_DIALOG")
     picker:SetBackdrop(GM.BACKDROP)
     picker:EnableMouse(true)
@@ -488,7 +567,7 @@ local function BuildPicker()
 
     for n = 1, PICKER_ROWS do
         local button = CreateFrame("Button", nil, picker)
-        button:SetWidth(194)
+        button:SetWidth(244)
         button:SetHeight(17)
         button:SetPoint("TOPLEFT", picker, "TOPLEFT", 8, -(6 + (n - 1) * 17))
         local highlight = button:CreateTexture(nil, "HIGHLIGHT")
@@ -496,6 +575,8 @@ local function BuildPicker()
         highlight:SetTexture(1, 1, 1, 0.15)
         local label = button:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         label:SetPoint("LEFT", button, "LEFT", 2, 0)
+        label:SetWidth(240)
+        label:SetHeight(17)
         label:SetJustifyH("LEFT")
         button.label = label
 
@@ -505,7 +586,8 @@ local function BuildPicker()
             local value = this.value
             GM.HidePicker()
             if action and value ~= nil then
-                action(value)
+                GM.Trace("picked " .. tostring(value))
+                GM.Guard("menu choice", action, value)
             end
         end)
         picker.buttons[n] = button
@@ -685,7 +767,8 @@ local function BuildWindow()
     local frame = CreateFrame("Frame", "GuildManagerFrame", UIParent)
     frame:SetWidth(800)
     frame:SetHeight(560)
-    frame:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
+    -- Left of centre, to leave room beside it for the character sheet.
+    frame:SetPoint("CENTER", UIParent, "CENTER", -180, 20)
     frame:SetBackdrop({
         bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
         edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",

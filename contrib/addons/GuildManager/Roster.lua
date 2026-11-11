@@ -14,21 +14,8 @@ local LIST_WIDTH = 330
 local LIST_ROWS = 19
 local ROW_HEIGHT = 20
 
--- Paper doll slot art for an empty slot, by the server's equipment slot number.
-local SLOT_ART = {
-    [0] = "Head", [1] = "Neck", [2] = "Shoulder", [3] = "Shirt", [4] = "Chest", [5] = "Waist",
-    [6] = "Legs", [7] = "Feet", [8] = "Wrists", [9] = "Hands", [10] = "Finger", [11] = "Finger",
-    [12] = "Trinket", [13] = "Trinket", [14] = "Chest", [15] = "MainHand", [16] = "SecondaryHand",
-    [17] = "Ranged", [18] = "Tabard", [19] = "Bag", [20] = "Bag", [21] = "Bag", [22] = "Bag",
-}
-local SLOT_NAMES = {
-    [0] = "Head", [1] = "Neck", [2] = "Shoulder", [3] = "Shirt", [4] = "Chest", [5] = "Waist",
-    [6] = "Legs", [7] = "Feet", [8] = "Wrist", [9] = "Hands", [10] = "Finger", [11] = "Finger",
-    [12] = "Trinket", [13] = "Trinket", [14] = "Back", [15] = "Main Hand", [16] = "Off Hand",
-    [17] = "Ranged", [18] = "Tabard", [19] = "Bag", [20] = "Bag", [21] = "Bag", [22] = "Bag",
-}
-local CARRIED_SLOTS = 36
-
+local CARRIED_COLUMNS = 11
+local CARRIED_SLOTS = CARRIED_COLUMNS * 6
 local FILTERS = {
     { key = "all",      text = "Everyone" },
     { key = "here",     text = "Summoned" },
@@ -151,6 +138,11 @@ function Roster:Select(name)
     if member and member.provisioned then
         self:RequestGear(member.name)
     end
+    if member and GM.frame:IsShown() then
+        GM.Sheet:Open(member.name)
+    else
+        GM.Sheet:SetMember(nil)
+    end
 end
 
 function Roster:RequestGear(name)
@@ -184,6 +176,41 @@ GM:Handle("carried", function(text)
         id = tonumber(GM.Field(text, "item") or "") or 0,
         count = tonumber(GM.Field(text, "count") or "") or 1,
     })
+end)
+
+-- Stats arrive as two lines of key=value; numbers stay strings except the ones drawn as such.
+local function ReadStats(pending, text)
+    pending.stats = pending.stats or {}
+    for key, value in string.gfind(text, " (%l+)=(%S+)") do
+        if key ~= "name" then
+            pending.stats[key] = value
+        end
+    end
+    local stats = pending.stats
+    stats.live = stats.live == "1" or stats.live == true
+    stats.saved = stats.saved == "1" or stats.saved == true
+    stats.powertype = tonumber(stats.powertype or "") or stats.powertype
+    if type(stats.res) == "string" then
+        local res = {}
+        for value in string.gfind(stats.res, "(%-?%d+)") do
+            table.insert(res, tonumber(value))
+        end
+        stats.res = res
+    end
+end
+
+GM:Handle("gearstats", function(text)
+    local name = GM.Lead(text, "name")
+    if name and Roster.pendingGear[name] then
+        ReadStats(Roster.pendingGear[name], text)
+    end
+end)
+
+GM:Handle("gearcombat", function(text)
+    local name = GM.Lead(text, "name")
+    if name and Roster.pendingGear[name] then
+        ReadStats(Roster.pendingGear[name], text)
+    end
 end)
 
 GM:Handle("gear", function(text)
@@ -246,35 +273,39 @@ function Roster:DrawGear()
     local member = Selected()
     local gear = member and self.gear[member.name]
 
-    for slot = 0, 22 do
+    for slot = 19, 22 do
         local item = gear and gear.items[slot]
         SetItem(detail.slots[slot], item and item.id, item and item.enchant, item and item.suffix, nil,
-                "Interface\\PaperDoll\\UI-PaperDoll-Slot-" .. SLOT_ART[slot], SLOT_NAMES[slot] .. " (empty)")
+                "Interface\\PaperDoll\\UI-PaperDoll-Slot-Bag", "Bag slot (empty)")
     end
 
     local carried = gear and gear.carried or {}
     for n = 1, CARRIED_SLOTS do
         local item = carried[n]
         SetItem(detail.carried[n], item and item.id, 0, 0, item and item.count, nil, nil)
-        if item or n <= table.getn(carried) then
+        if item then
             detail.carried[n]:Show()
         else
             detail.carried[n]:Hide()
         end
     end
 
+    local note = ""
     if not member then
-        detail.gearNote:SetText("")
+        note = ""
     elseif not member.provisioned then
-        detail.gearNote:SetText("No character yet, so no gear.")
+        note = "No character yet, so nothing carried."
     elseif not gear then
-        detail.gearNote:SetText("Reading gear...")
+        note = "Reading..."
     else
         local extra = table.getn(carried) - CARRIED_SLOTS
-        detail.gearNote:SetText("Carrying " .. table.getn(carried) .. " kinds of item" ..
-                                ((extra > 0) and (", " .. extra .. " not shown") or "") ..
-                                (member.online and "" or "  |cff888888(as last saved)|r"))
+        note = table.getn(carried) .. " kinds of item" ..
+               ((extra > 0) and (", " .. extra .. " more not shown") or "") ..
+               (member.online and "" or "  |cff888888(as of the last save)|r")
     end
+    detail.gearNote:SetText(note)
+
+    GM.Sheet:Draw()
 end
 
 function Roster:DrawDetail()
@@ -292,9 +323,9 @@ function Roster:DrawDetail()
     detail.title:SetText(GM.ClassText(member.classId, member.name))
     detail.subtitle:SetText((race and race.name or "?") .. " " .. (class and class.name or "?") ..
                             "  " .. StatusText(member))
-    detail.roleButton:SetText(GM.ROLE_LABELS[member.role] or member.role)
-    detail.specButton:SetText(member.spec or "Default for role")
-    detail.groupButton:SetText(member.subgroup > 0 and ("Group " .. member.subgroup) or "Any")
+    GM.FitText(detail.roleButton, GM.ROLE_LABELS[member.role] or member.role)
+    GM.FitText(detail.specButton, member.spec or "Default for role")
+    GM.FitText(detail.groupButton, member.subgroup > 0 and ("Group " .. member.subgroup) or "Any")
     detail.renameBox:SetText("")
 
     if member.online then
@@ -410,30 +441,30 @@ local function BuildDetail()
     detail.subtitle = GM.Label(body, "", "GameFontHighlightSmall")
     detail.subtitle:SetPoint("TOPLEFT", detail.title, "BOTTOMLEFT", 0, -4)
 
-    local function Row(label, y)
+    local function Caption(label, x, y)
         local text = GM.Label(body, label, "GameFontNormalSmall")
-        text:SetPoint("TOPLEFT", body, "TOPLEFT", 14, y)
+        text:SetPoint("TOPLEFT", body, "TOPLEFT", x, y)
         return text
     end
 
-    Row("Role", -56)
-    detail.roleButton = GM.Button(body, "", 130)
-    detail.roleButton:SetPoint("TOPLEFT", body, "TOPLEFT", 90, -52)
+    Caption("Role", 14, -56)
+    detail.roleButton = GM.Button(body, "", 110)
+    detail.roleButton:SetPoint("TOPLEFT", body, "TOPLEFT", 56, -52)
     detail.roleButton:SetScript("OnClick", function() PickRole(this) end)
 
-    Row("Talent build", -80)
-    detail.specButton = GM.Button(body, "", 190)
-    detail.specButton:SetPoint("TOPLEFT", body, "TOPLEFT", 90, -76)
-    detail.specButton:SetScript("OnClick", function() PickBuild(this) end)
-
-    Row("Raid group", -104)
-    detail.groupButton = GM.Button(body, "", 90)
-    detail.groupButton:SetPoint("TOPLEFT", body, "TOPLEFT", 90, -100)
+    Caption("Raid group", 184, -56)
+    detail.groupButton = GM.Button(body, "", 80)
+    detail.groupButton:SetPoint("TOPLEFT", body, "TOPLEFT", 250, -52)
     detail.groupButton:SetScript("OnClick", function() PickGroup(this) end)
 
-    Row("Rename", -128)
+    Caption("Build", 14, -80)
+    detail.specButton = GM.Button(body, "", 274)
+    detail.specButton:SetPoint("TOPLEFT", body, "TOPLEFT", 56, -76)
+    detail.specButton:SetScript("OnClick", function() PickBuild(this) end)
+
+    Caption("Rename", 14, -104)
     detail.renameBox = GM.EditBox(body, 110, 12)
-    detail.renameBox:SetPoint("TOPLEFT", body, "TOPLEFT", 96, -126)
+    detail.renameBox:SetPoint("TOPLEFT", body, "TOPLEFT", 62, -102)
     detail.rename = GM.Button(body, "Rename", 70)
     detail.rename:SetPoint("LEFT", detail.renameBox, "RIGHT", 8, 0)
     detail.rename:SetScript("OnClick", function()
@@ -448,7 +479,7 @@ local function BuildDetail()
 
     local me = UnitName("player")
     detail.summon = GM.Button(body, "Summon", 80)
-    detail.summon:SetPoint("TOPLEFT", body, "TOPLEFT", 14, -156)
+    detail.summon:SetPoint("TOPLEFT", body, "TOPLEFT", 14, -128)
     detail.summon:SetScript("OnClick", function()
         local member = Selected()
         if member then
@@ -484,10 +515,22 @@ local function BuildDetail()
         end
     end)
 
-    local gearTitle = GM.Label(body, "Equipped", "GameFontNormalSmall")
-    gearTitle:SetPoint("TOPLEFT", body, "TOPLEFT", 14, -190)
+    detail.sheetButton = GM.Button(body, "Character sheet", 120, 18)
+    detail.sheetButton:SetPoint("TOPLEFT", body, "TOPLEFT", 14, -160)
+    detail.sheetButton:SetScript("OnClick", function()
+        local member = Selected()
+        if not member then
+            return
+        end
+        if GM.Sheet:IsOpen() then
+            GM.Sheet:Close()
+        else
+            GM.Sheet:Open(member.name)
+        end
+    end)
+
     local refresh = GM.Button(body, "Refresh gear", 96, 18)
-    refresh:SetPoint("TOPRIGHT", body, "TOPRIGHT", -12, -186)
+    refresh:SetPoint("TOPRIGHT", body, "TOPRIGHT", -12, -160)
     refresh:SetScript("OnClick", function()
         local member = Selected()
         if member and member.provisioned then
@@ -496,34 +539,29 @@ local function BuildDetail()
         end
     end)
 
-    -- Laid out as the paper doll reads: armour down the first row, jewellery and weapons on the
-    -- second, then the four bags.
-    local layout = {
-        { 0, 1, 2, 14, 4, 3, 18, 8, 9, 5, 6, 7 },
-        { 10, 11, 12, 13, 15, 16, 17 },
-        { 19, 20, 21, 22 },
-    }
+    local SIZE = 30
+    local STEP = 34
+
+    local bagsLabel = GM.Label(body, "Bags", "GameFontNormalSmall")
+    bagsLabel:SetPoint("TOPLEFT", body, "TOPLEFT", 16, -190)
     detail.slots = {}
-    for r = 1, 3 do
-        for c = 1, table.getn(layout[r]) do
-            local slot = layout[r][c]
-            local button = ItemButton(body, 30)
-            button:SetPoint("TOPLEFT", body, "TOPLEFT", 16 + (c - 1) * 34, -208 - (r - 1) * 36)
-            detail.slots[slot] = button
-        end
+    for n = 1, 4 do
+        local button = ItemButton(body, SIZE)
+        button:SetPoint("TOPLEFT", body, "TOPLEFT", 56 + (n - 1) * STEP, -184)
+        detail.slots[18 + n] = button
     end
 
-    local carriedTitle = GM.Label(body, "Carried", "GameFontNormalSmall")
-    carriedTitle:SetPoint("TOPLEFT", body, "TOPLEFT", 14, -322)
+    local carriedLabel = GM.Label(body, "Carried", "GameFontNormalSmall")
+    carriedLabel:SetPoint("TOPLEFT", body, "TOPLEFT", 16, -226)
     detail.gearNote = GM.Label(body, "", "GameFontDisableSmall")
-    detail.gearNote:SetPoint("LEFT", carriedTitle, "RIGHT", 10, 0)
+    detail.gearNote:SetPoint("LEFT", carriedLabel, "RIGHT", 10, 0)
 
     detail.carried = {}
     for n = 1, CARRIED_SLOTS do
-        local button = ItemButton(body, 24)
-        local col = math.mod(n - 1, 12)
-        local row = math.floor((n - 1) / 12)
-        button:SetPoint("TOPLEFT", body, "TOPLEFT", 16 + col * 34, -340 - row * 30)
+        local button = ItemButton(body, SIZE)
+        local col = math.mod(n - 1, CARRIED_COLUMNS)
+        local row = math.floor((n - 1) / CARRIED_COLUMNS)
+        button:SetPoint("TOPLEFT", body, "TOPLEFT", 16 + col * (STEP + 2), -242 - row * STEP)
         detail.carried[n] = button
     end
 end

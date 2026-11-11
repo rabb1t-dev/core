@@ -1197,6 +1197,29 @@ bool ChatHandler::HandleRaidGuildGearCommand(char* args)
                     if (Item* pItem = pBag->GetItemByPos(uint8(slot)))
                         carried[pItem->GetEntry()] += pItem->GetCount();
             }
+
+            uint32 spellDamage = 0;
+            for (uint32 school = SPELL_SCHOOL_HOLY; school < MAX_SPELL_SCHOOL; ++school)
+                spellDamage = std::max(spellDamage, pPlayer->GetUInt32Value(PLAYER_FIELD_MOD_DAMAGE_DONE_POS + school));
+
+            Powers const power = pPlayer->GetPowerType();
+            lines.push_back(Format("gearstats name=%s live=1 saved=1 level=%u health=%u power=%u powertype=%u"
+                " str=%u agi=%u sta=%u int=%u spi=%u armor=%d", name.c_str(), pPlayer->GetLevel(),
+                pPlayer->GetMaxHealth(), pPlayer->GetMaxPower(power), uint32(power),
+                uint32(pPlayer->GetStat(STAT_STRENGTH)), uint32(pPlayer->GetStat(STAT_AGILITY)),
+                uint32(pPlayer->GetStat(STAT_STAMINA)), uint32(pPlayer->GetStat(STAT_INTELLECT)),
+                uint32(pPlayer->GetStat(STAT_SPIRIT)), pPlayer->GetArmor()));
+            lines.push_back(Format("gearcombat name=%s ap=%u rap=%u crit=%.2f rcrit=%.2f scrit=%.2f dodge=%.2f"
+                " parry=%.2f block=%.2f spdmg=%u heal=%d res=%d,%d,%d,%d,%d", name.c_str(),
+                uint32(pPlayer->GetTotalAttackPowerValue(BASE_ATTACK)),
+                uint32(pPlayer->GetTotalAttackPowerValue(RANGED_ATTACK)),
+                pPlayer->GetFloatValue(PLAYER_CRIT_PERCENTAGE), pPlayer->GetFloatValue(PLAYER_RANGED_CRIT_PERCENTAGE),
+                pPlayer->GetSpellCritPercent(SPELL_SCHOOL_HOLY), pPlayer->GetFloatValue(PLAYER_DODGE_PERCENTAGE),
+                pPlayer->GetFloatValue(PLAYER_PARRY_PERCENTAGE), pPlayer->GetFloatValue(PLAYER_BLOCK_PERCENTAGE),
+                spellDamage, pPlayer->GetTotalAuraModifier(SPELL_AURA_MOD_HEALING_DONE),
+                pPlayer->GetResistance(SPELL_SCHOOL_FIRE), pPlayer->GetResistance(SPELL_SCHOOL_NATURE),
+                pPlayer->GetResistance(SPELL_SCHOOL_FROST), pPlayer->GetResistance(SPELL_SCHOOL_SHADOW),
+                pPlayer->GetResistance(SPELL_SCHOOL_ARCANE)));
         }
         else
         {
@@ -1242,6 +1265,41 @@ bool ChatHandler::HandleRaidGuildGearCommand(char* args)
                 else if ((row.bag == 0 && row.slot >= INVENTORY_SLOT_ITEM_START && row.slot < INVENTORY_SLOT_ITEM_END) ||
                          std::find(equippedBags.begin(), equippedBags.end(), row.bag) != equippedBags.end())
                     carried[row.itemId] += row.count;
+            }
+
+            // What the character had when it was last saved on logout, which is only there when
+            // PlayerSave.Stats.MinLevel is set. The power columns are max_power1 to 5 by Powers.
+            std::unique_ptr<QueryResult> stats(CharacterDatabase.PQuery(
+                "SELECT c.`level`, c.`class`, s.`guid`, s.`max_health`, s.`max_power1`, s.`max_power2`, s.`max_power4`,"
+                " s.`strength`, s.`agility`, s.`stamina`, s.`intellect`, s.`spirit`, s.`armor`,"
+                " s.`fire_res`, s.`nature_res`, s.`frost_res`, s.`shadow_res`, s.`arcane_res`,"
+                " s.`block_chance`, s.`dodge_chance`, s.`parry_chance`, s.`crit_chance`, s.`ranged_crit_chance`,"
+                " s.`spell_crit_chance`, s.`attack_power`, s.`ranged_attack_power`, s.`spell_damage`, s.`spell_healing`"
+                " FROM `characters` c LEFT JOIN `character_stats` s ON s.`guid` = c.`guid` WHERE c.`guid` = %u",
+                pMember->guid));
+            if (stats)
+            {
+                Field* f = stats->Fetch();
+                uint32 const level = f[0].GetUInt32();
+                uint32 const classId = f[1].GetUInt32();
+                if (!f[2].GetUInt32())
+                    lines.push_back(Format("gearstats name=%s live=0 saved=0 level=%u", name.c_str(), level));
+                else
+                {
+                    Powers const power = classId == CLASS_WARRIOR ? POWER_RAGE :
+                                         classId == CLASS_ROGUE ? POWER_ENERGY : POWER_MANA;
+                    uint32 const maxPower = power == POWER_RAGE ? f[5].GetUInt32() :
+                                            power == POWER_ENERGY ? f[6].GetUInt32() : f[4].GetUInt32();
+                    lines.push_back(Format("gearstats name=%s live=0 saved=1 level=%u health=%u power=%u powertype=%u"
+                        " str=%u agi=%u sta=%u int=%u spi=%u armor=%d", name.c_str(), level, f[3].GetUInt32(),
+                        maxPower, uint32(power), uint32(f[7].GetFloat()), uint32(f[8].GetFloat()),
+                        uint32(f[9].GetFloat()), uint32(f[10].GetFloat()), uint32(f[11].GetFloat()), f[12].GetInt32()));
+                    lines.push_back(Format("gearcombat name=%s ap=%u rap=%u crit=%.2f rcrit=%.2f scrit=%.2f dodge=%.2f"
+                        " parry=%.2f block=%.2f spdmg=%u heal=%d res=%d,%d,%d,%d,%d", name.c_str(),
+                        f[24].GetUInt32(), f[25].GetUInt32(), f[21].GetFloat(), f[22].GetFloat(), f[23].GetFloat(),
+                        f[19].GetFloat(), f[20].GetFloat(), f[18].GetFloat(), f[26].GetUInt32(), f[27].GetInt32(),
+                        f[13].GetInt32(), f[14].GetInt32(), f[15].GetInt32(), f[16].GetInt32(), f[17].GetInt32()));
+                }
             }
         }
 

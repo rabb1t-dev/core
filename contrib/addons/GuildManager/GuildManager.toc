@@ -3,7 +3,9 @@
 ## Notes: The persistent bot guild: roster, member editing, gear and talent build authoring. /guildmanager or /gman
 ## Author: rabb1t
 ## Version: 1.0
+## SavedVariables: GuildManagerTrace
 TalentData.lua
 Core.lua
+Character.lua
 Roster.lua
 Talents.lua

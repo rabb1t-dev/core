@@ -223,10 +223,20 @@ end
 local loading = nil
 
 function Talents:Load(build)
-    loading = { entry = build.entry, points = {} }
+    loading = { entry = build.entry, name = build.name, points = {},
+                deadline = GetTime() + 8 + table.getn(GM.queue) * 0.2 }
     GM:Send(".raidguild build show " .. build.entry)
     GM:SetStatus("Loading " .. build.name .. "...")
 end
+
+local loadWatch = CreateFrame("Frame")
+loadWatch:SetScript("OnUpdate", function()
+    if loading and GetTime() > loading.deadline then
+        GM:SetStatus("|cffff6060No reply to .raidguild build show " .. loading.entry .. " (" .. loading.name ..
+                     ") after 8 seconds; " .. table.getn(loading.points) .. " points had arrived.|r")
+        loading = nil
+    end
+end)
 
 GM:Handle("buildpoints", function(text)
     local entry = tonumber(GM.Lead(text, "entry") or "")
@@ -269,18 +279,23 @@ GM:Handle("buildshow", function(text)
         Talents.weights = (build and build.hasWeights) and name or GM:WeightsForClass(Talents.classId)[1]
     end
 
+    Talents:Draw()
+
+    local tally = Tally(points)
+    local split = table.getn(points) .. " points (" .. tally.tab[1] .. "/" .. tally.tab[2] .. "/" ..
+                  tally.tab[3] .. ")"
     local bad, why = Validate(Talents.classId, points)
     if bad then
-        GM:SetStatus("|cffff6060" .. name .. " loaded, but point " .. bad .. " is not legal: " .. why .. ".|r")
+        GM:SetStatus("|cffff6060" .. name .. " loaded, " .. split .. ", but point " .. bad ..
+                     " is not legal: " .. why .. ".|r")
     elseif not ordered then
-        GM:SetStatus(name .. " has no spend order on the server; it was given one tree at a time, " ..
-                     "top row first. Rearrange it and save under a new name.")
+        GM:SetStatus(name .. " loaded, " .. split .. ". It has no spend order on the server, so it was " ..
+                     "given one a tree at a time; save it under a new name to keep one.")
     elseif build and not build.authored then
-        GM:SetStatus(name .. " ships with the server and is read-only, so it saves as a copy.")
+        GM:SetStatus(name .. " loaded, " .. split .. ". It ships with the server, so it saves as a copy.")
     else
-        GM:SetStatus(name .. " loaded.")
+        GM:SetStatus(name .. " loaded, " .. split .. ".")
     end
-    Talents:Draw()
 end)
 
 local function NameIsUsable(name)
@@ -461,29 +476,44 @@ local function MakeTree(index)
     return tree
 end
 
+-- FrameXML's own helper where the client has it, which greys through the shader when the card
+-- can and falls back to darkening when it cannot.
+local function Desaturate(texture, on)
+    if SetDesaturation then
+        SetDesaturation(texture, on and 1 or nil)
+    elseif on then
+        texture:SetVertexColor(0.4, 0.4, 0.4)
+    else
+        texture:SetVertexColor(1, 1, 1)
+    end
+end
+
 local function TalentButton(tree)
     local button = CreateFrame("Button", nil, tree)
     button:SetWidth(BUTTON_SIZE)
     button:SetHeight(BUTTON_SIZE)
     button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-    button.icon = button:CreateTexture(nil, "ARTWORK")
+    -- The same pieces as the client's own talent button: the icon, a slot ring that is green while
+    -- a point can go in and gold once it cannot, and the rank in a small box on the corner.
+    button.slot = button:CreateTexture(nil, "BACKGROUND")
+    button.slot:SetTexture("Interface\\Buttons\\UI-EmptySlot-White")
+    button.slot:SetWidth(BUTTON_SIZE * 2)
+    button.slot:SetHeight(BUTTON_SIZE * 2)
+    button.slot:SetPoint("CENTER", button, "CENTER", 0, 0)
+    button.icon = button:CreateTexture(nil, "BORDER")
     button.icon:SetAllPoints(button)
-    local border = button:CreateTexture(nil, "OVERLAY")
-    border:SetTexture("Interface\\Buttons\\UI-Quickslot2")
-    border:SetPoint("TOPLEFT", button, "TOPLEFT", -10, 10)
-    border:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", 10, -10)
     local highlight = button:CreateTexture(nil, "HIGHLIGHT")
     highlight:SetTexture("Interface\\Buttons\\ButtonHilight-Square")
     highlight:SetBlendMode("ADD")
     highlight:SetAllPoints(button)
 
-    local rankBack = button:CreateTexture(nil, "OVERLAY")
-    rankBack:SetTexture(0, 0, 0, 0.75)
-    rankBack:SetWidth(22)
-    rankBack:SetHeight(12)
-    rankBack:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", 6, -4)
+    button.rankBorder = button:CreateTexture(nil, "ARTWORK")
+    button.rankBorder:SetTexture("Interface\\TalentFrame\\TalentFrame-RankBorder")
+    button.rankBorder:SetWidth(32)
+    button.rankBorder:SetHeight(32)
+    button.rankBorder:SetPoint("CENTER", button, "BOTTOMRIGHT", 0, 0)
     button.rank = button:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    button.rank:SetPoint("CENTER", rankBack, "CENTER", 0, 0)
+    button.rank:SetPoint("CENTER", button.rankBorder, "CENTER", 0, 0)
 
     button:SetScript("OnClick", function()
         if arg1 == "RightButton" then
@@ -560,20 +590,26 @@ function Talents:Draw()
                 local button = tree.buttons[n]
                 local talent = button.talent
                 local rank = tally.rank[talent.id] or 0
-                local why = WhyNot(classId, tally, total, talent.id)
-                button.rank:SetText(rank .. "/" .. talent.ranks)
-                if rank >= talent.ranks then
-                    button.icon:SetVertexColor(1, 1, 1)
-                    button.rank:SetTextColor(1, 0.82, 0)
-                elseif not why then
-                    button.icon:SetVertexColor(1, 1, 1)
+                local open = WhyNot(classId, tally, total, talent.id) == nil
+                button.rank:SetText(rank)
+                if open then
+                    Desaturate(button.icon, false)
+                    button.slot:SetVertexColor(0.1, 1, 0.1)
                     button.rank:SetTextColor(0.1, 1, 0.1)
                 elseif rank > 0 then
-                    button.icon:SetVertexColor(1, 1, 1)
-                    button.rank:SetTextColor(0.1, 1, 0.1)
+                    Desaturate(button.icon, false)
+                    button.slot:SetVertexColor(1, 0.82, 0)
+                    button.rank:SetTextColor(1, 0.82, 0)
                 else
-                    button.icon:SetVertexColor(0.35, 0.35, 0.35)
-                    button.rank:SetTextColor(0.5, 0.5, 0.5)
+                    Desaturate(button.icon, true)
+                    button.slot:SetVertexColor(0.5, 0.5, 0.5)
+                end
+                if open or rank > 0 then
+                    button.rankBorder:Show()
+                    button.rank:Show()
+                else
+                    button.rankBorder:Hide()
+                    button.rank:Hide()
                 end
             end
         else
@@ -595,11 +631,11 @@ function Talents:Draw()
     end
 
     local class = classId and GM.CLASSES[classId]
-    self.classButton:SetText(class and GM.ClassText(classId, class.name) or "Class")
-    self.roleButton:SetText(GM.ROLE_LABELS[self.role or ""] or "Role")
-    self.weightsButton:SetText(self.weights == "keep" and "Its own weights" or (self.weights or "No profile"))
+    GM.FitText(self.classButton, class and GM.ClassText(classId, class.name) or "Class")
+    GM.FitText(self.roleButton, GM.ROLE_LABELS[self.role or ""] or "Role")
+    GM.FitText(self.weightsButton, self.weights == "keep" and "Its own" or (self.weights or "None"))
     local loaded = self.loaded and FindBuildByEntry(self.loaded)
-    self.buildButton:SetText(loaded and loaded.name or "New build")
+    GM.FitText(self.buildButton, loaded and loaded.name or "New build")
     self.points:SetText("Points " .. total .. "/" .. MAX_POINTS .. "   (" .. tally.tab[1] .. "/" ..
                         tally.tab[2] .. "/" .. tally.tab[3] .. ")   reached at level " ..
                         ((total > 0) and (total + 9) or "-"))
@@ -697,12 +733,12 @@ local function BuildPanel()
     Talents.classButton:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, -2)
     Talents.classButton:SetScript("OnClick", function() PickClass(this) end)
 
-    Talents.buildButton = GM.Button(panel, "New build", 160)
+    Talents.buildButton = GM.Button(panel, "New build", 150)
     Talents.buildButton:SetPoint("LEFT", Talents.classButton, "RIGHT", 6, 0)
     Talents.buildButton:SetScript("OnClick", function() PickBuild(this) end)
 
     local nameCaption = Caption("Name", Talents.buildButton, 12)
-    Talents.nameBox = GM.EditBox(panel, 140, 48)
+    Talents.nameBox = GM.EditBox(panel, 130, 48)
     Talents.nameBox:SetPoint("LEFT", nameCaption, "RIGHT", 10, 0)
 
     local roleCaption = Caption("Role", Talents.nameBox, 10)
@@ -710,10 +746,25 @@ local function BuildPanel()
     Talents.roleButton:SetPoint("LEFT", roleCaption, "RIGHT", 6, 0)
     Talents.roleButton:SetScript("OnClick", function() PickRole(this) end)
 
-    local gearCaption = Caption("Gear", Talents.roleButton, 8)
-    Talents.weightsButton = GM.Button(panel, "", 120)
-    Talents.weightsButton:SetPoint("LEFT", gearCaption, "RIGHT", 6, 0)
+    local weightsCaption = Caption("Stat weights", Talents.roleButton, 8)
+    Talents.weightsButton = GM.Button(panel, "", 96)
+    Talents.weightsButton:SetPoint("LEFT", weightsCaption, "RIGHT", 6, 0)
     Talents.weightsButton:SetScript("OnClick", function() PickWeights(this) end)
+    Talents.weightsButton.fitsTooltip = true
+    Talents.weightsButton:SetScript("OnEnter", function()
+        GameTooltip:SetOwner(this, "ANCHOR_BOTTOM")
+        GameTooltip:AddLine("Stat weights", 1, 1, 1)
+        GameTooltip:AddLine("How members on this build score gear when they choose what to wear. " ..
+                            "A build is scored under its own name, so a new one starts by copying " ..
+                            "the weights of an existing profile; a saved build keeps its own.",
+                            1, 0.82, 0, 1)
+        if this.fullText then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine("Now: " .. this.fullText, 0.6, 0.8, 1)
+        end
+        GameTooltip:Show()
+    end)
+    Talents.weightsButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     Talents.points = GM.Label(panel, "", "GameFontHighlightSmall")
     Talents.points:SetPoint("TOPLEFT", panel, "TOPLEFT", 2, -36)
