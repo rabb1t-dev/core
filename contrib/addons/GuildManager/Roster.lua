@@ -244,7 +244,7 @@ local function ItemButton(parent, size)
     button:SetScript("OnEnter", function()
         GameTooltip:SetOwner(this, "ANCHOR_RIGHT")
         if this.link then
-            GameTooltip:SetHyperlink(this.link)
+            GM.ShowItemTooltip(this.link, Roster.selected)
         elseif this.emptyText then
             GameTooltip:SetText(this.emptyText, 0.6, 0.6, 0.6)
         end

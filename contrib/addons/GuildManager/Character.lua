@@ -77,7 +77,7 @@ local function SlotButton(slot, x, y)
     button:SetScript("OnEnter", function()
         GameTooltip:SetOwner(this, "ANCHOR_RIGHT")
         if this.link then
-            GameTooltip:SetHyperlink(this.link)
+            GM.ShowItemTooltip(this.link, Sheet.name)
         else
             GameTooltip:SetText(SLOT_NAMES[this.slot], 0.6, 0.6, 0.6)
         end

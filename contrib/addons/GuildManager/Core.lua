@@ -422,6 +422,62 @@ function GM.PrimeItem(id)
     primer:Hide()
 end
 
+-- An item tooltip as the member would see it. The client fills in an item set's section from the
+-- local player's own gear, so for anybody else it reads 0 of N with every bonus off; this counts
+-- the member's equipped pieces instead and recolours the section to match.
+function GM.ShowItemTooltip(link, memberName)
+    GameTooltip:SetHyperlink(link)
+    local gear = memberName and GM.Roster and GM.Roster.gear[memberName]
+    if not gear then
+        return
+    end
+
+    local worn = {}
+    for slot = 0, 18 do
+        local item = gear.items[slot]
+        if item and item.id > 0 then
+            local name = GetItemInfo(item.id)
+            if name then
+                worn[name] = true
+            end
+        end
+    end
+
+    local header, total, count = nil, 0, 0
+    local pieces = {}
+    for n = 1, GameTooltip:NumLines() do
+        local line = getglobal("GameTooltipTextLeft" .. n)
+        local text = line and line:GetText()
+        if text then
+            local _, _, setName, have, of = string.find(text, "^(.-) %((%d+)/(%d+)%)$")
+            if setName and not header then
+                header = { line = line, name = setName }
+                total = tonumber(of)
+            elseif header and table.getn(pieces) < total and string.find(text, "^%s+%S") then
+                local _, _, piece = string.find(text, "^%s+(.-)%s*$")
+                table.insert(pieces, line)
+                if worn[piece] then
+                    count = count + 1
+                    line:SetTextColor(1, 1, 0.6)
+                else
+                    line:SetTextColor(0.5, 0.5, 0.5)
+                end
+            elseif header then
+                local _, _, need, bonus = string.find(text, "^%((%d+)%) (Set: .*)$")
+                if need and count >= tonumber(need) then
+                    line:SetText(bonus)
+                    line:SetTextColor(0, 1, 0)
+                elseif need then
+                    line:SetTextColor(0.5, 0.5, 0.5)
+                end
+            end
+        end
+    end
+    if header then
+        header.line:SetText(header.name .. " (" .. count .. "/" .. total .. ")")
+    end
+end
+
 -- The 1.12 GetItemInfo return order differs from later clients, so the texture is recognised by
 -- its shape rather than read by position.
 function GM.ItemIcon(id)
