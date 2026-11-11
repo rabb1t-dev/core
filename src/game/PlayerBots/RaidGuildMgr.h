@@ -21,6 +21,8 @@
 #include "SharedDefines.h"
 #include "Policies/Singleton.h"
 
+#include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -72,6 +74,21 @@ class RaidGuildMgr
         // talent build it is rebuilt from, so it is worth changing without taking the member
         // off the roster and losing everything it has earned.
         bool SetMemberSpec(std::string const& name, std::string const& spec, std::string& error);
+        bool SetMemberRole(std::string const& name, CombatBotRoles role, std::string& error);
+        bool SetMemberSubGroup(std::string const& name, uint8 subGroup, std::string& error);
+        bool SetMemberLootGroup(std::string const& name, uint8 lootGroup, std::string& error);
+
+        // Both touch the name cache or a guild, which map threads read while they update, so
+        // they must run on the world thread: call them from a deferred job, never from a
+        // command handler directly. Each refuses a member that is in the world.
+        bool RenameMember(std::string const& oldName, std::string const& newName, std::string& error);
+        bool RetireMember(std::string const& name, std::string& error);
+
+        // Runs a job on the world thread at the next update, after every map has finished its
+        // own. A command typed in /say is handled on its map's thread, so anything that
+        // rewrites shared state - the premade spec table, the stat weights, the name cache - is
+        // handed over here rather than done in place.
+        void Defer(std::function<void()> job);
 
         // Creates the `characters` row for a member that has none, and records the guid and
         // account it was given. Provisioning an already provisioned member is a no-op rather
@@ -127,6 +144,10 @@ class RaidGuildMgr
         RaidGuildMember* FindMemberInternal(std::string const& name);
         uint32 AllocateAccountId() const;
         void SaveProvisioning(RaidGuildMember const& member) const;
+        bool WriteMemberColumn(RaidGuildMember* pMember, char const* column, uint32 value, std::string& error);
+
+        std::mutex m_deferredLock;
+        std::vector<std::function<void()>> m_deferred;
 
         std::vector<RaidGuildMember> m_roster;
 

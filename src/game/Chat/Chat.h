@@ -322,7 +322,21 @@ class ChatHandler
         bool HandleRaidGuildOutfitCommand(char* args);
         bool HandleRaidGuildReloadCommand(char* args);
         bool HandleRaidGuildLootCommand(char* args);
+        bool HandleRaidGuildSetCommand(char* args);
+        bool HandleRaidGuildSubgroupCommand(char* args);
+        bool HandleRaidGuildRespecCommand(char* args);
+        bool HandleRaidGuildGearCommand(char* args);
+        bool HandleRaidGuildRenameCommand(char* args);
+        bool HandleRaidGuildRetireCommand(char* args);
+        bool HandleRaidGuildBuildListCommand(char* args);
+        bool HandleRaidGuildBuildShowCommand(char* args);
+        bool HandleRaidGuildBuildBeginCommand(char* args);
+        bool HandleRaidGuildBuildAddCommand(char* args);
+        bool HandleRaidGuildBuildSaveCommand(char* args);
+        bool HandleRaidGuildBuildRenameCommand(char* args);
+        bool HandleRaidGuildBuildDeleteCommand(char* args);
         Player* RaidGuildResolveLeader(char** args);
+        ObjectGuid RaidGuildReplyGuid();
 
         bool PartyBotAddRequirementCheck(Player const* pPlayer, Player const* pTarget);
         bool HandlePartyBotAddCommand(char * args);

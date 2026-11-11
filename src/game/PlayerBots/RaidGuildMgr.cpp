@@ -213,6 +213,196 @@ bool RaidGuildMgr::SetMemberSpec(std::string const& name, std::string const& spe
     return true;
 }
 
+bool RaidGuildMgr::WriteMemberColumn(RaidGuildMember* pMember, char const* column, uint32 value, std::string& error)
+{
+    std::string escapedName = pMember->name;
+    CharacterDatabase.escape_string(escapedName);
+
+    if (!CharacterDatabase.PExecute("UPDATE `raidguild_member` SET `%s` = %u WHERE `name` = '%s'",
+        column, value, escapedName.c_str()))
+    {
+        error = "the roster row could not be written";
+        return false;
+    }
+
+    return true;
+}
+
+// Like the spec, a role change waits for the next summon. Spell data and threat rules are
+// built from the role when a bot initialises, and changing it under a running AI leaves the
+// two disagreeing until something happens to rebuild them.
+bool RaidGuildMgr::SetMemberRole(std::string const& name, CombatBotRoles role, std::string& error)
+{
+    RaidGuildMember* pMember = FindMemberInternal(name);
+    if (!pMember)
+    {
+        error = "not on the roster";
+        return false;
+    }
+
+    if (!WriteMemberColumn(pMember, "role", uint32(role), error))
+        return false;
+
+    pMember->role = role;
+    return true;
+}
+
+// Takes effect live: Update moves a summoned member to the subgroup the roster asks for.
+bool RaidGuildMgr::SetMemberSubGroup(std::string const& name, uint8 subGroup, std::string& error)
+{
+    RaidGuildMember* pMember = FindMemberInternal(name);
+    if (!pMember)
+    {
+        error = "not on the roster";
+        return false;
+    }
+
+    if (subGroup > MAX_RAID_SUBGROUPS)
+    {
+        error = "a subgroup is 0 for anywhere, or 1 to 8";
+        return false;
+    }
+
+    if (!WriteMemberColumn(pMember, "subgroup", subGroup, error))
+        return false;
+
+    pMember->subGroup = subGroup;
+    return true;
+}
+
+bool RaidGuildMgr::SetMemberLootGroup(std::string const& name, uint8 lootGroup, std::string& error)
+{
+    RaidGuildMember* pMember = FindMemberInternal(name);
+    if (!pMember)
+    {
+        error = "not on the roster";
+        return false;
+    }
+
+    if (!WriteMemberColumn(pMember, "loot_group", lootGroup, error))
+        return false;
+
+    pMember->lootGroup = lootGroup;
+    return true;
+}
+
+bool RaidGuildMgr::RenameMember(std::string const& oldName, std::string const& newName, std::string& error)
+{
+    RaidGuildMember* pMember = FindMemberInternal(oldName);
+    if (!pMember)
+    {
+        error = "not on the roster";
+        return false;
+    }
+
+    // A loaded Player carries its name in memory and writes it back on every save, so renaming
+    // one in the world would be undone by the next periodic save.
+    if (FindSummonedMember(*pMember))
+    {
+        error = "in the world; dismiss it first";
+        return false;
+    }
+
+    if (ObjectMgr::CheckPlayerName(newName, true) != CHAR_NAME_SUCCESS)
+    {
+        error = "the new name is not a usable character name";
+        return false;
+    }
+
+    if (FindMemberInternal(newName))
+    {
+        error = "the new name is already on the roster";
+        return false;
+    }
+
+    // The table rather than the cache, for the reason ProvisionMember gives: the two can
+    // disagree, and the cache saying a name is free is how two characters end up sharing one.
+    std::string escapedNew = newName;
+    std::string escapedOld = oldName;
+    CharacterDatabase.escape_string(escapedNew);
+    CharacterDatabase.escape_string(escapedOld);
+
+    std::unique_ptr<QueryResult> taken(CharacterDatabase.PQuery(
+        "SELECT `guid` FROM `characters` WHERE `name` = '%s'", escapedNew.c_str()));
+    if (taken)
+    {
+        error = "a character with the new name already exists";
+        return false;
+    }
+
+    // Direct rather than queued, so the roster, the character and the cache cannot be seen
+    // disagreeing by anything that runs between this and the async queue draining.
+    if (pMember->IsProvisioned() &&
+        !CharacterDatabase.DirectPExecute("UPDATE `characters` SET `name` = '%s' WHERE `guid` = %u",
+            escapedNew.c_str(), pMember->guid))
+    {
+        error = "the character could not be renamed";
+        return false;
+    }
+
+    if (!CharacterDatabase.DirectPExecute("UPDATE `raidguild_member` SET `name` = '%s' WHERE `name` = '%s'",
+        escapedNew.c_str(), escapedOld.c_str()))
+    {
+        error = "the roster row could not be renamed";
+        return false;
+    }
+
+    pMember->name = newName;
+
+    if (pMember->IsProvisioned())
+    {
+        ObjectGuid const guid(HIGHGUID_PLAYER, pMember->guid);
+        sObjectMgr.ChangePlayerNameInCache(pMember->guid, oldName, newName);
+
+        // The guild roster frame reads names from the guild's own member list, not the cache.
+        if (uint32 const guildId = Player::GetGuildIdFromDB(guid))
+            if (Guild* pGuild = sGuildMgr.GetGuildById(guildId))
+                if (MemberSlot* pSlot = pGuild->GetMemberSlot(guid))
+                    pSlot->Name = newName;
+
+        // Clients cache names by guid and would otherwise keep showing the old one.
+        sWorld.InvalidatePlayerDataToAllClient(guid);
+    }
+
+    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[RaidGuild] renamed '%s' to '%s'.", oldName.c_str(), newName.c_str());
+    return true;
+}
+
+// Off the roster and out of the guild. The character is kept, as RemoveMember keeps it: a
+// retired member's gear is still a record of what the guild earned, and adding the name back
+// to the roster adopts the character again.
+bool RaidGuildMgr::RetireMember(std::string const& name, std::string& error)
+{
+    RaidGuildMember const* pMember = FindMemberInternal(name);
+    if (!pMember)
+    {
+        error = "not on the roster";
+        return false;
+    }
+
+    if (FindSummonedMember(*pMember))
+    {
+        error = "in the world; dismiss it first";
+        return false;
+    }
+
+    if (pMember->IsProvisioned())
+    {
+        ObjectGuid const guid(HIGHGUID_PLAYER, pMember->guid);
+        if (uint32 const guildId = Player::GetGuildIdFromDB(guid))
+            if (Guild* pGuild = sGuildMgr.GetGuildById(guildId))
+                pGuild->DelMember(guid);
+    }
+
+    return RemoveMember(name, error);
+}
+
+void RaidGuildMgr::Defer(std::function<void()> job)
+{
+    std::lock_guard<std::mutex> lock(m_deferredLock);
+    m_deferred.push_back(std::move(job));
+}
+
 bool RaidGuildMgr::RemoveMember(std::string const& name, std::string& error)
 {
     RaidGuildMember const* pMember = FindMemberInternal(name);
@@ -780,6 +970,16 @@ uint32 RaidGuildMgr::ClearMemberBinds(RaidGuildMember const& member, Group* pGro
 
 void RaidGuildMgr::Update(uint32 diff)
 {
+    // Swapped out under the lock and run outside it, so a job that defers another does not
+    // deadlock, and the new one waits for the next update rather than extending this one.
+    std::vector<std::function<void()>> jobs;
+    {
+        std::lock_guard<std::mutex> lock(m_deferredLock);
+        jobs.swap(m_deferred);
+    }
+    for (std::function<void()>& job : jobs)
+        job();
+
     if (m_reconcileTimer > diff)
     {
         m_reconcileTimer -= diff;

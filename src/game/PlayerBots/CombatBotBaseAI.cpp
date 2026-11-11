@@ -3743,7 +3743,11 @@ void CombatBotBaseAI::MakeCharacterCurrentForLevel()
     // is carrying unspent points and a half-built tree. Re-applying the authored spec is the
     // only thing that spends them, and ApplyPremadeSpecTemplateToPlayer resets before it
     // applies, so this converges on the same build every time rather than accreting.
-    if (me->GetFreeTalentPoints())
+    //
+    // A named spec is re-applied even with nothing unspent, because the name may have changed
+    // since the member last logged in: a holy priest moved to shadow on the roster has no free
+    // points and would otherwise arrive holy for good.
+    if (me->GetFreeTalentPoints() || !m_specName.empty())
         LearnPremadeSpecForClass();
 
     me->UpdateSkillsToMaxSkillsForLevel();

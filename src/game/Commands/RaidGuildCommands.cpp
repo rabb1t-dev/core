@@ -35,6 +35,14 @@
 #include "Maps/GridNotifiers.h"
 #include "Maps/GridNotifiersImpl.h"
 #include "Maps/CellImpl.h"
+#include "PartyBotAI.h"
+#include "Bag.h"
+
+#include <algorithm>
+#include <cstdarg>
+#include <map>
+#include <mutex>
+#include <sstream>
 
 namespace
 {
@@ -172,7 +180,7 @@ bool ChatHandler::HandleRaidGuildSpecCommand(char* args)
     char* specStr = ExtractLiteralArg(&args);
     if (!nameStr || !specStr)
     {
-        SendSysMessage("Syntax: .raidguild spec <name> <spec>");
+        SendSysMessage("Syntax: .raidguild spec <name> <spec|->");
         SetSentErrorMessage(true);
         return false;
     }
@@ -180,8 +188,11 @@ bool ChatHandler::HandleRaidGuildSpecCommand(char* args)
     std::string name = nameStr;
     normalizePlayerName(name);
 
+    // "-" is how the roster prints no spec, so it is also how one is cleared.
+    std::string spec = strcmp(specStr, "-") == 0 ? "" : specStr;
+
     std::string error;
-    if (!sRaidGuildMgr.SetMemberSpec(name, specStr, error))
+    if (!sRaidGuildMgr.SetMemberSpec(name, spec, error))
     {
         PSendSysMessage("RaidGuild: cannot set the spec for '%s', %s.", name.c_str(), error.c_str());
         SetSentErrorMessage(true);
@@ -329,8 +340,8 @@ Player* ChatHandler::RaidGuildResolveLeader(char** args)
     return nullptr;
 }
 
-// .raidguild summon <leader> [name]
-// Brings the roster, or one member of it, into the world around the named character. The
+// .raidguild summon <leader> [name...]
+// Brings the roster, or the members named, into the world around the named character. The
 // group is made before anyone is summoned so that the arriving members find it rather than
 // race each other to create it.
 bool ChatHandler::HandleRaidGuildSummonCommand(char* args)
@@ -343,13 +354,14 @@ bool ChatHandler::HandleRaidGuildSummonCommand(char* args)
     }
 
     std::vector<std::string> names;
-    if (char* nameStr = ExtractArg(&args))
+    while (char* nameStr = ExtractArg(&args))
     {
         std::string name = nameStr;
         normalizePlayerName(name);
         names.push_back(name);
     }
-    else
+
+    if (names.empty())
     {
         for (RaidGuildMember const& member : sRaidGuildMgr.GetRoster())
             if (member.IsProvisioned() && !sRaidGuildMgr.FindSummonedMember(member))
@@ -399,19 +411,20 @@ bool ChatHandler::HandleRaidGuildSummonCommand(char* args)
     return true;
 }
 
-// .raidguild dismiss [name]
+// .raidguild dismiss [name...]
 // Logs members out, which is also what saves them. Reports how many were asked to go, not
 // how many have gone; use .raidguild status to wait for that.
 bool ChatHandler::HandleRaidGuildDismissCommand(char* args)
 {
     std::vector<std::string> names;
-    if (char* nameStr = ExtractArg(&args))
+    while (char* nameStr = ExtractArg(&args))
     {
         std::string name = nameStr;
         normalizePlayerName(name);
         names.push_back(name);
     }
-    else
+
+    if (names.empty())
     {
         for (RaidGuildMember const& member : sRaidGuildMgr.GetRoster())
             if (sRaidGuildMgr.FindSummonedMember(member))
@@ -937,5 +950,923 @@ bool ChatHandler::HandleRaidGuildReloadCommand(char* /*args*/)
 {
     sRaidGuildMgr.Load();
     PSendSysMessage("reloaded members=%u", uint32(sRaidGuildMgr.GetRoster().size()));
+    return true;
+}
+
+namespace
+{
+    // Replies from a deferred job go to whoever gave the order, found again by guid because
+    // the job runs a tick later and the session may have gone in between.
+    void ReplyTo(ObjectGuid guid, std::string const& text)
+    {
+        if (Player* pPlayer = ObjectAccessor::FindPlayer(guid))
+            ChatHandler(pPlayer).SendSysMessage(text.c_str());
+    }
+
+    void ReplyTo(ObjectGuid guid, std::vector<std::string> const& lines)
+    {
+        for (std::string const& line : lines)
+            ReplyTo(guid, line);
+    }
+
+    std::string Format(char const* format, ...) ATTR_PRINTF(1, 2);
+    std::string Format(char const* format, ...)
+    {
+        char buffer[1024];
+        va_list ap;
+        va_start(ap, format);
+        vsnprintf(buffer, sizeof(buffer), format, ap);
+        va_end(ap);
+        return buffer;
+    }
+
+    PartyBotAI* GetMemberAI(Player* pPlayer)
+    {
+        PlayerBotEntry const* pEntry = pPlayer ? pPlayer->GetSession()->GetBot() : nullptr;
+        return pEntry ? dynamic_cast<PartyBotAI*>(pEntry->ai.get()) : nullptr;
+    }
+}
+
+// The player a deferred reply is for, or an empty guid from the console and SOAP. Those have
+// no session to reply to later, so they are told the job was queued and nothing more.
+ObjectGuid ChatHandler::RaidGuildReplyGuid()
+{
+    if (Player* pPlayer = GetSession() ? GetSession()->GetPlayer() : nullptr)
+        return pPlayer->GetObjectGuid();
+
+    SendSysMessage("RaidGuild: queued for the next world update.");
+    return ObjectGuid();
+}
+
+// .raidguild set <name> role|subgroup|lootgroup <value>
+// One field of a roster row. Role takes the names `.raidguild add` takes; subgroup is 0 for
+// anywhere or 1 to 8, and moves a summoned member at once.
+bool ChatHandler::HandleRaidGuildSetCommand(char* args)
+{
+    char* nameStr = ExtractArg(&args);
+    char* fieldStr = ExtractArg(&args);
+    char* valueStr = ExtractArg(&args);
+    if (!nameStr || !fieldStr || !valueStr)
+    {
+        SendSysMessage("Syntax: .raidguild set <name> role|subgroup|lootgroup <value>");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    std::string name = nameStr;
+    normalizePlayerName(name);
+    std::string const field = fieldStr;
+    std::string error;
+    bool ok = false;
+
+    if (field == "role")
+    {
+        CombatBotRoles role = ROLE_INVALID;
+        if (!ExtractRole(valueStr, role))
+        {
+            SendSysMessage("RaidGuild: role is tank, healer, meleedps, rangedps or auto.");
+            SetSentErrorMessage(true);
+            return false;
+        }
+        ok = sRaidGuildMgr.SetMemberRole(name, role, error);
+    }
+    else if (field == "subgroup")
+        ok = sRaidGuildMgr.SetMemberSubGroup(name, uint8(atoi(valueStr)), error);
+    else if (field == "lootgroup")
+        ok = sRaidGuildMgr.SetMemberLootGroup(name, uint8(atoi(valueStr)), error);
+    else
+        error = "the field is role, subgroup or lootgroup";
+
+    if (!ok)
+    {
+        PSendSysMessage("RaidGuild: cannot set %s for '%s', %s.", field.c_str(), name.c_str(), error.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    PSendSysMessage("set name=%s field=%s value=%s", name.c_str(), field.c_str(), valueStr);
+    return true;
+}
+
+// .raidguild subgroup <0-8> <name> [name...]
+// Seats several members in one subgroup in one command, which is how a raid plan is written:
+// one line per group rather than one per member.
+bool ChatHandler::HandleRaidGuildSubgroupCommand(char* args)
+{
+    uint32 subGroup = 0;
+    if (!ExtractUInt32(&args, subGroup) || subGroup > MAX_RAID_SUBGROUPS)
+    {
+        SendSysMessage("Syntax: .raidguild subgroup <0-8> <name> [name...]");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    uint32 set = 0;
+    uint32 failed = 0;
+    while (char* nameStr = ExtractArg(&args))
+    {
+        std::string name = nameStr;
+        normalizePlayerName(name);
+
+        std::string error;
+        if (sRaidGuildMgr.SetMemberSubGroup(name, uint8(subGroup), error))
+        {
+            set++;
+            continue;
+        }
+
+        failed++;
+        PSendSysMessage("RaidGuild: cannot seat '%s', %s.", name.c_str(), error.c_str());
+    }
+
+    PSendSysMessage("subgroup group=%u set=%u failed=%u", subGroup, set, failed);
+    return true;
+}
+
+// .raidguild respec <name>
+// Re-spends a summoned member's talents from its roster spec now, and re-chooses its gear by
+// that spec's weights. An offline member needs nothing: it re-spends on its next summon.
+bool ChatHandler::HandleRaidGuildRespecCommand(char* args)
+{
+    char* nameStr = ExtractArg(&args);
+    if (!nameStr)
+    {
+        SendSysMessage("Syntax: .raidguild respec <name>");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    std::string name = nameStr;
+    normalizePlayerName(name);
+    if (!sRaidGuildMgr.FindMember(name))
+    {
+        PSendSysMessage("RaidGuild: '%s' is not on the roster.", name.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    // On the world thread, because the member may be on a different map from whoever typed
+    // this, and its talents are not this map thread's to rewrite.
+    ObjectGuid const replyGuid = RaidGuildReplyGuid();
+    sRaidGuildMgr.Defer([name, replyGuid]()
+    {
+        RaidGuildMember const* pMember = sRaidGuildMgr.FindMember(name);
+        if (!pMember)
+            return ReplyTo(replyGuid, "RaidGuild: '" + name + "' is no longer on the roster.");
+
+        Player* pPlayer = sRaidGuildMgr.FindSummonedMember(*pMember);
+        PartyBotAI* pAI = GetMemberAI(pPlayer);
+        if (!pPlayer || !pPlayer->IsInWorld() || !pAI)
+            return ReplyTo(replyGuid, Format("respec name=%s summoned=0 (applies at the next summon)", name.c_str()));
+
+        if (pPlayer->IsInCombat())
+            return ReplyTo(replyGuid, "RaidGuild: '" + name + "' is in combat.");
+
+        pAI->m_specName = pMember->spec;
+        pAI->LearnPremadeSpecForClass();
+        pAI->m_resetSpellData = true;
+        pAI->EquipOrUseNewItem();
+
+        ReplyTo(replyGuid, Format("respec name=%s summoned=1 spec=%s unspent=%u", name.c_str(),
+            pMember->spec.empty() ? "-" : pMember->spec.c_str(), pPlayer->GetFreeTalentPoints()));
+    });
+    return true;
+}
+
+// .raidguild gear <name>
+// What a member wears and carries, read off the character when it is summoned and off the
+// database when it is not. One gearitem line per equipped slot, slots 0 to 18 for gear and 19
+// to 22 for bags, then one carried line per item entry in the backpack and bags.
+bool ChatHandler::HandleRaidGuildGearCommand(char* args)
+{
+    char* nameStr = ExtractArg(&args);
+    if (!nameStr)
+    {
+        SendSysMessage("Syntax: .raidguild gear <name>");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    std::string name = nameStr;
+    normalizePlayerName(name);
+    RaidGuildMember const* pMember = sRaidGuildMgr.FindMember(name);
+    if (!pMember || !pMember->IsProvisioned())
+    {
+        PSendSysMessage("RaidGuild: '%s' is not a provisioned roster member.", name.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    ObjectGuid const replyGuid = RaidGuildReplyGuid();
+    sRaidGuildMgr.Defer([name, replyGuid]()
+    {
+        RaidGuildMember const* pMember = sRaidGuildMgr.FindMember(name);
+        if (!pMember || !pMember->IsProvisioned())
+            return;
+
+        std::vector<std::string> lines;
+        std::map<uint32, uint32> carried;
+        uint32 equipped = 0;
+
+        if (Player* pPlayer = sRaidGuildMgr.FindSummonedMember(*pMember))
+        {
+            for (uint8 slot = EQUIPMENT_SLOT_START; slot < INVENTORY_SLOT_BAG_END; ++slot)
+            {
+                Item* pItem = pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+                if (!pItem)
+                    continue;
+
+                equipped++;
+                lines.push_back(Format("gearitem name=%s slot=%u item=%u enchant=%u suffix=%d",
+                    name.c_str(), uint32(slot), pItem->GetEntry(),
+                    pItem->GetEnchantmentId(PERM_ENCHANTMENT_SLOT), pItem->GetItemRandomPropertyId()));
+            }
+
+            for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+                if (Item* pItem = pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                    carried[pItem->GetEntry()] += pItem->GetCount();
+
+            for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
+            {
+                Item* pBagItem = pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, bagSlot);
+                Bag* pBag = (pBagItem && pBagItem->IsBag()) ? static_cast<Bag*>(pBagItem) : nullptr;
+                if (!pBag)
+                    continue;
+
+                for (uint32 slot = 0; slot < pBag->GetBagSize(); ++slot)
+                    if (Item* pItem = pBag->GetItemByPos(uint8(slot)))
+                        carried[pItem->GetEntry()] += pItem->GetCount();
+            }
+        }
+        else
+        {
+            // The bank's bags hold items with a bag guid too, so carried is limited to the
+            // backpack and to bags sitting in the four equipped bag slots.
+            std::unique_ptr<QueryResult> result(CharacterDatabase.PQuery(
+                "SELECT ci.`bag`, ci.`slot`, ci.`item_guid`, ci.`item_id`, ii.`count`, ii.`enchantments`, ii.`random_property_id`"
+                " FROM `character_inventory` ci JOIN `item_instance` ii ON ii.`guid` = ci.`item_guid`"
+                " WHERE ci.`guid` = %u", pMember->guid));
+
+            struct Row { uint32 bag, slot, itemGuid, itemId, count, enchant; int32 suffix; };
+            std::vector<Row> rows;
+            std::vector<uint32> equippedBags;
+            if (result)
+            {
+                do
+                {
+                    Field* fields = result->Fetch();
+                    Row row;
+                    row.bag = fields[0].GetUInt32();
+                    row.slot = fields[1].GetUInt32();
+                    row.itemGuid = fields[2].GetUInt32();
+                    row.itemId = fields[3].GetUInt32();
+                    row.count = fields[4].GetUInt32();
+                    row.enchant = uint32(strtoul(fields[5].GetCppString().c_str(), nullptr, 10));
+                    row.suffix = fields[6].GetInt32();
+                    rows.push_back(row);
+
+                    if (row.bag == 0 && row.slot >= INVENTORY_SLOT_BAG_START && row.slot < INVENTORY_SLOT_BAG_END)
+                        equippedBags.push_back(row.itemGuid);
+                }
+                while (result->NextRow());
+            }
+
+            for (Row const& row : rows)
+            {
+                if (row.bag == 0 && row.slot < INVENTORY_SLOT_BAG_END)
+                {
+                    equipped++;
+                    lines.push_back(Format("gearitem name=%s slot=%u item=%u enchant=%u suffix=%d",
+                        name.c_str(), row.slot, row.itemId, row.enchant, row.suffix));
+                }
+                else if ((row.bag == 0 && row.slot >= INVENTORY_SLOT_ITEM_START && row.slot < INVENTORY_SLOT_ITEM_END) ||
+                         std::find(equippedBags.begin(), equippedBags.end(), row.bag) != equippedBags.end())
+                    carried[row.itemId] += row.count;
+            }
+        }
+
+        for (auto const& itr : carried)
+            lines.push_back(Format("carried name=%s item=%u count=%u", name.c_str(), itr.first, itr.second));
+
+        lines.push_back(Format("gear name=%s equipped=%u carried=%u", name.c_str(), equipped, uint32(carried.size())));
+        ReplyTo(replyGuid, lines);
+    });
+    return true;
+}
+
+// .raidguild rename <name> <newname>
+// Renames a member that is not in the world: the character, the roster row, the name cache
+// and the guild's member list together, so no name ever answers for two characters.
+bool ChatHandler::HandleRaidGuildRenameCommand(char* args)
+{
+    char* oldStr = ExtractArg(&args);
+    char* newStr = ExtractArg(&args);
+    if (!oldStr || !newStr)
+    {
+        SendSysMessage("Syntax: .raidguild rename <name> <newname>");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    std::string oldName = oldStr;
+    std::string newName = newStr;
+    normalizePlayerName(oldName);
+    normalizePlayerName(newName);
+
+    ObjectGuid const replyGuid = RaidGuildReplyGuid();
+    sRaidGuildMgr.Defer([oldName, newName, replyGuid]()
+    {
+        std::string error;
+        if (!sRaidGuildMgr.RenameMember(oldName, newName, error))
+            return ReplyTo(replyGuid, "RaidGuild: cannot rename '" + oldName + "', " + error + ".");
+
+        ReplyTo(replyGuid, "renamed name=" + oldName + " newname=" + newName);
+    });
+    return true;
+}
+
+// .raidguild retire <name>
+// Off the roster and out of the guild, for a member that is not in the world. The character
+// and everything it carries are kept.
+bool ChatHandler::HandleRaidGuildRetireCommand(char* args)
+{
+    char* nameStr = ExtractArg(&args);
+    if (!nameStr)
+    {
+        SendSysMessage("Syntax: .raidguild retire <name>");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    std::string name = nameStr;
+    normalizePlayerName(name);
+
+    ObjectGuid const replyGuid = RaidGuildReplyGuid();
+    sRaidGuildMgr.Defer([name, replyGuid]()
+    {
+        std::string error;
+        if (!sRaidGuildMgr.RetireMember(name, error))
+            return ReplyTo(replyGuid, "RaidGuild: cannot retire '" + name + "', " + error + ".");
+
+        ReplyTo(replyGuid, "retired name=" + name);
+    });
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Talent builds
+//
+// A build is a premade spec template: one row per talent point, in the order the points are
+// spent, so the first N rows are the build for a character holding N points. Builds authored
+// here take entries from RAIDGUILD_AUTHORED_BUILD_BASE up, which is what keeps them apart from
+// the shipped ones: those are left read-only, because the bots' role defaults name them and an
+// edit to one would live only in this database, outside every migration.
+//
+// A build arrives over several commands because a chat line is 255 characters and a 51 point
+// build written as talent ids is longer than that. begin opens a draft, add appends points, and
+// save checks every prefix of the order and writes it.
+// ---------------------------------------------------------------------------------------------
+
+namespace
+{
+    uint32 const RAIDGUILD_AUTHORED_BUILD_BASE = 1000;
+    uint32 const RAIDGUILD_BUILD_MAX_POINTS = 51;
+    uint32 const RAIDGUILD_BUILD_TALENTS_PER_LINE = 24;
+
+    struct BuildDraft
+    {
+        uint8 classId = 0;
+        CombatBotRoles role = ROLE_INVALID;
+        std::string weights;
+        std::string name;
+        std::vector<uint32> talents;
+    };
+
+    // Keyed by account, so two people authoring at once cannot add to each other's draft. The
+    // console and SOAP share key zero.
+    std::mutex g_buildDraftLock;
+    std::map<uint32, BuildDraft> g_buildDrafts;
+
+    uint32 BuildDraftKey(ChatHandler* handler)
+    {
+        return handler->GetSession() ? handler->GetSession()->GetAccountId() : 0;
+    }
+
+    bool IsBuildNameUsable(std::string const& name)
+    {
+        if (name.empty() || name.size() > 48)
+            return false;
+
+        for (char c : name)
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+                return false;
+
+        return true;
+    }
+
+    PlayerPremadeSpecTemplate const* FindBuild(uint8 classId, std::string const& name)
+    {
+        for (auto const& itr : sObjectMgr.GetPlayerPremadeSpecTemplates())
+            if (itr.second.requiredClass == classId && itr.second.name == name)
+                return &itr.second;
+
+        return nullptr;
+    }
+
+    PlayerPremadeSpecTemplate const* FindBuild(uint32 entry)
+    {
+        auto const& builds = sObjectMgr.GetPlayerPremadeSpecTemplates();
+        auto itr = builds.find(entry);
+        return itr != builds.end() ? &itr->second : nullptr;
+    }
+
+    uint32 CountMembersOnBuild(uint8 classId, std::string const& name)
+    {
+        uint32 count = 0;
+        for (RaidGuildMember const& member : sRaidGuildMgr.GetRoster())
+            if (member.classId == classId && member.spec == name)
+                count++;
+
+        return count;
+    }
+
+    uint32 TalentMaxRank(TalentEntry const* pTalent)
+    {
+        uint32 rank = 0;
+        for (uint32 i = 0; i < MAX_TALENT_RANK; ++i)
+            if (pTalent->RankID[i])
+                rank = i + 1;
+
+        return rank;
+    }
+
+    // Checks the order a point at a time, which is checking every prefix: what a character on
+    // the way to sixty is given is a prefix, so an order that is only legal once it is finished
+    // still hands out illegal builds at every level before that. The same rules the client's
+    // talent frame enforces, because talents reach a bot through LearnSpell, which checks none.
+    bool ValidateBuildOrder(uint8 classId, std::vector<uint32> const& talents,
+        std::vector<uint32>& spells, std::string& error)
+    {
+        uint32 const classMask = 1 << (classId - 1);
+
+        if (talents.empty())
+        {
+            error = "it has no points";
+            return false;
+        }
+
+        if (talents.size() > RAIDGUILD_BUILD_MAX_POINTS)
+        {
+            error = Format("it spends %u points and a level sixty has %u", uint32(talents.size()),
+                RAIDGUILD_BUILD_MAX_POINTS);
+            return false;
+        }
+
+        std::map<uint32, uint32> rankOf;
+        std::map<uint32, std::map<uint32, uint32>> spentByTabRow;
+
+        for (uint32 point = 0; point < talents.size(); ++point)
+        {
+            uint32 const talentId = talents[point];
+            TalentEntry const* pTalent = sTalentStore.LookupEntry(talentId);
+            if (!pTalent)
+            {
+                error = Format("point %u is talent %u, which does not exist", point + 1, talentId);
+                return false;
+            }
+
+            TalentTabEntry const* pTab = sTalentTabStore.LookupEntry(pTalent->TalentTab);
+            if (!pTab || !(pTab->ClassMask & classMask))
+            {
+                error = Format("point %u is talent %u, which belongs to another class", point + 1, talentId);
+                return false;
+            }
+
+            uint32 const rank = rankOf[talentId] + 1;
+            if (rank > TalentMaxRank(pTalent))
+            {
+                error = Format("point %u takes talent %u past its %u ranks", point + 1, talentId,
+                    TalentMaxRank(pTalent));
+                return false;
+            }
+
+            uint32 above = 0;
+            for (auto const& row : spentByTabRow[pTalent->TalentTab])
+                if (row.first < pTalent->Row)
+                    above += row.second;
+
+            if (above < pTalent->Row * 5)
+            {
+                error = Format("point %u is talent %u on row %u, which needs %u points above it and has %u",
+                    point + 1, talentId, pTalent->Row + 1, pTalent->Row * 5, above);
+                return false;
+            }
+
+            if (pTalent->DependsOn && rankOf[pTalent->DependsOn] <= pTalent->DependsOnRank)
+            {
+                error = Format("point %u is talent %u, which needs talent %u at rank %u first",
+                    point + 1, talentId, pTalent->DependsOn, pTalent->DependsOnRank + 1);
+                return false;
+            }
+
+            rankOf[talentId] = rank;
+            spentByTabRow[pTalent->TalentTab][pTalent->Row]++;
+            spells.push_back(pTalent->RankID[rank - 1]);
+        }
+
+        return true;
+    }
+
+    // Both tables are read by bots on every map, so they are only ever reloaded from the world
+    // thread, after the writes that changed them have landed.
+    void ReloadBuildsThen(ObjectGuid replyGuid, std::string const& reply)
+    {
+        sRaidGuildMgr.Defer([replyGuid, reply]()
+        {
+            sObjectMgr.LoadPlayerPremadeTemplates();
+            sItemEvaluator.Load();
+            ReplyTo(replyGuid, reply);
+        });
+    }
+
+    char const* const STAT_WEIGHT_COLUMNS =
+        "`avg_hit`, `dps`, `speed`, `armor`, `stam`, `spi`, `intellect`, `str`, `agi`,"
+        " `ap`, `hit`, `crit`, `weapon_skill`, `defense`, `dodge`, `parry`, `block`,"
+        " `block_value`, `ranged_ap`, `spdmg`, `sppen`, `sphit`, `spcrit`, `spheal`, `mp5`,"
+        " `fire_res`, `nat_res`, `frost_res`, `hit_cap`, `sphit_cap`, `weapon_skill_cap`";
+}
+
+// .raidguild build list
+// Every build, every gear profile a build can borrow weights from, then a summary line.
+bool ChatHandler::HandleRaidGuildBuildListCommand(char* /*args*/)
+{
+    std::vector<PlayerPremadeSpecTemplate const*> builds;
+    for (auto const& itr : sObjectMgr.GetPlayerPremadeSpecTemplates())
+        builds.push_back(&itr.second);
+
+    std::sort(builds.begin(), builds.end(), [](PlayerPremadeSpecTemplate const* a, PlayerPremadeSpecTemplate const* b)
+    {
+        return a->entry < b->entry;
+    });
+
+    for (PlayerPremadeSpecTemplate const* pBuild : builds)
+    {
+        PSendSysMessage("buildinfo entry=%u class=%u role=%u level=%u ordered=%u points=%u weights=%u inuse=%u authored=%u name=%s",
+            pBuild->entry, uint32(pBuild->requiredClass), uint32(pBuild->role), uint32(pBuild->level),
+            pBuild->ordered ? 1 : 0, uint32(pBuild->spells.size()),
+            sItemEvaluator.HasWeights(pBuild->requiredClass, pBuild->name) ? 1 : 0,
+            CountMembersOnBuild(pBuild->requiredClass, pBuild->name),
+            pBuild->entry >= RAIDGUILD_AUTHORED_BUILD_BASE ? 1 : 0, pBuild->name.c_str());
+    }
+
+    uint32 profiles = 0;
+    std::unique_ptr<QueryResult> result(WorldDatabase.Query(
+        "SELECT `class`, `spec` FROM `raidguild_stat_weight` ORDER BY `class`, `spec`"));
+    if (result)
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            PSendSysMessage("buildweights class=%u spec=%s", fields[0].GetUInt32(), fields[1].GetCppString().c_str());
+            profiles++;
+        }
+        while (result->NextRow());
+    }
+
+    PSendSysMessage("builds count=%u weights=%u", uint32(builds.size()), profiles);
+    return true;
+}
+
+// .raidguild build show <entry>
+// A build's points as talent ids, in spend order when it has one. Several buildpoints lines,
+// then a buildshow line that ends it.
+bool ChatHandler::HandleRaidGuildBuildShowCommand(char* args)
+{
+    uint32 entry = 0;
+    if (!ExtractUInt32(&args, entry))
+    {
+        SendSysMessage("Syntax: .raidguild build show <entry>");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    PlayerPremadeSpecTemplate const* pBuild = FindBuild(entry);
+    if (!pBuild)
+    {
+        PSendSysMessage("RaidGuild: no build has entry %u.", entry);
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    // An ordered build is one spell per point already. An unordered one is a finished set of
+    // top ranks, which is expanded into a point per rank; the client puts those in an order.
+    std::vector<uint32> points;
+    for (uint32 spellId : pBuild->spells)
+    {
+        TalentSpellPos const* pPos = GetTalentSpellPos(spellId);
+        if (!pPos)
+            continue;
+
+        uint32 const count = pBuild->ordered ? 1 : uint32(pPos->rank) + 1;
+        for (uint32 i = 0; i < count; ++i)
+            points.push_back(pPos->talent_id);
+    }
+
+    for (size_t start = 0; start < points.size(); start += RAIDGUILD_BUILD_TALENTS_PER_LINE)
+    {
+        std::ostringstream line;
+        for (size_t i = start; i < points.size() && i < start + RAIDGUILD_BUILD_TALENTS_PER_LINE; ++i)
+            line << (i == start ? "" : ",") << points[i];
+
+        PSendSysMessage("buildpoints entry=%u talents=%s", entry, line.str().c_str());
+    }
+
+    PSendSysMessage("buildshow entry=%u class=%u role=%u ordered=%u points=%u name=%s", entry,
+        uint32(pBuild->requiredClass), uint32(pBuild->role), pBuild->ordered ? 1 : 0,
+        uint32(points.size()), pBuild->name.c_str());
+    return true;
+}
+
+// .raidguild build begin <class id> <role> <weights|keep> <name>
+// Opens a draft. The weights name a gear profile for the build to copy its stat weights from,
+// because a build's name is also the key its gear is scored under, and a new name has none.
+// keep is for saving over an authored build that already has its own.
+bool ChatHandler::HandleRaidGuildBuildBeginCommand(char* args)
+{
+    uint32 classId = 0;
+    char* roleStr = nullptr;
+    char* weightsStr = nullptr;
+    char* nameStr = nullptr;
+    if (!ExtractUInt32(&args, classId) || !(roleStr = ExtractArg(&args)) ||
+        !(weightsStr = ExtractArg(&args)) || !(nameStr = ExtractArg(&args)))
+    {
+        SendSysMessage("Syntax: .raidguild build begin <class id> <role> <weights|keep> <name>");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    BuildDraft draft;
+    draft.classId = uint8(classId);
+    draft.weights = weightsStr;
+    draft.name = nameStr;
+
+    if (!classId || classId >= MAX_CLASSES || !((1 << (classId - 1)) & CLASSMASK_ALL_PLAYABLE))
+    {
+        PSendSysMessage("RaidGuild: %u is not a playable class.", classId);
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    if (!ExtractRole(roleStr, draft.role) || draft.role == ROLE_INVALID)
+    {
+        SendSysMessage("RaidGuild: role is tank, healer, meleedps or rangedps.");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    if (!IsBuildNameUsable(draft.name))
+    {
+        SendSysMessage("RaidGuild: a build name is lower case letters, digits, - and _, up to 48 long.");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(g_buildDraftLock);
+        g_buildDrafts[BuildDraftKey(this)] = draft;
+    }
+
+    PSendSysMessage("buildbegin class=%u name=%s", classId, draft.name.c_str());
+    return true;
+}
+
+// .raidguild build add <talent id> [talent id...]
+// Appends points to the open draft, one talent id per point, so a talent taken to rank three is
+// its id three times.
+bool ChatHandler::HandleRaidGuildBuildAddCommand(char* args)
+{
+    std::vector<uint32> added;
+    uint32 talentId = 0;
+    while (ExtractUInt32(&args, talentId))
+        added.push_back(talentId);
+
+    std::lock_guard<std::mutex> lock(g_buildDraftLock);
+    auto itr = g_buildDrafts.find(BuildDraftKey(this));
+    if (itr == g_buildDrafts.end())
+    {
+        SendSysMessage("RaidGuild: no build is open; start one with .raidguild build begin.");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    itr->second.talents.insert(itr->second.talents.end(), added.begin(), added.end());
+    PSendSysMessage("buildadd points=%u", uint32(itr->second.talents.size()));
+    return true;
+}
+
+// .raidguild build save
+// Checks the open draft point by point and writes it. Refuses a shipped build's name, and
+// saves over an authored build of the same name and class in place.
+bool ChatHandler::HandleRaidGuildBuildSaveCommand(char* /*args*/)
+{
+    BuildDraft draft;
+    {
+        std::lock_guard<std::mutex> lock(g_buildDraftLock);
+        auto itr = g_buildDrafts.find(BuildDraftKey(this));
+        if (itr == g_buildDrafts.end())
+        {
+            SendSysMessage("RaidGuild: no build is open; start one with .raidguild build begin.");
+            SetSentErrorMessage(true);
+            return false;
+        }
+
+        draft = itr->second;
+        g_buildDrafts.erase(itr);
+    }
+
+    std::vector<uint32> spells;
+    std::string error;
+    if (!ValidateBuildOrder(draft.classId, draft.talents, spells, error))
+    {
+        PSendSysMessage("RaidGuild: build '%s' was not saved, %s.", draft.name.c_str(), error.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    uint32 entry = 0;
+    if (PlayerPremadeSpecTemplate const* pExisting = FindBuild(draft.classId, draft.name))
+    {
+        if (pExisting->entry < RAIDGUILD_AUTHORED_BUILD_BASE)
+        {
+            PSendSysMessage("RaidGuild: '%s' is a shipped build; save the copy under a new name.", draft.name.c_str());
+            SetSentErrorMessage(true);
+            return false;
+        }
+        entry = pExisting->entry;
+    }
+    else
+    {
+        std::unique_ptr<QueryResult> result(WorldDatabase.PQuery(
+            "SELECT MAX(`entry`) FROM `player_premade_spell_template` WHERE `entry` >= %u",
+            RAIDGUILD_AUTHORED_BUILD_BASE));
+        uint32 const highest = result ? result->Fetch()[0].GetUInt32() : 0;
+        entry = highest >= RAIDGUILD_AUTHORED_BUILD_BASE ? highest + 1 : RAIDGUILD_AUTHORED_BUILD_BASE;
+    }
+
+    std::string escapedName = draft.name;
+    WorldDatabase.escape_string(escapedName);
+
+    if (draft.weights == "keep")
+    {
+        if (!sItemEvaluator.HasWeights(draft.classId, draft.name))
+        {
+            PSendSysMessage("RaidGuild: '%s' has no stat weights of its own to keep; name a gear profile.",
+                draft.name.c_str());
+            SetSentErrorMessage(true);
+            return false;
+        }
+    }
+    else
+    {
+        if (!sItemEvaluator.HasWeights(draft.classId, draft.weights))
+        {
+            PSendSysMessage("RaidGuild: there is no gear profile '%s' for class %u.", draft.weights.c_str(),
+                uint32(draft.classId));
+            SetSentErrorMessage(true);
+            return false;
+        }
+
+        std::string escapedWeights = draft.weights;
+        WorldDatabase.escape_string(escapedWeights);
+
+        // Copied rather than referenced, so the build's gear scoring can be tuned later without
+        // moving the profile it started from.
+        if (draft.weights != draft.name)
+        {
+            WorldDatabase.DirectPExecute("DELETE FROM `raidguild_stat_weight` WHERE `class` = %u AND `spec` = '%s'",
+                uint32(draft.classId), escapedName.c_str());
+            WorldDatabase.DirectPExecute(
+                "INSERT INTO `raidguild_stat_weight` (`class`, `spec`, %s) SELECT `class`, '%s', %s"
+                " FROM `raidguild_stat_weight` WHERE `class` = %u AND `spec` = '%s'",
+                STAT_WEIGHT_COLUMNS, escapedName.c_str(), STAT_WEIGHT_COLUMNS, uint32(draft.classId),
+                escapedWeights.c_str());
+        }
+    }
+
+    WorldDatabase.DirectPExecute("DELETE FROM `player_premade_spell` WHERE `entry` = %u", entry);
+    WorldDatabase.DirectPExecute("DELETE FROM `player_premade_spell_template` WHERE `entry` = %u", entry);
+    WorldDatabase.DirectPExecute(
+        "INSERT INTO `player_premade_spell_template` (`entry`, `class`, `level`, `role`, `name`)"
+        " VALUES (%u, %u, 60, %u, '%s')", entry, uint32(draft.classId), uint32(draft.role), escapedName.c_str());
+
+    std::ostringstream rows;
+    for (size_t i = 0; i < spells.size(); ++i)
+        rows << (i ? ", " : "") << "(" << entry << ", " << spells[i] << ", " << (i + 1) << ")";
+
+    WorldDatabase.DirectPExecute("INSERT INTO `player_premade_spell` (`entry`, `spell`, `spend_order`) VALUES %s",
+        rows.str().c_str());
+
+    ReloadBuildsThen(RaidGuildReplyGuid(), Format("buildsaved entry=%u class=%u points=%u name=%s",
+        entry, uint32(draft.classId), uint32(spells.size()), draft.name.c_str()));
+    return true;
+}
+
+// .raidguild build rename <entry> <newname>
+// Renames an authored build, its stat weights and every roster member on it together.
+bool ChatHandler::HandleRaidGuildBuildRenameCommand(char* args)
+{
+    uint32 entry = 0;
+    char* nameStr = nullptr;
+    if (!ExtractUInt32(&args, entry) || !(nameStr = ExtractArg(&args)))
+    {
+        SendSysMessage("Syntax: .raidguild build rename <entry> <newname>");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    std::string const newName = nameStr;
+    PlayerPremadeSpecTemplate const* pBuild = FindBuild(entry);
+    if (!pBuild || entry < RAIDGUILD_AUTHORED_BUILD_BASE)
+    {
+        PSendSysMessage("RaidGuild: %u is not an authored build.", entry);
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    if (!IsBuildNameUsable(newName) || FindBuild(pBuild->requiredClass, newName))
+    {
+        PSendSysMessage("RaidGuild: '%s' is not a usable name, or another build of the class has it.", newName.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    uint8 const classId = pBuild->requiredClass;
+    std::string const oldName = pBuild->name;
+    std::string escapedOld = oldName;
+    std::string escapedNew = newName;
+    WorldDatabase.escape_string(escapedOld);
+    WorldDatabase.escape_string(escapedNew);
+
+    WorldDatabase.DirectPExecute("UPDATE `player_premade_spell_template` SET `name` = '%s' WHERE `entry` = %u",
+        escapedNew.c_str(), entry);
+    WorldDatabase.DirectPExecute("UPDATE `raidguild_stat_weight` SET `spec` = '%s' WHERE `class` = %u AND `spec` = '%s'",
+        escapedNew.c_str(), uint32(classId), escapedOld.c_str());
+
+    uint32 moved = 0;
+    std::vector<std::string> members;
+    for (RaidGuildMember const& member : sRaidGuildMgr.GetRoster())
+        if (member.classId == classId && member.spec == oldName)
+            members.push_back(member.name);
+
+    for (std::string const& member : members)
+    {
+        std::string error;
+        if (sRaidGuildMgr.SetMemberSpec(member, newName, error))
+            moved++;
+    }
+
+    ReloadBuildsThen(RaidGuildReplyGuid(), Format("buildrenamed entry=%u members=%u name=%s",
+        entry, moved, newName.c_str()));
+    return true;
+}
+
+// .raidguild build delete <entry>
+// Deletes an authored build and its stat weights. Refused while any roster member is on it.
+bool ChatHandler::HandleRaidGuildBuildDeleteCommand(char* args)
+{
+    uint32 entry = 0;
+    if (!ExtractUInt32(&args, entry))
+    {
+        SendSysMessage("Syntax: .raidguild build delete <entry>");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    PlayerPremadeSpecTemplate const* pBuild = FindBuild(entry);
+    if (!pBuild || entry < RAIDGUILD_AUTHORED_BUILD_BASE)
+    {
+        PSendSysMessage("RaidGuild: %u is not an authored build.", entry);
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    if (uint32 const inUse = CountMembersOnBuild(pBuild->requiredClass, pBuild->name))
+    {
+        PSendSysMessage("RaidGuild: %u roster member%s still on '%s'; move them to another build first.",
+            inUse, inUse == 1 ? " is" : "s are", pBuild->name.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    std::string escapedName = pBuild->name;
+    WorldDatabase.escape_string(escapedName);
+    uint32 const classId = pBuild->requiredClass;
+
+    WorldDatabase.DirectPExecute("DELETE FROM `player_premade_spell` WHERE `entry` = %u", entry);
+    WorldDatabase.DirectPExecute("DELETE FROM `player_premade_spell_template` WHERE `entry` = %u", entry);
+    WorldDatabase.DirectPExecute("DELETE FROM `raidguild_stat_weight` WHERE `class` = %u AND `spec` = '%s'",
+        classId, escapedName.c_str());
+
+    ReloadBuildsThen(RaidGuildReplyGuid(), Format("builddeleted entry=%u", entry));
     return true;
 }

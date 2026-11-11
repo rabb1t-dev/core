@@ -124,8 +124,27 @@ ChatCommand * ChatHandler::getCommandTable()
         { nullptr,      0,                      false, nullptr,                                        "", nullptr },
     };
 
+    static ChatCommand raidGuildBuildCommandTable[] =
+    {
+        { "list",       SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildBuildListCommand,   "", nullptr },
+        { "show",       SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildBuildShowCommand,   "", nullptr },
+        { "begin",      SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildBuildBeginCommand,  "", nullptr },
+        { "add",        SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildBuildAddCommand,    "", nullptr },
+        { "save",       SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildBuildSaveCommand,   "", nullptr },
+        { "rename",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildBuildRenameCommand, "", nullptr },
+        { "delete",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildBuildDeleteCommand, "", nullptr },
+        { nullptr,      0,                      false, nullptr,                                         "", nullptr },
+    };
+
     static ChatCommand raidGuildCommandTable[] =
     {
+        { "build",      SEC_ADMINISTRATOR,      true,  nullptr,                                        "", raidGuildBuildCommandTable },
+        { "set",        SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildSetCommand,        "", nullptr },
+        { "subgroup",   SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildSubgroupCommand,   "", nullptr },
+        { "respec",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildRespecCommand,     "", nullptr },
+        { "gear",       SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildGearCommand,       "", nullptr },
+        { "rename",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildRenameCommand,     "", nullptr },
+        { "retire",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildRetireCommand,     "", nullptr },
         { "add",        SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildAddCommand,        "", nullptr },
         { "remove",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildRemoveCommand,     "", nullptr },
         { "spec",       SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildSpecCommand,       "", nullptr },
