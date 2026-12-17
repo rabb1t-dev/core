@@ -20,6 +20,7 @@
 #include "Common.h"
 #include "Policies/Singleton.h"
 
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -59,6 +60,9 @@ struct ResolvedStats
     int32 ranged_ap = 0;
 
     int32 spdmg = 0;
+    // Damage to a single school, indexed by SpellSchools. Kept apart from spdmg, which is the
+    // all-schools column the stat sheet records, and credited only to specs that cast it.
+    int32 spdmg_school[7] = {};
     int32 sppen = 0;
     int32 sphit = 0;
     int32 spcrit = 0;
@@ -115,6 +119,10 @@ struct StatWeights
     float fire_res = 0.0f;
     float nat_res = 0.0f;
     float frost_res = 0.0f;
+
+    // Schools this spec's damage is cast in, as a school mask. Not a column: derived from the
+    // class and spec at load. Single-school spell damage in one of them is worth spdmg.
+    uint32 spdmg_schools = 0;
 
     // Hard caps, in the same gear-derived units the resolver accumulates: the total past
     // which another point is worth nothing. Zero means uncapped.
@@ -226,7 +234,59 @@ class ItemEvaluator
                                  bool requireShield = false,
                                  bool anyArmorClass = false) const;
 
+        // Whether this character could have come by the item at all, and through which quest.
+        //
+        // Gear handed out by level and score alone produced characters no player could be: a
+        // Horde warrior with Magni's Will, which only Princess Moira in Ironforge gives out, two
+        // of a ring that is one of four choices from a single quest, a Stormpike pendant on an
+        // undead priest. None of that is in the item row. Magni's Will has no race mask, the
+        // Alterac Valley gear has no reputation requirement, and the only thing that makes
+        // either one Alliance is who hands it over.
+        //
+        // An item that drops or is crafted is open to anyone. Otherwise one of its sources has
+        // to be reachable: a vendor that is not hostile to the character, or a quest its race
+        // and class may take, from a giver that is not hostile, that is not already spent.
+        // `claimedQuests` is the set already spent; a quest-only item reports the quest it
+        // would come from through `pQuestId`, so the caller can spend it. A repeatable quest
+        // is never spent. An item with no recorded source at all is allowed, since that says
+        // more about the database than the item.
+        bool CanObtain(Player const* pPlayer, ItemPrototype const* pProto,
+                       std::set<uint32> const& claimedQuests, uint32* pQuestId = nullptr) const;
+
+        // The quest an item the character already holds came from, so that what it is wearing
+        // spends quests before anything new is chosen. Zero when it did not need one.
+        uint32 SourceQuestOf(Player const* pPlayer, ItemPrototype const* pProto,
+                             std::set<uint32> const& claimedQuests) const;
+
+        // Whether anything in this patch's world hands the item out: a drop, a craft, a vendor
+        // or a quest. Stands in for ItemPrototype::Discovered when dressing a member, because a
+        // drop is only discovered once someone on this server has looted it, and on a server
+        // this size that left most dungeon blues out of every pool.
+        bool HasSource(uint32 itemId) const { return m_sources.find(itemId) != m_sources.end(); }
+
+        // The class a dungeon set is cut for. Dungeon sets 1 and 2 carry no class restriction
+        // in this database, so a priest scoring Magister's and Dreadmist pieces on intellect
+        // dressed as half a mage and half a warlock. Zero for a set that belongs to nobody in
+        // particular, which includes every set the item rows already restrict.
+        static uint8 ItemSetClass(uint32 setId);
+
     private:
+        struct ItemSources
+        {
+            // Drops, or is made by a profession: anyone may have it.
+            bool open = false;
+            std::vector<uint32> vendorFactions;
+            std::vector<uint32> quests;
+        };
+
+        void LoadItemSources();
+        bool IsQuestReachable(Player const* pPlayer, uint32 questId) const;
+
+        std::unordered_map<uint32, ItemSources> m_sources;
+        // Faction templates of the creatures that start each quest. Empty for a quest started
+        // from an object or an item, which is judged on its race and class masks alone.
+        std::unordered_map<uint32, std::vector<uint32>> m_questStarterFactions;
+
         void ApplySpell(ResolvedStats& stats, SpellEntry const* pSpell) const;
         void ApplyEnchantment(ResolvedStats& stats, SpellItemEnchantmentEntry const* pEnchant) const;
         void ApplyWeaponShape(ResolvedStats& stats, ItemPrototype const* pProto) const;

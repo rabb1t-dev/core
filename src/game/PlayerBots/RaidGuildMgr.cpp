@@ -37,6 +37,8 @@
 #include "World.h"
 #include "WorldSession.h"
 
+#include <map>
+
 INSTANTIATE_SINGLETON_1(RaidGuildMgr);
 
 // Roster members are given an account of their own, but no `realmd` row to go with it.
@@ -443,6 +445,58 @@ void RaidGuildMgr::SaveProvisioning(RaidGuildMember const& member) const
         member.guid, member.accountId, escapedName.c_str());
 }
 
+// Puts a member just provisioned into the guild the rest of the roster belongs to.
+//
+// Creating a member from the addon is `add` followed by `provision`, and neither ever touched a
+// guild. Joining was a separate command run by hand, so every member made after the last run sat
+// outside the guild they were made for -- twenty-three of thirty-two at the time it was noticed.
+//
+// The guild is the one most of the roster is already in rather than a name written down here, so
+// there is nothing to configure and nothing to go stale. A roster in no guild yet is left alone:
+// founding one needs a character in the world and stays an explicit step.
+static void JoinRosterGuild(RaidGuildMember const& member, std::vector<RaidGuildMember> const& roster)
+{
+    std::map<uint32, uint32> byGuild;
+    for (RaidGuildMember const& other : roster)
+    {
+        if (!other.IsProvisioned() || other.guid == member.guid)
+            continue;
+
+        if (uint32 const guildId = Player::GetGuildIdFromDB(ObjectGuid(HIGHGUID_PLAYER, other.guid)))
+            ++byGuild[guildId];
+    }
+
+    uint32 bestGuild = 0;
+    uint32 bestCount = 0;
+    for (auto const& entry : byGuild)
+    {
+        if (entry.second > bestCount)
+        {
+            bestGuild = entry.first;
+            bestCount = entry.second;
+        }
+    }
+
+    Guild* pGuild = bestGuild ? sGuildMgr.GetGuildById(bestGuild) : nullptr;
+    if (!pGuild)
+        return;
+
+    ObjectGuid const guid(HIGHGUID_PLAYER, member.guid);
+    if (pGuild->GetRank(guid) != -1)
+        return;
+
+    // Guild::AddMember refuses a character the player cache has no entry for, which a character
+    // saved a moment ago does not always have yet.
+    if (!sObjectMgr.GetPlayerDataByGUID(member.guid))
+        sObjectMgr.LoadPlayerCacheData(member.guid);
+
+    if (pGuild->AddMember(guid, GR_MEMBER) != GuildAddStatus::OK)
+    {
+        sLog.Out(LOG_BASIC, LOG_LVL_ERROR, "[RaidGuild] '%s' was provisioned but could not be added to its guild.",
+            member.name.c_str());
+    }
+}
+
 bool RaidGuildMgr::ProvisionMember(std::string const& name, std::string& error)
 {
     RaidGuildMember* pMember = FindMemberInternal(name);
@@ -481,6 +535,7 @@ bool RaidGuildMgr::ProvisionMember(std::string const& name, std::string& error)
 
         sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[RaidGuild] '%s' already existed as character %u; adopted it.",
             pMember->name.c_str(), pMember->guid);
+        JoinRosterGuild(*pMember, m_roster);
         return true;
     }
 
@@ -516,6 +571,7 @@ bool RaidGuildMgr::ProvisionMember(std::string const& name, std::string& error)
 
     sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[RaidGuild] provisioned '%s' as character %u on account %u.",
         pMember->name.c_str(), guidLow, accountId);
+    JoinRosterGuild(*pMember, m_roster);
     return true;
 }
 
@@ -677,6 +733,55 @@ bool RaidGuildMgr::DismissMember(std::string const& name, std::string& error)
     }
 
     return true;
+}
+
+void RaidGuildMgr::ResummonGroupFor(ObjectGuid leaderGuid, uint32 attemptsLeft)
+{
+    Defer([this, leaderGuid, attemptsLeft]()
+    {
+        // Asked from the login handler, which can run before the player has reached the world.
+        Player* pLeader = sObjectAccessor.FindPlayer(leaderGuid);
+        if (!pLeader || !pLeader->IsInWorld() || pLeader->IsBeingTeleported())
+        {
+            if (attemptsLeft)
+                ResummonGroupFor(leaderGuid, attemptsLeft - 1);
+            return;
+        }
+
+        Group* pGroup = pLeader->GetGroup();
+        if (!pGroup || !pGroup->IsLeader(leaderGuid))
+            return;
+
+        std::vector<std::string> names;
+        for (RaidGuildMember const& member : m_roster)
+            if (member.IsProvisioned() && !FindSummonedMember(member) &&
+                pGroup->IsMember(ObjectGuid(HIGHGUID_PLAYER, member.guid)))
+                names.push_back(member.name);
+
+        if (names.empty())
+            return;
+
+        std::string error;
+        if (!PrepareGroup(pLeader, pGroup->GetMembersCount(), error))
+        {
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[RaidGuild] resummon leader=%s refused: %s",
+                     pLeader->GetName(), error.c_str());
+            return;
+        }
+
+        uint32 summoned = 0;
+        for (std::string const& name : names)
+        {
+            if (SummonMember(name, pLeader, error))
+                summoned++;
+            else
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[RaidGuild] resummon leader=%s member=%s failed: %s",
+                         pLeader->GetName(), name.c_str(), error.c_str());
+        }
+
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[RaidGuild] resummon leader=%s summoned=%u of %u",
+                 pLeader->GetName(), summoned, uint32(names.size()));
+    });
 }
 
 bool RaidGuildMgr::FormGuild(std::string const& guildName, Player* pMaster, uint32& added,

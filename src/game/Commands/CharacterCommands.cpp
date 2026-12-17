@@ -5733,6 +5733,8 @@ bool ChatHandler::HandleGroupAddItemCommand(char* args)
     return true;
 }
 
+static uint32 RallyGroupOn(Player* pPlayer, Group* pGroup);
+
 bool ChatHandler::HandleGroupReviveCommand(char* args)
 {
     Player* pPlayer = m_session->GetPlayer();
@@ -5742,6 +5744,12 @@ bool ChatHandler::HandleGroupReviveCommand(char* args)
         SendSysMessage("You are not in a group.");
         SetSentErrorMessage(true);
         return false;
+    }
+
+    if (args && strcmp(args, "here") == 0)
+    {
+        PSendSysMessage("Revived you and rallied %u group members on you.", RallyGroupOn(pPlayer, pGroup));
+        return true;
     }
 
     for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
@@ -5818,6 +5826,62 @@ bool ChatHandler::HandleGroupSummonCommand(char* args)
 
     PSendSysMessage("Sent summon request to all group members.");
     return true;
+}
+
+// `.group revive here`: everybody back on their feet at full health and mana, standing where the
+// caller died, the caller included.
+//
+// Where the caller died is the corpse once they have released, which may be on another map from
+// the graveyard their ghost is standing in, and their own position while they have not. Members
+// are moved whether or not they were dead, so the group stands up together.
+static uint32 RallyGroupOn(Player* pPlayer, Group* pGroup)
+{
+    uint32 mapId = pPlayer->GetMapId();
+    float x = pPlayer->GetPositionX();
+    float y = pPlayer->GetPositionY();
+    float z = pPlayer->GetPositionZ();
+    float o = pPlayer->GetOrientation();
+    if (Corpse* pCorpse = pPlayer->GetCorpse())
+    {
+        mapId = pCorpse->GetMapId();
+        x = pCorpse->GetPositionX();
+        y = pCorpse->GetPositionY();
+        z = pCorpse->GetPositionZ();
+        o = pCorpse->GetOrientation();
+    }
+
+    auto const restore = [](Player* pMember)
+    {
+        if (pMember->IsDead())
+        {
+            pMember->ResurrectPlayer(1.0f);
+            pMember->SpawnCorpseBones();
+        }
+
+        pMember->SetHealth(pMember->GetMaxHealth());
+        if (pMember->GetPowerType() == POWER_MANA)
+            pMember->SetPower(POWER_MANA, pMember->GetMaxPower(POWER_MANA));
+    };
+
+    // The caller first, so the instance the members are sent into is the one the caller is
+    // being sent back to.
+    restore(pPlayer);
+    if (pPlayer->GetMapId() != mapId || !pPlayer->IsWithinDist3d(x, y, z, 1.0f))
+        pPlayer->TeleportTo(mapId, x, y, z, o);
+
+    uint32 rallied = 0;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || pMember == pPlayer)
+            continue;
+
+        restore(pMember);
+        pMember->TeleportTo(mapId, x, y, z, o);
+        ++rallied;
+    }
+
+    return rallied;
 }
 
 bool ChatHandler::HandleListExploredAreasCommand(char* args)

@@ -4709,7 +4709,13 @@ void Player::BuildPlayerRepop()
 
     // The ghost run speed rate keys off this state, and ghost form was applied further up
     // while the state was still CORPSE, so nothing has recalculated speed since it changed.
-    UpdateSpeed(MOVE_RUN, true);
+    //
+    // Not forced. Forcing writes the server's copy and tells no client, so a bot's ghost ran at
+    // the rate while a player's client kept the speed it was sent under CORPSE, then acknowledged
+    // that one and wrote it back over the rate. Sent the ordinary way it is a change the client
+    // has to acknowledge, and the release teleport already waits for every acknowledgement.
+    UpdateSpeed(MOVE_RUN, false);
+    UpdateSpeed(MOVE_SWIM, false);
 }
 
 void Player::ResurrectPlayer(float restore_percent, bool applySickness)
@@ -4744,6 +4750,9 @@ void Player::ResurrectPlayer(float restore_percent, bool applySickness)
     UpdateObjectVisibility();
 
     if (!applySickness)
+        return;
+
+    if (IsBot())
         return;
 
     //Characters from level 1-10 are not affected by resurrection sickness.

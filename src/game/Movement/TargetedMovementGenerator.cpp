@@ -208,6 +208,58 @@ static bool RefusePathThatWouldPull(Unit& owner, PathFinder const& path, Unit co
     return true;
 }
 
+// Clearance kept from a trap on top of its radius, and how far round the owner to look for one.
+// The same numbers the bot AI's own reachability test uses, so the two never disagree about
+// whether a route is clean.
+static constexpr float TRAP_ROUTE_MARGIN = 1.5f;
+static constexpr float TRAP_ROUTE_SCAN = 60.0f;
+
+// Decline a route that crosses an armed gameobject trap the instance tactics name.
+//
+// For the same owners as the pull rule above and for the same reason: the generator holds the
+// finished path, and is re-picking it several times a second, so nothing upstream can judge it.
+static bool RefusePathThroughTrap(Unit& owner, PathFinder const& path, char const* movement)
+{
+    Player* pPlayer = owner.ToPlayer();
+    if (!pPlayer || !pPlayer->AvoidsAggroPulls())
+        return false;
+
+    DungeonTrapField traps;
+    traps.Collect(&owner, TRAP_ROUTE_SCAN);
+    if (traps.Empty())
+        return false;
+
+    PointsArray const& points = path.getPath();
+    float const sx = owner.GetPositionX();
+    float const sy = owner.GetPositionY();
+    float const sz = owner.GetPositionZ();
+
+    for (size_t i = 1; i < points.size(); ++i)
+    {
+        float hitX = 0.0f;
+        float hitY = 0.0f;
+        if (!traps.LegTouches(sx, sy, sz, points[i - 1].x, points[i - 1].y, points[i - 1].z,
+                              points[i].x, points[i].y, points[i].z, TRAP_ROUTE_MARGIN, &hitX, &hitY))
+            continue;
+
+        pPlayer->NotePullRouteRefused();
+
+        if (pPlayer->ShouldLogPullBlock())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] trapblock bot='%s' refused a %s route over the trap at (%.1f %.1f) "
+                     "on map %u, %.1fy from it, route %.1fy over %u points, and is holding position",
+                     pPlayer->GetName(), movement, hitX, hitY, pPlayer->GetMapId(),
+                     owner.GetDistance2d(hitX, hitY), path.Length(), uint32(points.size()));
+
+        if (!owner.movespline->Finalized())
+            owner.StopMoving();
+
+        return true;
+    }
+
+    return false;
+}
+
 //-----------------------------------------------//
 template<class T, typename D>
 bool TargetedMovementGeneratorMedium<T, D>::IsFarEnoughToMoveStationaryFollower(T &owner) const
@@ -400,6 +452,10 @@ void ChaseMovementGenerator<T>::_setTargetLocation(T &owner)
     bool const botIsChasing = owner.IsInCombat() && i_target.getTarget() &&
                               owner.GetVictim() == i_target.getTarget();
     if (!botIsChasing && RefusePathThatWouldPull(owner, path, i_target.getTarget(), "chase"))
+        return;
+
+    // No exemption for being in the fight. An egg hatched on the way to a mob is more mobs.
+    if (RefusePathThroughTrap(owner, path, "chase"))
         return;
 
     m_bRecalculateTravel = false;
@@ -863,6 +919,12 @@ void FollowMovementGenerator<T>::_setTargetLocation(T &owner)
         !i_target->IsWithinDist(&owner, FOLLOW_PULL_RULE_LEASH, false);
 
     if (!beingLeftBehind && RefusePathThatWouldPull(owner, path, i_target.getTarget(), "follow"))
+        return;
+
+    // Nor for being left behind. A bot that falls far enough back is brought to the leader by the
+    // AI's own catch-up, which does not walk; the trail the leader walked is how one crosses the
+    // field on foot, and that is the AI's to follow rather than this generator's.
+    if (RefusePathThroughTrap(owner, path, "follow"))
         return;
 
     m_bRecalculateTravel = false;

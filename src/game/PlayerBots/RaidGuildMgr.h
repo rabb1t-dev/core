@@ -19,6 +19,7 @@
 
 #include "Common.h"
 #include "SharedDefines.h"
+#include "ObjectGuid.h"
 #include "Policies/Singleton.h"
 
 #include <functional>
@@ -26,8 +27,23 @@
 #include <string>
 #include <vector>
 
+class CombatBotBaseAI;
 class Group;
 class Player;
+
+// What dressing a bot for its level did, slot counts as `.raidguild outfit` reports them.
+struct RaidGuildOutfitResult
+{
+    uint32 cleared = 0;
+    uint32 filled = 0;
+    uint32 empty = 0;
+    uint32 bags = 0;
+};
+
+// The Gear Up pass, shared by `.raidguild outfit` and the harness so a test bot is dressed by
+// exactly the code a roster member is. The caller has already refused a bot in combat or one
+// with no stat weights.
+RaidGuildOutfitResult OutfitBotForLevel(Player* pPlayer, CombatBotBaseAI* pAI, bool reset, bool topTier);
 
 // A stable of real, saved characters that gear up over time, as opposed to the throwaway
 // characters `.partybot add` generates. The distinction is not a matter of degree: a
@@ -102,6 +118,11 @@ class RaidGuildMgr
         bool PrepareGroup(Player* pLeader, uint32 expectedSize, std::string& error);
         bool SummonMember(std::string const& name, Player* pLeader, std::string& error);
         bool DismissMember(std::string const& name, std::string& error);
+
+        // A player logging in as the leader of a group gets back every roster member still in
+        // it. Dismissing takes a member out of the group, so one that is still there went down
+        // with the server rather than being sent away.
+        void ResummonGroupFor(ObjectGuid leaderGuid, uint32 attemptsLeft = 200);
 
         // Whether a member is in the world right now, which is a different question from
         // whether it is provisioned.

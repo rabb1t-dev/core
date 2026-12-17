@@ -16,10 +16,12 @@
 
 #include "PartyBotAI.h"
 #include "ItemEvaluator.h"
+#include "BotProvisions.h"
 #include "Player.h"
 #include "Corpse.h"
 #include "CreatureAI.h"
 #include "MotionMaster.h"
+#include "MoveSpline.h"
 #include "TargetedMovementGenerator.h"
 #include "ObjectMgr.h"
 #include "Map.h"
@@ -39,15 +41,20 @@
 #include "RaidGuildMgr.h"
 #include "Geometry.h"
 #include "Maps/PathFinder.h"
+#include "GameObject.h"
 #include "Maps/GridNotifiers.h"
 #include "Maps/GridNotifiersImpl.h"
 #include "Maps/CellImpl.h"
 #include "DynamicObject.h"
 #include "Utilities/Random.h"
+#include "Config/Config.h"
 
+#include <cmath>
 #include <random>
+#include <tuple>
 #include <unordered_map>
 #include <algorithm>
+#include <mutex>
 
 enum PartyBotSpells
 {
@@ -62,6 +69,9 @@ enum PartyBotSpells
     PB_SPELL_SHOOT_BOW = 2480,
     PB_SPELL_SHOOT_GUN = 7918,
     PB_SPELL_SHOOT_CROSSBOW = 7919,
+
+    // Wand versus bow, gun and crossbow. KeepBusy treats them differently: wands are filler for
+    // casters and healers out of mana, weapon shots are for pulling and for ranged damage only.
     PB_SPELL_THROW = 2764,
 };
 
@@ -89,6 +99,35 @@ static constexpr float PB_PORTAL_STEP_IN_RANGE = 25.0f;
 // doorway those coordinates are naming. The two describe the same spot, so this only has to
 // absorb rounding.
 static constexpr float PB_GHOST_ENTRANCE_MATCH = 10.0f;
+
+// How far a ghost trails its leader's ghost before going its own way instead. Both release to the
+// same graveyard and run at the same ghost speed, so a gap this wide means the routes have parted.
+static constexpr float PB_GHOST_FOLLOW_RANGE = 80.0f;
+// How near its own destination a following ghost takes over the last stretch itself. The leader is
+// walking to the leader's body, and a portal has to be stepped into by the run that is looking for it.
+static constexpr float PB_GHOST_FOLLOW_HANDOFF = 50.0f;
+// How far behind the leader a following ghost stands, and how far its spot has to move from where
+// the walk was last aimed before the walk is reissued.
+static constexpr float PB_GHOST_FOLLOW_DIST = 4.0f;
+static constexpr float PB_GHOST_FOLLOW_REAIM = 3.0f;
+// How far apart two bodies may lie and still be the same wipe, which is what makes the leader's way
+// back this bot's way back too.
+static constexpr float PB_GHOST_FOLLOW_SAME_WIPE = 150.0f;
+
+// Whether the leader is dead and is going to walk back to their body as a ghost, which is what the
+// group's own recovery is shaped around. A leader who has released is doing so already. One still
+// lying on the floor will once they press release -- unless there is no client to press it, since a
+// headless leader never releases and waiting on one waits on nothing.
+static bool IsLeaderRunningBack(Player const* pLeader, Player const* pBot)
+{
+    if (!pLeader || pLeader == pBot || pLeader->IsAlive())
+        return false;
+
+    if (pLeader->GetDeathState() == DEAD)
+        return true;
+
+    return pLeader->GetDeathState() == CORPSE && !pLeader->IsBot();
+}
 
 // The share of the current target's threat at which a mob changes its mind about who to hit.
 // ThreatContainer::selectNextVictim flips at 110 percent for someone the creature can reach
@@ -150,6 +189,60 @@ static constexpr float PB_THREAT_RAMP_HEALTH_RATIO = 5.0f;
 // of it.
 static constexpr float PB_THREAT_RANK_SHARE = 0.5f;
 
+// Onyxia, vanilla 1.12. Knock Away (19633) drops her current target's threat by 25 percent.
+// selectNextVictim flips a melee candidate at 110 percent and a ranged one at 130, but her
+// combat reach covers the platform, so a caster at Frostbolt range is on the 110 flip. These two
+// ratios are the ceiling IsOverThreatCeiling holds damage dealers under: 0.75 is still under the
+// 110 melee flip after a Knock Away. The fight itself is in PartyBotOnyxia.cpp.
+static constexpr float PB_ONYXIA_PULL_RATIO_MELEE = 0.75f;
+static constexpr float PB_ONYXIA_PULL_RATIO_RANGED = 0.90f;
+static constexpr uint32 PB_ONYXIA_ENTRY = 10184;
+static constexpr uint32 PB_ONYXIA_WHELP = 11262;
+static constexpr uint32 PB_ONYXIA_HOVER = 17131;
+// spell_cone +120 for Flame Breath, 45 yards; Tail Sweep (15847) is spell_cone -120, the rear
+// 120 degrees inside 30 yards. The warder step below keeps out of both, with a margin.
+static constexpr float PB_ONYXIA_BREATH_DANGER_ARC = 140.0f * M_PI_F / 180.0f;
+static constexpr float PB_ONYXIA_BREATH_RANGE = 45.0f;
+static constexpr float PB_ONYXIA_TAIL_RANGE = 30.0f;
+static constexpr float PB_ONYXIA_TAIL_DANGER_FRONT = 220.0f * M_PI_F / 180.0f;
+// Onyxian Warder (12129), spell list 121290. Fire Nova (20203) is instant school damage,
+// radius index 9 (20 yards), first delay 1 second, repeat 12. Melee stay outside it until
+// that first one has had time to land. 22 is the hit plus a step.
+static constexpr uint32 PB_ONYXIA_WARDER = 12129;
+static constexpr float PB_ONYXIA_NOVA_RANGE = 22.0f;
+static constexpr uint32 PB_ONYXIA_NOVA_WAIT_MS = 2500;
+// One leg of the tank walking a warder off the group. The warder trails him into melee reach,
+// so a leg is longer than the reach and the nova range is cleared in a couple of them.
+static constexpr float PB_ONYXIA_WARDER_PULL_STEP = 10.0f;
+static constexpr uint32 PB_ONYXIA_WARDER_PULL_BEARINGS = 16;
+
+static float OnyxiaAngleBetween(float a, float b)
+{
+    float d = std::fabs(a - b);
+    while (d > M_PI_F * 2.0f)
+        d -= M_PI_F * 2.0f;
+    if (d > M_PI_F)
+        d = M_PI_F * 2.0f - d;
+    return d;
+}
+
+// A point, not a unit: inside her front, or inside her tail, with a margin on both.
+static bool OnyxiaPointInDanger(Creature const* ony, float x, float y, bool tailOnly)
+{
+    if (!ony)
+        return false;
+
+    float const dx = x - ony->GetPositionX();
+    float const dy = y - ony->GetPositionY();
+    float const dist = std::sqrt(dx * dx + dy * dy);
+    float const rel = OnyxiaAngleBetween(ony->GetAngle(x, y), ony->GetOrientation());
+    if (!tailOnly && dist <= PB_ONYXIA_BREATH_RANGE + 2.0f && rel <= PB_ONYXIA_BREATH_DANGER_ARC * 0.5f)
+        return true;
+    if (dist <= PB_ONYXIA_TAIL_RANGE + 2.0f && rel >= PB_ONYXIA_TAIL_DANGER_FRONT * 0.5f)
+        return true;
+    return false;
+}
+
 // How often a bot reports that threat is holding its rotation back. The refusals themselves are
 // counted every time; this only governs how often the running total is written out.
 static constexpr time_t PB_THREAT_LOG_INTERVAL = 3;
@@ -171,6 +264,12 @@ static constexpr uint32 PB_TANK_RAGE_LOW = 200;
 // Everything downstream of that number was throttled by it: the melee ceiling is a share of the
 // tank's threat, so a tank that cannot build threat caps the whole group's damage.
 static constexpr uint32 PB_TANK_RAGE_BLOCK = 450;
+
+// Below this the rage floor above no longer applies to Shield Block. The floor protects threat,
+// and a tank losing health faster than it is healed has stopped being threat limited: Balnazzar
+// took a Stratholme tank from eighty eight percent to dead in six seconds with one Shield Block
+// cast all phase, because a tank spending every point on Sunder never once stood at forty five.
+static constexpr float PB_TANK_BLOCK_PRESSURE_HEALTH = 60.0f;
 
 // How often a rogue with nothing to poison its weapons with says so.
 static constexpr time_t PB_POISON_LOG_INTERVAL = 60;
@@ -322,6 +421,34 @@ static constexpr float PB_TTL_SMOOTHING = 0.35f;
 // every time, and a bot that has just acquired a target is in exactly that position.
 static constexpr float PB_TTL_UNKNOWN_SECONDS = 3600.0f;
 
+// A fifteen second buff on a three minute cooldown wants a target that outlives it.
+static constexpr float PB_COOLDOWN_MIN_FIGHT_SECONDS = 20.0f;
+static constexpr uint32 PB_SPELL_ARCANE_POWER = 12042;
+// Below this a healer's bar is the fight's limit, and Innervate's five fold regeneration for
+// twenty seconds is roughly a third of a bar back for a priest.
+static constexpr float PB_INNERVATE_MANA_PERCENT = 30.0f;
+static constexpr float PB_INNERVATE_PRIEST_BIAS = 10.0f;
+// Low enough that whoever is there will not survive a heal with a cast time.
+static constexpr float PB_SWIFTNESS_HEALTH_PERCENT = 30.0f;
+static constexpr float PB_DESPERATE_PRAYER_HEALTH = 35.0f;
+static constexpr float PB_SHAMAN_CHAIN_LIGHTNING_MANA = 50.0f;
+static constexpr float PB_SHAMAN_MELEE_SHOCK_MANA = 40.0f;
+// Mana Tide for the shaman's own bar below the first, or for a party of casters averaging below
+// the second.
+static constexpr float PB_SHAMAN_MANA_TIDE_SELF = 50.0f;
+static constexpr float PB_SHAMAN_MANA_TIDE_PARTY = 50.0f;
+// How long the leader has to have stood still, and how close, before a shaman lays the totems
+// for a fight that has not started. See IsSettledBeforePull.
+static constexpr uint32 PB_PREPULL_SETTLE_MS = 3000;
+static constexpr float PB_PREPULL_LEADER_RANGE = 15.0f;
+static constexpr float PB_PREPULL_TARGET_RANGE = 50.0f;
+static constexpr float PB_CAT_RIP_MIN_SECONDS = 12.0f;
+// Starfire's cast is three and a half seconds; a target with less than this left is dead or nearly
+// so by the time it lands, and Wrath gets there sooner.
+static constexpr float PB_STARFIRE_MIN_SECONDS = 8.0f;
+static constexpr uint32 PB_BEAR_ENRAGE_RAGE = 150;
+static constexpr float PB_PALADIN_PROTECTION_HEALTH = 30.0f;
+
 // A global cooldown, the floor under what one more combo point can possibly cost however full the
 // energy bar is.
 static constexpr float PB_ROGUE_GCD_SECONDS = 1.5f;
@@ -421,8 +548,8 @@ static constexpr float PB_CASTER_STANDOFF_MAX_TRAVEL = 18.0f;
 static constexpr uint32 PB_CASTER_STANDOFF_HOLD_MS = 3000;
 
 // How far out HoldTacticalStandoff looks for a creature whose standoff this bot is inside. The
-// largest standoff in the table is twenty five, so this only has to cover that plus the distance
-// a bot could be from something it is not yet outside of.
+// largest standoff in the table is thirty two, a healer's off Baron Rivendare, so this only has to
+// cover that plus the distance a bot could be from something it is not yet outside of.
 static constexpr float PB_STANDOFF_SCAN = 40.0f;
 // How much past the asked-for standoff the bot aims, so that the next knockback or the next step
 // of the chase does not put it straight back inside. Small, because every yard past the standoff
@@ -488,6 +615,52 @@ static constexpr float PB_GROUND_HAZARD_MAX_TRAVEL = 14.0f;
 // exists: a walk that cannot finish has to release the bot rather than freeze it.
 static constexpr uint32 PB_GROUND_HAZARD_HOLD_MS = 2500;
 
+// Clearance from a trap on top of its radius when choosing somewhere to stand. Bigger than the
+// route margin because a spot is somewhere the bot then shuffles about in.
+static constexpr float PB_TRAP_AVOID_MARGIN = 2.0f;
+
+// Spreading from a marked ally. The step is longer than a cloud's because the thing being left
+// wanders: Conflagration confuses its carrier, so the circle drifts after whoever stepped out.
+static constexpr float PB_SPREAD_MARGIN = 2.0f;
+static constexpr float PB_SPREAD_MAX_TRAVEL = 18.0f;
+static constexpr uint32 PB_SPREAD_HOLD_MS = 2000;
+
+// Getting out of a frontal cone. The breaths are ninety degrees (Flame Breath, 16390) to a hundred
+// and twenty (Onyxia's and Vaelastrasz's) in spell_cone. A bot moves when it is inside a hundred
+// and fifty and within the breath's reach plus the enter margin, and the walk aims a quarter turn
+// round the side or a few yards past the reach, so the creature has to turn a long way or close
+// a few yards before the bot is in again. Having just arrived, it is settled for a while and only
+// moves for the narrower arc, which still covers every breath above.
+//
+// The front half used to be the trigger, with the exit a third of a turn past its edge: every
+// change of victim swung the front across the casters and walked them again, cancelling the cast,
+// and Drakkisath's casters logged two, ten and twelve casts in eighty five seconds.
+static constexpr float PB_FRONTAL_CONE_ARC = 5.0f * float(M_PI) / 6.0f;
+static constexpr float PB_FRONTAL_CONE_SETTLED_ARC = 2.0f * float(M_PI) / 3.0f;
+static constexpr float PB_FRONTAL_CONE_ENTER_MARGIN = 1.5f;
+static constexpr float PB_FRONTAL_CONE_MARGIN = 3.0f;
+static constexpr uint32 PB_FRONTAL_CONE_HOLD_MS = 2500;
+static constexpr uint32 PB_FRONTAL_CONE_SETTLE_MS = 4000;
+// How far past its own bounding radius a melee bot stops behind the victim it is dodging, so the
+// walk ends inside swing reach rather than at the range it happened to start from.
+static constexpr float PB_FRONTAL_CONE_MELEE_EXIT = 1.0f;
+
+// How far a bot looks for a creature running for help, and how far a stealthed one the instance
+// names. Flare reaches thirty yards and lights ten round its point.
+static constexpr float PB_FLEEING_SCAN = 40.0f;
+static constexpr float PB_STEALTH_SCAN = 28.0f;
+static constexpr uint32 PB_FLARE_SCAN_MS = 1000;
+static constexpr uint32 SPELL_FLARE = 1543;
+
+// How far round the bot a creature that must not evade has to be to forbid dropping threat.
+static constexpr float PB_EVADE_FAIL_SCAN = 80.0f;
+
+// Leader breadcrumbs for walking a trap field: one every few yards, and enough of them to cover the
+// length of the Rookery twice.
+static constexpr float PB_TRAIL_SPACING = 3.0f;
+static constexpr size_t PB_TRAIL_MAX_POINTS = 60;
+static constexpr float PB_TRAIL_TRAP_SCAN = 40.0f;
+
 // How long after the pull rule declines a route a gap closer stays off the table. The rule is asked
 // again on every recomputed path, so a bot that is still being held keeps refreshing this, and one
 // that has genuinely been let through stops. Long enough to outlast the gap between two of those
@@ -534,6 +707,9 @@ float const PB_INTERRUPT_WATCH_RADIUS = 30.0f;
 // fraction of one global cooldown, and the cost of waking the crowd control is the whole of it.
 float const PB_AOE_CC_SAFETY_RADIUS = 15.0f;
 
+// Below this, anybody in the group is the healer's business before any crowd control is.
+float const PB_HEALER_CC_HEALTH_FLOOR = 50.0f;
+
 // What makes a fight a swarm. The Lyceum in Blackrock Depths holds two hundred and forty
 // Anvilrage Reservist spawns on a thirty second respawn, at three tenths of normal health, and
 // against that the pack rules lost two five-man groups in five minutes: the mage cast fifty
@@ -543,6 +719,67 @@ float const PB_SWARM_RADIUS = 40.0f;
 uint32 const PB_SWARM_MAP_ID = 230;
 uint32 const PB_SPELL_WEAKENED_SOUL = 6788;
 uint32 const PB_SWARM_MIN_FODDER = 4;
+
+// The Lyceum is won on one spot. Every Reservist walks to the group, so standing together turns
+// each of them into a target for every area spell at once, and a bot that drifts off is a lone
+// target the stream peels away and kills: the earlier wipes had the casters backing out of melee,
+// kiting and standing off at range, which spread the group across the room and the Reservists
+// with it, out of the tank's Thunder Clap and the mage's Arcane Explosion both.
+//
+// Ranged and healers hold inside the stack radius of the leader. Melee and the tank may step out to
+// the leash to reach something that has arrived, and no further. A bot past its limit plus the
+// slack walks back to a slot around the leader.
+float const PB_SWARM_STACK_RADIUS = 5.0f;
+float const PB_SWARM_MELEE_LEASH = 8.0f;
+float const PB_SWARM_STACK_SLACK = 1.5f;
+float const PB_SWARM_STACK_SLOT = 2.5f;
+// Past this the group has split, which the follow repairs; the stack is for the fight around the
+// leader, not for summoning a bot across the room through the stream.
+float const PB_SWARM_STACK_MAX_REACH = 45.0f;
+// How far out a ranged bot picks single targets, measured from the leader. Wide enough to start on a
+// Reservist as it closes, short enough that it is one the stack will meet anyway.
+float const PB_SWARM_RANGED_TARGET_REACH = 20.0f;
+// Below this a ranged bot's target is left to the area spells and the next cast goes elsewhere.
+float const PB_SWARM_RANGED_DROP_HEALTH = 30.0f;
+
+// The room is a mana fight. Every area spell in it is paid for many times over, so a caster drinks
+// as soon as a potion is worth its whole value rather than at the edge of empty, and the cooldown is
+// spent every two minutes instead of once per fight.
+float const PB_SWARM_POTION_MANA_PERCENT = 60.0f;
+float const PB_SWARM_POTION_HEALTH_PERCENT = 45.0f;
+uint32 const PB_SWARM_EXTRA_MANA_POTIONS = 4;
+uint32 const PB_SWARM_EXTRA_HEALTH_POTIONS = 2;
+// Once per visit, so walking in and out of the doorway is not a potion vendor.
+time_t const PB_SWARM_RESUPPLY_SECONDS = 600;
+
+// The room's spawn footprint with a margin, on the room's own floor, so the Summoner's Tomb next
+// door and Magmus beyond it are outside.
+static bool IsInLyceum(WorldObject const* pObject)
+{
+    if (!pObject || pObject->GetMapId() != PB_SWARM_MAP_ID)
+        return false;
+
+    float const x = pObject->GetPositionX();
+    float const y = pObject->GetPositionY();
+    float const z = pObject->GetPositionZ();
+    return x >= 1270.0f && x <= 1490.0f &&
+           y >= -570.0f && y <= -290.0f &&
+           z >= -100.0f && z <= -70.0f;
+}
+
+// Centre to centre on the ground. Every stack rule measures with this and nothing else: the unit to
+// unit distances subtract both bodies' sizes, so a refusal measured one way and a check measured
+// the other disagreed by a couple of yards and the bot logged a held-ground refusal for a chase the
+// stack had just allowed.
+static float StackDistance(WorldObject const* pAnchor, float x, float y)
+{
+    return std::hypot(pAnchor->GetPositionX() - x, pAnchor->GetPositionY() - y);
+}
+
+static float StackDistance(WorldObject const* pAnchor, WorldObject const* pOther)
+{
+    return StackDistance(pAnchor, pOther->GetPositionX(), pOther->GetPositionY());
+}
 
 // The band Charge works in. Read as plain numbers rather than out of the spell, because the
 // minimum is not stored on it: a spell's range index carries the maximum, and Charge's eight yard
@@ -683,6 +920,9 @@ static constexpr float PB_DRAG_BACK_MAX_GAP = 40.0f;
 // worth casting, and the dump fires above the cost of Heroic Strike plus a little.
 static constexpr uint32 PB_WARRIOR_DPS_RAGE_LOW = 150;
 static constexpr uint32 PB_WARRIOR_DPS_RAGE_DUMP = 200;
+// How soon Mortal Strike, Bloodthirst or Whirlwind has to be back for the dump to leave their rage
+// in the bar.
+static constexpr uint32 PB_WARRIOR_DPS_STRIKE_WINDOW_MS = 1500;
 
 // How often a melee bot rechecks whether it can get back behind its target. Short enough that it
 // returns to the rear promptly once the tank has moved the fight, long enough not to re-issue a
@@ -809,8 +1049,17 @@ static constexpr uint32 PB_INTERRUPT_SHARE_WINDOW_MS = 400;
 // Keyed on the creature rather than on the cast, because a cast has no identity to key on.
 static std::unordered_map<uint64, uint32> g_recentGroupInterrupts;
 
+// Every container in this file that is shared between bots is shared between threads too: maps
+// update on a thread pool, so groups on two maps tick at once, and an unguarded insert rehashing
+// under a concurrent lookup took the world down. One lock for all of them so there is no order to
+// get wrong, recursive because the focus and spare-role functions call each other while holding
+// references into their maps.
+static std::recursive_mutex s_sharedStateLock;
+typedef std::lock_guard<std::recursive_mutex> SharedStateGuard;
+
 static bool WasRecentlyInterrupted(ObjectGuid guid)
 {
+    SharedStateGuard guard(s_sharedStateLock);
     auto itr = g_recentGroupInterrupts.find(guid.GetRawValue());
     if (itr == g_recentGroupInterrupts.end())
         return false;
@@ -820,6 +1069,7 @@ static bool WasRecentlyInterrupted(ObjectGuid guid)
 
 static void NoteGroupInterrupt(ObjectGuid guid)
 {
+    SharedStateGuard guard(s_sharedStateLock);
     uint32 const now = WorldTimer::getMSTime();
 
     // Swept here rather than on a timer, since this is the only thing that grows the map and a
@@ -1045,8 +1295,21 @@ Unit* PartyBotAI::GetDistancingTarget(Unit* pEnemy)
     return pNonTank;
 }
 
+static bool CanEscapeOnFoot(Unit const* pBot, Unit const* pEnemy);
+
 bool PartyBotAI::RunAwayFromTarget(Unit* pEnemy)
 {
+    // In the Lyceum stack the pile on the bot is what the area spells are for, and running from
+    // it drags the stream out of them.
+    if (GetSwarmStackAnchor())
+        return false;
+
+    // Something chasing this bot that it cannot outrun goes to the tank or nowhere. Running
+    // anywhere else takes the same hits from behind and drags the mob through the group, or
+    // into the leader, who is the first distancing target below.
+    if (pEnemy->GetVictim() == me && !CanEscapeOnFoot(me, pEnemy))
+        return RunToTankFrom(pEnemy);
+
     if (Unit* pTarget = GetDistancingTarget(pEnemy))
     {
         me->MonsterMove(pTarget->GetPositionX(), pTarget->GetPositionY(), pTarget->GetPositionZ());
@@ -1246,6 +1509,13 @@ void PartyBotAI::UpdatePetCombat()
     if (!pPet->GetCharmInfo())
         return;
 
+    // Bot pets are created with every spell's autocast off, so a pet that is never configured only
+    // ever melees. Done once per pet, and again if the group gains or loses a tank, since that is
+    // the only thing that changes whether the taunts belong on.
+    if (m_petAutocastGuid != pPet->GetObjectGuid() ||
+        m_petAutocastHadTank != (GetGroupMainTank() != nullptr))
+        ConfigurePetAutocast(pPet);
+
     // Ahead of the react state below, because the floor needs the pet passive and that assert
     // would hand it back to defensive, where it swings at whatever is hitting it.
     if (!m_holdPosition && UpdatePetTankHold(pPet))
@@ -1293,6 +1563,31 @@ void PartyBotAI::UpdatePetCombat()
     Unit* pVictim = me->GetVictim();
     if (!pVictim || !IsValidHostileTarget(pVictim))
         return;
+
+    // A pet on Onyxia while the gate is closed is the classic wipe, and a pet standing in the
+    // deep-breath lane dies in it. Stop it; it follows. Whelps are still a target.
+    if (Creature* ony = FindOnyxia())
+    {
+        (void)ony;
+        if (OnyxiaPointInBreath(pPet->GetPositionX(), pPet->GetPositionY()))
+        {
+            pPet->AttackStop(true);
+            return;
+        }
+
+        // Phase 2 used to pull the pet onto a whelp and leave Onyxia alone.
+        // The owner is on her, and the pet goes with them. A melee pet under a
+        // hovering boss cannot connect; it still has the order, and the breath
+        // stop above still parks it out of the column. The ground gate below
+        // is unchanged: a pet does not open her while damage is held.
+
+        if (m_onyxiaHoldDamage && pVictim->GetEntry() == PB_ONYXIA_ENTRY)
+        {
+            if (!pPet->GetVictim() || pPet->GetVictim()->GetEntry() == PB_ONYXIA_ENTRY)
+                pPet->AttackStop(true);
+            return;
+        }
+    }
 
     // Only on a mismatch, so this is not an order re-sent four times a second, but it is re-sent
     // the moment the pet's target dies or the group's focus moves.
@@ -1351,6 +1646,61 @@ void PartyBotAI::UpdatePetCombat()
     }
 
     CommandPetAttack(pPet, pVictim);
+}
+
+// The pet spells worth letting the pet cast on its own, by name so every rank is covered at once.
+// Damage, the pet's own self buffs, and the Felhunter's dispel; nothing that pulls, controls or
+// hides, which a pet left to its own judgement spends at exactly the wrong moment.
+static bool IsPetAutocastDamageOrBuff(std::string const& name)
+{
+    static char const* const enabled[] =
+    {
+        "Bite", "Claw", "Screech", "Lightning Breath", "Scorpid Poison", "Furious Howl",
+        "Firebolt", "Blood Pact", "Fire Shield", "Lash of Pain", "Devour Magic", "Paranoia",
+        "Tainted Blood",
+    };
+
+    for (char const* n : enabled)
+        if (name == n)
+            return true;
+
+    return false;
+}
+
+void PartyBotAI::ConfigurePetAutocast(Pet* pPet)
+{
+    CharmInfo* pCharmInfo = pPet->GetCharmInfo();
+    if (!pCharmInfo)
+        return;
+
+    // Growl and Torment are taunts. With a real tank in the group they fight the tank for threat,
+    // so they are left off; soloing the pet, they are the only threat there is and go on.
+    bool const groupHasTank = GetGroupMainTank() != nullptr;
+
+    for (auto const& itr : pPet->m_petSpells)
+    {
+        uint32 const spellId = itr.first;
+        if (Spells::IsPassiveSpell(spellId))
+            continue;
+
+        SpellEntry const* pSpell = sSpellMgr.GetSpellEntry(spellId);
+        if (!pSpell)
+            continue;
+
+        std::string const& name = pSpell->SpellName[0];
+
+        bool enable;
+        if (name == "Growl" || name == "Torment")
+            enable = !groupHasTank;
+        else
+            enable = IsPetAutocastDamageOrBuff(name);
+
+        pPet->ToggleAutocast(spellId, enable);
+        pCharmInfo->SetSpellAutocast(spellId, enable);
+    }
+
+    m_petAutocastGuid = pPet->GetObjectGuid();
+    m_petAutocastHadTank = groupHasTank;
 }
 
 // A voidwalker parked on the creature the instance says to hold rather than kill.
@@ -1486,8 +1836,17 @@ Creature* PartyBotAI::GetOffTankHold(float& floorPercent) const
 {
     static float const PB_OFFTANK_RADIUS = 50.0f;
 
-    if (!m_tactics || IsInDuel() || me->GetClass() != CLASS_WARRIOR || m_role == ROLE_TANK ||
-        !me->IsAlive() || !me->IsInCombat())
+    if (!m_tactics || IsInDuel() || !me->IsAlive() || !me->IsInCombat())
+        return nullptr;
+
+    // A spare guard nobody is controlling, for whoever GetSpareOffTank names.
+    if (Creature* pSpare = GetLooseSpareHold())
+    {
+        floorPercent = 0.0f;
+        return pSpare;
+    }
+
+    if (me->GetClass() != CLASS_WARRIOR || m_role == ROLE_TANK)
         return nullptr;
 
     Group* pGroup = me->GetGroup();
@@ -1536,9 +1895,29 @@ bool PartyBotAI::UpdateOffTankHold()
     float floorPercent = 0.0f;
     Creature* pHeld = GetOffTankHold(floorPercent);
     if (!pHeld)
+    {
+        m_spareOtankGuid.Clear();
         return false;
+    }
 
     bool const atFloor = pHeld->GetHealthPercent() <= floorPercent;
+    bool const spare = m_tactics->GetSpareControlClass(pHeld->GetEntry()) != 0;
+
+    // The guard stays on this tank for its whole life, the boss's Conflagration included. Leaving it
+    // to cover Drakkisath put the guard loose on the casters and started a taunt war over the boss
+    // with the main tank; the boss comes back to the main tank when its confuse ends.
+    if (spare && m_spareOtankGuid != pHeld->GetObjectGuid())
+    {
+        m_spareOtankGuid = pHeld->GetObjectGuid();
+        if (IsCombatLogged())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] spareotank bot='%s' role=%s picked '%s' (hp=%.0f, guid=%u) off "
+                     "'%s' at %.1fy",
+                     me->GetName(), GetRoleName(m_role), pHeld->GetName(),
+                     pHeld->GetHealthPercent(), pHeld->GetGUIDLow(),
+                     pHeld->GetVictim() ? pHeld->GetVictim()->GetName() : "nobody",
+                     me->GetDistance(pHeld));
+    }
 
     if (me->GetVictim() != pHeld)
     {
@@ -1586,9 +1965,26 @@ bool PartyBotAI::UpdateOffTankHold()
         }
     }
 
-    if (m_spells.warrior.pBerserkerStance &&
-        me->GetShapeshiftForm() != FORM_BERSERKERSTANCE &&
-        CanTryToCastSpell(me, m_spells.warrior.pBerserkerStance))
+    // A spare guard hits back, unlike a creature held at a floor: taken onto this bot first, and
+    // held in whatever stance it is already in rather than Berserker's extra damage taken.
+    if (spare)
+    {
+        if (pHeld->GetVictim() != me)
+        {
+            for (auto const& pTaunt : m_spellListTaunt)
+            {
+                if (CanTryToCastSpell(pHeld, pTaunt) && DoCastSpell(pHeld, pTaunt) == SPELL_CAST_OK)
+                    return true;
+            }
+        }
+
+        // A real tank keeps its own rotation, and with it the boss duties further down the tick.
+        if (m_role == ROLE_TANK)
+            return false;
+    }
+    else if (m_spells.warrior.pBerserkerStance &&
+             me->GetShapeshiftForm() != FORM_BERSERKERSTANCE &&
+             CanTryToCastSpell(me, m_spells.warrior.pBerserkerStance))
     {
         if (DoCastSpell(me, m_spells.warrior.pBerserkerStance) == SPELL_CAST_OK)
             return true;
@@ -1633,6 +2029,18 @@ void PartyBotAI::CommandPetAttack(Pet* pPet, Unit* pTarget)
     CharmInfo* pCharmInfo = pPet->GetCharmInfo();
     if (!pCharmInfo || !pTarget)
         return;
+
+    // Never the spare being held. Drakkisath's voidwalker went in on the feared guard and broke the
+    // Fear three and a half seconds into it.
+    Creature* pKillSpare = nullptr;
+    Creature* pFearSpare = nullptr;
+    if (IsHeldByTactics(pTarget) ||
+        (GetSpareRoles(pKillSpare, pFearSpare) && pTarget == pFearSpare && IsAnotherEnemyFighting(pFearSpare)))
+    {
+        if (pPet->GetVictim() == pTarget)
+            pPet->AttackStop();
+        return;
+    }
 
     if (IsCombatLogged())
     {
@@ -1721,6 +2129,26 @@ bool PartyBotAI::ShouldBreakHold() const
 //
 // Answering zero here is not a refusal to pull. It sends FirePullAttack down its melee path, so the
 // bot walks up and hits the thing instead, which is worse than a shot and far better than nothing.
+static bool IsWandShootSpell(uint32 spellId)
+{
+    return spellId == PB_SPELL_SHOOT_WAND;
+}
+
+static bool IsWeaponRangedShootSpell(uint32 spellId)
+{
+    switch (spellId)
+    {
+        case PB_SPELL_AUTO_SHOT:
+        case PB_SPELL_SHOOT_BOW:
+        case PB_SPELL_SHOOT_GUN:
+        case PB_SPELL_SHOOT_CROSSBOW:
+        case PB_SPELL_THROW:
+            return true;
+        default:
+            return false;
+    }
+}
+
 uint32 PartyBotAI::GetRangedAttackSpellId() const
 {
     // Asked with nonbroken and useable set, so a weapon the bot cannot presently fire counts as no
@@ -1817,8 +2245,9 @@ bool PartyBotAI::KeepBusy()
     // the wipe.
     //
     // The same ceiling the damage rotations already respect, so this is not a new judgement about
-    // threat, only the filler finally being asked to observe one.
-    if (IsOverThreatCeiling(pVictim))
+    // threat, only the filler finally being asked to observe one. Phase 2 Onyxia has no tank
+    // threat line to respect for ranged.
+    if (!OnyxiaRangedIgnoresThreat(pVictim) && IsOverThreatCeiling(pVictim))
         return false;
 
     float const distance = me->GetCombatDistance(pVictim);
@@ -1892,6 +2321,12 @@ bool PartyBotAI::KeepBusy()
         {
             if (uint32 const rangedSpellId = GetRangedAttackSpellId())
             {
+                bool const allowRangedFiller =
+                    IsWandShootSpell(rangedSpellId) ||
+                    (IsWeaponRangedShootSpell(rangedSpellId) &&
+                     (IsPulling() || m_role == ROLE_RANGE_DPS));
+
+                if (allowRangedFiller)
                 if (SpellEntry const* pRanged = sSpellMgr.GetSpellEntry(rangedSpellId))
                 {
                     if (pRanged->IsTargetInRange(me, pVictim))
@@ -2477,6 +2912,25 @@ bool PartyBotAI::DrinkAndEat()
     if (me->GetVictim())
         return false;
 
+    // Up the moment the group is fighting, whatever is left on the bar. Drakkisath's warlock sat
+    // drinking through the pull, out of combat itself, and cast its first Fear nine seconds in.
+    if (IsGroupInCombat())
+    {
+        bool const eating = me->HasAura(PB_SPELL_FOOD);
+        bool const drinking = me->HasAura(PB_SPELL_DRINK);
+        if (eating || drinking)
+        {
+            me->RemoveAurasDueToSpell(PB_SPELL_FOOD);
+            me->RemoveAurasDueToSpell(PB_SPELL_DRINK);
+            if (IsCombatLogged())
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                         "[BotCombat] standup bot='%s' group is fighting, stopped %s at hp=%.0f mana=%.0f",
+                         me->GetName(), eating ? "eating" : "drinking", me->GetHealthPercent(),
+                         me->GetPowerPercent(POWER_MANA));
+        }
+        return false;
+    }
+
     bool const needToEat = me->GetHealthPercent() < 100.0f;
     bool const needToDrink = (me->GetPowerType() == POWER_MANA) && (me->GetPowerPercent(POWER_MANA) < 100.0f);
 
@@ -2757,12 +3211,16 @@ bool PartyBotAI::FindInstanceEntrance(uint32 instanceMapId, float& x, float& y, 
 // bot that has walked all the way to its corpse holds until the leader has reached the same map
 // rather than rising the moment it can and trailing back out to a leader still running in.
 //
-// A ghost leader counts: what is being waited on is the group being in one place, and a leader
-// picking their way back through the dungeon is exactly the moment to stand up beside them.
+// A ghost leader on the same map does not count, and neither does one still lying unreleased with
+// a client to release them. Standing up beside a ghost leaves the bot alive and, as soon as the
+// leader is more than a hundred yards off -- at the portal while the bodies are deeper in, or still
+// at the graveyard -- the catch-up teleport fetches it to them, alive, to trail a ghost back to the
+// corpse it has just left. So a ghost waits as a ghost and rises once the leader has.
 bool PartyBotAI::WaitForLeaderBeforeRising()
 {
     Player* pLeader = GetPartyLeader();
-    if (pLeader && pLeader->IsInWorld() && pLeader->GetMapId() == me->GetMapId())
+    bool const leaderOnThisMap = pLeader && pLeader->IsInWorld() && pLeader->GetMapId() == me->GetMapId();
+    if (leaderOnThisMap && !IsLeaderRunningBack(pLeader, me))
     {
         m_leaderWaitSince = 0;
         return false;
@@ -2786,7 +3244,66 @@ bool PartyBotAI::WaitForLeaderBeforeRising()
     // Reaching the corpse ended the run, so the run's own stall deadline must not collect a bot
     // that is now standing still on purpose. The hold above is what bounds this phase instead.
     m_ghostStart = now;
-    LogDeathHold("standing on its corpse, waiting for the leader to get back to this map");
+    LogDeathHold(leaderOnThisMap ? "standing on its corpse, waiting for the leader to rise first"
+                                 : "standing on its corpse, waiting for the leader to get back to this map");
+    return true;
+}
+
+// Walking back behind the leader's ghost rather than by a route of its own. A wipe that takes the
+// leader too comes home as one group: a bot finding its own way arrives first, and the hold above
+// is all that stops it standing up at its body while the leader is still a ghost at the graveyard.
+//
+// Only while the two are going to the same place and are still together. A leader whose body lies
+// somewhere else is not the way back to this one, and a leader who has pulled out of range has taken
+// a route this bot's own run can do without. The last stretch is always the bot's own.
+//
+// Point moves rather than the follow generator, which does nothing for an owner that is not alive.
+bool PartyBotAI::FollowLeaderGhost()
+{
+    Player* pLeader = GetPartyLeader();
+    if (!pLeader || pLeader == me || !pLeader->IsInWorld() || pLeader->GetDeathState() != DEAD ||
+        pLeader->GetMap() != me->GetMap() || !me->IsWithinDistInMap(pLeader, PB_GHOST_FOLLOW_RANGE))
+        return false;
+
+    Corpse* pCorpse = me->GetCorpse();
+    Corpse* pLeaderCorpse = pLeader->GetCorpse();
+    if (!pCorpse || !pLeaderCorpse || pCorpse->GetMapId() != pLeaderCorpse->GetMapId() ||
+        pCorpse->GetInstanceId() != pLeaderCorpse->GetInstanceId() ||
+        pCorpse->GetDistance(pLeaderCorpse->GetPositionX(), pLeaderCorpse->GetPositionY(),
+                             pLeaderCorpse->GetPositionZ()) > PB_GHOST_FOLLOW_SAME_WIPE)
+        return false;
+
+    float x, y, z;
+    if (pCorpse->GetMapId() == me->GetMapId())
+        pCorpse->GetPosition(x, y, z);
+    else if (!FindInstanceEntrance(pCorpse->GetMapId(), x, y, z))
+        return false;
+
+    if (me->GetDistance(x, y, z) < PB_GHOST_FOLLOW_HANDOFF)
+        return false;
+
+    // A spot of its own behind the leader, so a raid's worth of ghosts does not converge on one point.
+    float const angle = pLeader->GetOrientation() + M_PI_F + (float(me->GetGUIDLow() % 9) - 4.0f) * 0.3f;
+    float fx, fy, fz;
+    pLeader->GetNearPoint(me, fx, fy, fz, me->GetObjectBoundingRadius(), PB_GHOST_FOLLOW_DIST, angle);
+
+    if (me->GetDistance(fx, fy, fz) > PB_GHOST_FOLLOW_REAIM)
+    {
+        bool reaim = me->movespline->Finalized() ||
+                     me->GetMotionMaster()->GetCurrentMovementGeneratorType() != POINT_MOTION_TYPE;
+        if (!reaim)
+        {
+            Movement::Vector3 const destination = me->movespline->FinalDestination();
+            float const dx = destination.x - fx;
+            float const dy = destination.y - fy;
+            reaim = (dx * dx + dy * dy) > PB_GHOST_FOLLOW_REAIM * PB_GHOST_FOLLOW_REAIM;
+        }
+
+        if (reaim)
+            me->GetMotionMaster()->MovePoint(0, fx, fy, fz, MOVE_PATHFINDING | MOVE_RUN_MODE);
+    }
+
+    LogDeathHold("following the leader's ghost back");
     return true;
 }
 
@@ -3018,7 +3535,21 @@ void PartyBotAI::UpdateDeadAI()
             }
         }
 
-        if (sWorld.getConfig(CONFIG_BOOL_PARTY_BOT_AUTO_REVIVE) && ShouldAutoRevive())
+        // A leader who died too decides when the group releases. Releasing on a schedule of its own
+        // walked each bot back and stood it up at its body while the player still lay there, and the
+        // player's release then left a group of live bots a hundred yards from a ghost, which the
+        // catch-up teleport answered by fetching them to the graveyard to trail it back. Below this,
+        // nothing that stands a bot up on the spot applies either, for the same reason: the leader is
+        // a ghost and the group goes back as ghosts.
+        Player* pLeader = GetPartyLeader();
+        bool const leaderRunningBack = IsLeaderRunningBack(pLeader, me);
+        if (leaderRunningBack && pLeader->GetDeathState() == CORPSE)
+        {
+            LogDeathHold("the leader is down and has not released yet, so releasing with them");
+            return;
+        }
+
+        if (!leaderRunningBack && sWorld.getConfig(CONFIG_BOOL_PARTY_BOT_AUTO_REVIVE) && ShouldAutoRevive())
         {
             me->ResurrectPlayer(0.5f);
             me->SpawnCorpseBones();
@@ -3034,7 +3565,7 @@ void PartyBotAI::UpdateDeadAI()
         // reached only after the healer window above has expired, so a living healer is still
         // preferred: their resurrection costs mana that regenerates, and this one does not
         // come back for half an hour.
-        if (UseSelfResurrection())
+        if (!leaderRunningBack && UseSelfResurrection())
             return;
 
         // Nothing is coming, so release rather than lying here. The engine stopped
@@ -3047,8 +3578,9 @@ void PartyBotAI::UpdateDeadAI()
         m_corpseRunBestDistance = -1.0f;
 
         sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
-                 "[PartyBot] '%s' released after %us dead on map %u and is running back.",
-                 me->GetName(), uint32(now - m_corpseSince), me->GetMapId());
+                 "[PartyBot] '%s' released after %us dead on map %u and is running back%s.",
+                 me->GetName(), uint32(now - m_corpseSince), me->GetMapId(),
+                 leaderRunningBack ? " with its leader" : "");
         return;
     }
 
@@ -3057,6 +3589,16 @@ void PartyBotAI::UpdateDeadAI()
     {
         m_ghostSince = now;
         m_ghostStart = now;
+    }
+
+    // Keeping up with a leader is not a stall however long the leader takes, so neither deadline
+    // runs while it lasts, and the run's own progress is measured afresh from wherever it hands over.
+    if (FollowLeaderGhost())
+    {
+        m_ghostSince = now;
+        m_ghostStart = now;
+        m_corpseRunBestDistance = -1.0f;
+        return;
     }
 
     // A run that is getting somewhere keeps the deadline at bay, but not indefinitely, since
@@ -3143,6 +3685,9 @@ bool PartyBotAI::ShouldDumpThreatWithFeignDeath(Unit* pTarget) const
     if (IsInDuel() || !pTarget || !pTarget->CanHaveThreatList() || !pTarget->IsInCombat())
         return false;
 
+    if (OnyxiaRangedIgnoresThreat(pTarget))
+        return false;
+
     if (m_role == ROLE_TANK)
         return false;
 
@@ -3193,6 +3738,9 @@ bool PartyBotAI::IsInOpeningRamp(Unit const* pTarget) const
     if (pTarget->GetMaxHealth() < me->GetMaxHealth() * PB_THREAT_RAMP_HEALTH_RATIO)
         return false;
 
+    if (OnyxiaRangedIgnoresThreat(pTarget))
+        return false;
+
     return !pCreature->IsInCombat() ||
             pCreature->GetCombatTime(false) < PB_THREAT_PULL_HOLD_SECONDS;
 }
@@ -3231,6 +3779,9 @@ bool PartyBotAI::IsOverThreatCeiling(Unit const* pTarget) const
     // The tank is the one meant to be at the top of the list, and a group with nobody tanking
     // has no ceiling to speak of: whoever is being hit is holding it by default.
     if (IsAssignedTankFor(pTarget) || IsInDuel() || !pTarget->CanHaveThreatList())
+        return false;
+
+    if (OnyxiaRangedIgnoresThreat(pTarget))
         return false;
 
     // Leave the opening to whoever is tanking it. The ratio below cannot govern the first
@@ -3278,6 +3829,32 @@ float PartyBotAI::GetThreatPullRatio(Unit const* pTarget) const
     // combination available, and reading the role instead of the geometry granted it a fifth
     // more threat than it actually had. Two mages took a boss off the tank at 124 percent that
     // way, below the 130 they were being measured against and above the 110 that governed them.
+    //
+    // Onyxia's Knock Away takes 25 percent off the tank after the ceiling was chosen. The
+    // ordinary ratios are right everywhere else and wrong for her, on the ground and on the
+    // landing flight. Phase 2 (the hover aura) wipes threat on purpose with Fireball; the
+    // tighter ceiling there would just stop the raid shooting her between whelp waves.
+    if (pTarget && pTarget->GetEntry() == PB_ONYXIA_ENTRY)
+    {
+        Creature const* ony = pTarget->ToCreature();
+        if (ony && !OnyxiaIsAirborne(ony))
+        {
+            // Her combat reach covers the platform, so CanReach is true for a mage
+            // standing at Frostbolt range. That put every caster on the melee
+            // ceiling (0.70). They sat near 0.73 of the tank, under both flips
+            // even after Knock Away, and the nuke was refused for the rest of
+            // the phase. A caster keeps the ranged ceiling. 0.80 / 0.75 is
+            // 1.07, still under the 1.10 melee flip, so the knock does not
+            // hand her to them if the server scores them as melee.
+            if (m_role != ROLE_MELEE_DPS && m_role != ROLE_TANK)
+                return PB_ONYXIA_PULL_RATIO_RANGED;
+
+            return pTarget->CanReachWithMeleeAutoAttack(me)
+                ? PB_ONYXIA_PULL_RATIO_MELEE
+                : PB_ONYXIA_PULL_RATIO_RANGED;
+        }
+    }
+
     return pTarget->CanReachWithMeleeAutoAttack(me)
         ? PB_THREAT_PULL_RATIO_MELEE
         : PB_THREAT_PULL_RATIO_RANGED;
@@ -3348,6 +3925,12 @@ SpellEntry const* PartyBotAI::PickRankForThreat(Unit const* pTarget, SpellEntry 
     if (!pTarget || !pSpellEntry || pSpellEntry->IsPositiveSpell())
         return pSpellEntry;
 
+    // The instance's held spare is controlled the moment it is loose, opening or not. The ramp
+    // protects the tank's lead on what the group is killing; the spare is the one thing nobody is
+    // meant to be killing, and every second of ramp spent on it was a second on the healers.
+    if (m_spareControlCast)
+        return pSpellEntry;
+
     // An interrupt aimed at a cast in progress is worth the threat. A healer leads the threat on
     // anything its heals have touched, so throttling here left Earth Shock refused on every one of
     // Moira's heals while the tank's single Shield Bash was the only reference on her list.
@@ -3356,12 +3939,23 @@ SpellEntry const* PartyBotAI::PickRankForThreat(Unit const* pTarget, SpellEntry 
             if (pSpellEntry->Effect[i] == SPELL_EFFECT_INTERRUPT_CAST)
                 return pSpellEntry;
 
+    // A threat drop such as Feint is precisely what belongs when the bot is over the ceiling, so
+    // the ceiling must never be the thing that refuses it. Its effect subtracts threat rather than
+    // dealing damage, which is why the damage-only rule below would otherwise cut it.
+    for (uint32 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        if (pSpellEntry->Effect[i] == SPELL_EFFECT_THREAT && pSpellEntry->EffectBasePoints[i] < 0)
+            return pSpellEntry;
+
     // Holding the creature is the off-tank's job, so the tank's threat is not its ceiling there.
     float holdFloor = 0.0f;
     if (pTarget == GetOffTankHold(holdFloor))
         return pSpellEntry;
 
     if (!IsOverThreatCeiling(pTarget))
+        return pSpellEntry;
+
+    // Phase 2. No tank threat ceiling for ranged: full nukes and every dot.
+    if (OnyxiaRangedIgnoresThreat(pTarget))
         return pSpellEntry;
 
     // Held back, so the question changes from whether to cast to what to cast. Only a direct
@@ -3482,6 +4076,14 @@ bool PartyBotAI::IsAnythingNearbyWorthInterrupting() const
         }
     }
 
+    // Princess Moira's Heal scores as a minor heal against her own bar, so the test below never
+    // saw her, and a warrior stood at five rage while she cast it.
+    if (FindHealerToInterrupt())
+    {
+        m_interruptWatchWorth = true;
+        return true;
+    }
+
     // Anything else in the fight that casts, within the range an interrupt could reach it from.
     // Deliberately generous: walking two yards to Kick a heal is worth holding the energy for,
     // and the alternative is what happened here.
@@ -3544,6 +4146,28 @@ bool PartyBotAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* pSpell
 {
     if (!CombatBotBaseAI::CanTryToCastSpell(pTarget, pSpellEntry))
         return false;
+
+    // Walking out of a breath. DoCastSpell stops a moving caster for anything with a cast time,
+    // which would stand it in the cone, and moving cancels a channel.
+    if (m_frontalConeInstantsOnly &&
+        (pSpellEntry->GetCastTime(me) > 0 || pSpellEntry->IsChanneledSpell()))
+        return false;
+
+    // Onyxia's gate. Positive spells stay available: a healer who is not allowed to Smite is
+    // still the healer, and a shaman who is waiting on sunders still drops Tremor and fire
+    // resistance. Area spells that reach her are refused even after the gate opens, because one
+    // Arcane Explosion on the whelps stacked against her side is a threat spike the single-target
+    // ceiling never sees. Phase 2 she is in the air and a ground area does not reach her.
+    if (me->GetMapId() == MAP_ONYXIAS_LAIR && !pSpellEntry->IsPositiveSpell() &&
+        GetGroupMainTank() != me)
+    {
+        if (m_onyxiaHoldDamage && pTarget && pTarget->GetEntry() == PB_ONYXIA_ENTRY &&
+            !OnyxiaRangedIgnoresThreat(pTarget))
+            return false;
+
+        if (OnyxiaAreaWouldHitHer(pTarget, pSpellEntry))
+            return false;
+    }
 
     Powers const powerType = Powers(pSpellEntry->powerType);
     if (uint32 const reserved = GetPowerReservedForInterrupt(powerType, pSpellEntry))
@@ -3648,15 +4272,23 @@ bool PartyBotAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* pSpell
     return true;
 }
 
-bool PartyBotAI::CanUseCrowdControl(SpellEntry const* pSpellEntry, Unit* pTarget) const
+// heldByTactics is the instance's held spare. Holding it is the controller's one job, so a
+// teammate swinging at it and the controller's own aura still being up are both reasons to recast
+// at once rather than reasons to leave it loose.
+bool PartyBotAI::CanUseCrowdControl(SpellEntry const* pSpellEntry, Unit* pTarget, bool heldByTactics) const
 {
     if (IsInDuel())
         return true;
 
+    if (m_tactics)
+        if (Creature const* pCreature = pTarget->ToCreature())
+            if (m_tactics->IsNeverControlled(pCreature->GetEntry()))
+                return false;
+
     // Species and immunity are not checked here any more. Both live in CanTryToCastSpell, which
     // every one of these sites already calls alongside this one, and which now covers the whole
     // rotation rather than the four crowd control spells that happened to be guarded by hand.
-    if (pSpellEntry->HasAuraInterruptFlag(AURA_INTERRUPT_DAMAGE_CANCELS) &&
+    if (!heldByTactics && pSpellEntry->HasAuraInterruptFlag(AURA_INTERRUPT_DAMAGE_CANCELS) &&
         AreOthersOnSameTarget(pTarget->GetObjectGuid()))
         return false;
 
@@ -3665,7 +4297,7 @@ bool PartyBotAI::CanUseCrowdControl(SpellEntry const* pSpellEntry, Unit* pTarget
     if (IsSwarmFodder(pTarget) && IsSwarmFight())
         return false;
 
-    if (pSpellEntry->HasSingleTargetAura())
+    if (!heldByTactics && pSpellEntry->HasSingleTargetAura())
     {
         auto const& singleAuras = me->GetSingleCastSpellTargets();
         if (singleAuras.find(pSpellEntry) != singleAuras.end())
@@ -3746,7 +4378,9 @@ bool PartyBotAI::AttackStart(Unit* pVictim)
 
     if (me->Attack(pVictim, true))
     {
-        BeginChasing(pVictim);
+        // Walking over to cover a heal; EndHealGuard puts the chase back on the victim after.
+        if (!(m_healGuarding && m_healGuardChasing))
+            BeginChasing(pVictim);
         return true;
     }
 
@@ -3805,6 +4439,22 @@ enum PbFocusTier : uint32
 // Below this share of health a mob is worth finishing ahead of a healthier one.
 static constexpr float PB_FOCUS_EXECUTE_HEALTH = 25.0f;
 
+// A creature running from the fight of its own accord: off for help, or in the low health panic
+// some carry. Told apart from one the group feared, which is running because somebody wanted it
+// to and is coming back when the fear breaks.
+static bool IsRunningForHelp(Unit const* pUnit)
+{
+    Creature const* pCreature = pUnit ? pUnit->ToCreature() : nullptr;
+    if (!pCreature || !pCreature->IsAlive() || !pCreature->IsInCombat())
+        return false;
+
+    if (pCreature->HasAuraType(SPELL_AURA_MOD_FEAR))
+        return false;
+
+    return pCreature->HasUnitState(UNIT_STATE_FLEEING) ||
+           pCreature->GetMotionMaster()->GetCurrentMovementGeneratorType() == ASSISTANCE_MOTION_TYPE;
+}
+
 // The party's current kill target, by group. Held rather than recomputed from scratch because the
 // stickiness is the whole feature: every bot runs the same selection over the same candidates and
 // so agrees without having to be told, but agreeing on a fresh answer every tick is precisely how
@@ -3839,6 +4489,8 @@ void PartyBotAI::SetGroupAttackOrder(ObjectGuid guid)
     if (!pGroup)
         return;
 
+    SharedStateGuard guard(s_sharedStateLock);
+
     // Logged because a standing kill order turned up that nobody remembered giving.
     //
     // A warlock's focus landed on a Barbed Lasher seventy six yards away and its pet was sent the
@@ -3871,7 +4523,10 @@ void PartyBotAI::SetGroupAttackOrder(ObjectGuid guid)
 void PartyBotAI::ClearGroupAttackOrder()
 {
     if (Group* pGroup = me->GetGroup())
+    {
+        SharedStateGuard guard(s_sharedStateLock);
         s_groupFocus[pGroup->GetId()].ordered.Clear();
+    }
 }
 
 // How far the intercept scan reaches. Sunken Temple's Suppressors appear forty five to fifty yards
@@ -3915,6 +4570,7 @@ void PartyBotAI::InterceptOnSight()
     };
 
     // One already ordered and still standing is the answer, whichever bot ordered it.
+    SharedStateGuard guard(s_sharedStateLock);
     Unit* pTarget = nullptr;
     PartyBotGroupFocus& held = s_groupFocus[pGroup->GetId()];
     if (!held.ordered.IsEmpty())
@@ -4002,6 +4658,7 @@ uint32 PartyBotAI::ScoreFocusCandidate(Unit const* pEnemy) const
     // An order or a mark is a player talking, and it wins from wherever the mob happens to be.
     if (Group* pGroup = me->GetGroup())
     {
+        SharedStateGuard guard(s_sharedStateLock);
         auto const itr = s_groupFocus.find(pGroup->GetId());
         if (itr != s_groupFocus.end() && itr->second.ordered == pEnemy->GetObjectGuid())
             return PB_FOCUS_ORDERED;
@@ -4041,6 +4698,11 @@ uint32 PartyBotAI::ScoreFocusCandidate(Unit const* pEnemy) const
     if (casting >= PB_INTERRUPT_HEAL)
         return PB_FOCUS_CASTING;
 
+    // Running for help, on the same tier as a heal and for the same reason: left alone it comes
+    // back with a second pack, which is a worse outcome than anything it could have cast.
+    if (IsRunningForHelp(pEnemy))
+        return PB_FOCUS_CASTING;
+
     if (pEnemy->GetHealthPercent() <= PB_FOCUS_EXECUTE_HEALTH)
         return PB_FOCUS_EXECUTE;
 
@@ -4057,6 +4719,7 @@ Unit* PartyBotAI::SelectGroupFocusTarget() const
     if (!pGroup || IsInDuel())
         return nullptr;
 
+    SharedStateGuard guard(s_sharedStateLock);
     PartyBotGroupFocus& held = s_groupFocus[pGroup->GetId()];
 
     // A pull or an explicit attack order outranks everything, including whatever the group had
@@ -4159,6 +4822,11 @@ Unit* PartyBotAI::SelectGroupFocusTarget() const
         return pCandidate->GetObjectGuid() < pBest->GetObjectGuid();
     };
 
+    // The spare the controller holds is the group's target only once nothing else is left.
+    Creature* pKillSpare = nullptr;
+    Creature* pFearSpare = nullptr;
+    GetSpareRoles(pKillSpare, pFearSpare);
+
     for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
     {
         Player* pMember = itr->getSource();
@@ -4180,6 +4848,9 @@ Unit* PartyBotAI::SelectGroupFocusTarget() const
             if (IsIgnoredByParty(pAttacker))
                 continue;
 
+            if (pAttacker == pFearSpare && IsAnotherEnemyFighting(pFearSpare))
+                continue;
+
             uint32 const tier = ScoreFocusCandidate(pAttacker);
             if (better(pAttacker, tier))
             {
@@ -4192,6 +4863,8 @@ Unit* PartyBotAI::SelectGroupFocusTarget() const
     // Whatever the group settled on last, if it is still a thing worth hitting.
     Unit* pHeld = held.target ? me->GetMap()->GetUnit(held.target) : nullptr;
     if (pHeld && (!IsValidHostileTarget(pHeld) || !IsEngagedWithGroup(pHeld)))
+        pHeld = nullptr;
+    if (pHeld && pHeld == pFearSpare && IsAnotherEnemyFighting(pFearSpare))
         pHeld = nullptr;
 
     if (pHeld)
@@ -4284,6 +4957,13 @@ bool PartyBotAI::CrowdControlOffFocus()
     if (!m_marksToCC.empty())
         return false;
 
+    // A healer's global cooldown is the group's healing. In a pack whose control keeps breaking
+    // -- area damage, a melee swing at a fixated mob -- this re-cast Shackle Undead seven times in
+    // fifteen seconds while the rogue and the tank bled out beside it.
+    if (GetRole() == ROLE_HEALER &&
+        SelectHealTarget(PB_HEALER_CC_HEALTH_FLOOR, PB_HEALER_CC_HEALTH_FLOOR))
+        return false;
+
     Unit* pFocus = SelectGroupFocusTarget();
 
     Group* pGroup = me->GetGroup();
@@ -4369,11 +5049,22 @@ bool PartyBotAI::CrowdControlOffFocus()
             if (!IsValidHostileTarget(pAttacker))
                 continue;
 
-            // Not the mob the tank is holding, even when it is not the focus: taking the tank's
-            // target out of its threat list is how a fight ends up with nobody tanking.
-            if (Player* pTank = GetGroupTank())
-                if (pTank->GetVictim() == pAttacker)
-                    continue;
+            // Not a mob a tank is holding, even when it is not the focus: taking the tank's
+            // target out of its threat list is how a fight ends up with nobody tanking. Any tank,
+            // not only the main one: Drakkisath's second guard, held by the off-tank, took
+            // seventeen Hibernates in a minute from the druid healer, each broken on the next
+            // swing.
+            bool const tanked = [&]()
+            {
+                for (GroupReference* ref = pGroup->GetFirstMember(); ref != nullptr; ref = ref->next())
+                    if (Player* pOther = ref->getSource())
+                        if (pOther != me && pOther->IsAlive() && pOther->GetVictim() == pAttacker &&
+                            GetEffectiveRole(pOther) == ROLE_TANK)
+                            return true;
+                return false;
+            }();
+            if (tanked)
+                continue;
 
             // Somebody is already hitting it, so the control would break on the next swing.
             if (AreOthersOnSameTarget(pAttacker->GetObjectGuid()))
@@ -4407,6 +5098,857 @@ bool PartyBotAI::CrowdControlOffFocus()
         }
     }
 
+    return false;
+}
+
+// How far a controller looks for the creature it holds, and how close it walks to cast. Fear
+// reaches twenty yards.
+static constexpr float PB_SPARE_CONTROL_SCAN = 45.0f;
+static constexpr float PB_SPARE_CONTROL_APPROACH = 16.0f;
+// Time left on the held Fear at which it is cast again: two casts of it and a global cooldown.
+static constexpr uint32 PB_SPARE_REFRESH_MS = 4500;
+static char const* const PB_SPARE_NO_SAFE_SPOT = "nosafespot";
+// Inside this of a creature with a frontal cone is its Cleave and Thunderclap, whichever way it faces.
+static constexpr float PB_BREATHER_MELEE_DANGER = 10.0f;
+
+// A spot in front of a creature with a frontal cone, within its reach, or close enough to it to be
+// hit by what it swings. For walks a bot chooses, not for the tank the creature is facing.
+bool PartyBotAI::IsSpotInBreatherDanger(float x, float y, float z) const
+{
+    if (!m_tactics)
+        return false;
+
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(me, PB_SPARE_CONTROL_SCAN + PB_SPARE_CONTROL_APPROACH, enemies);
+    for (Unit* pEnemy : enemies)
+    {
+        Creature* pCreature = pEnemy ? pEnemy->ToCreature() : nullptr;
+        if (!pCreature || !pCreature->IsAlive() || !pCreature->IsInCombat())
+            continue;
+
+        float const range = m_tactics->GetFrontalConeRange(pCreature->GetEntry());
+        if (range <= 0.0f)
+            continue;
+
+        float const distance = pCreature->GetDistance(x, y, z);
+        if (distance < PB_BREATHER_MELEE_DANGER)
+            return true;
+
+        if (distance > range + PB_FRONTAL_CONE_MARGIN)
+            continue;
+
+        float off = std::fabs(Geometry::NormalizeOrientation(pCreature->GetAngle(x, y) -
+                                                             pCreature->GetOrientation()));
+        if (off > float(M_PI))
+            off = 2.0f * float(M_PI) - off;
+        if (off < PB_FRONTAL_CONE_ARC / 2.0f)
+            return true;
+    }
+
+    return false;
+}
+
+// One spare is killed and the other is held, and the two never trade. Drakkisath's warlock feared
+// one guard, lost it at forty five yards when it fled, feared the off-tank's guard instead, and the
+// kill order followed the swap: both guards took damage and neither was held. Given out on the
+// first tick two are fighting, by whichever bot gets there first, and kept until both are gone.
+struct PartyBotSpareRoles
+{
+    ObjectGuid kill;
+    ObjectGuid fear;
+};
+static std::unordered_map<uint32 /*groupId*/, PartyBotSpareRoles> s_spareRoles;
+
+bool PartyBotAI::GetSpareRoles(Creature*& pKill, Creature*& pFear) const
+{
+    pKill = nullptr;
+    pFear = nullptr;
+
+    Group* pGroup = me->GetGroup();
+    if (!m_tactics || !pGroup)
+        return false;
+
+    // Kept across pulls while either lives, so a wipe and a respawn bring the same two jobs back.
+    // Callers ask IsInCombat themselves: a role is not a reason to open on something unpulled.
+    auto const alive = [this](ObjectGuid guid) -> Creature*
+    {
+        Unit* pUnit = guid.IsEmpty() ? nullptr : me->GetMap()->GetUnit(guid);
+        Creature* pCreature = pUnit ? pUnit->ToCreature() : nullptr;
+        return pCreature && pCreature->IsAlive() ? pCreature : nullptr;
+    };
+
+    SharedStateGuard guard(s_sharedStateLock);
+    auto const itr = s_spareRoles.find(pGroup->GetId());
+    if (itr != s_spareRoles.end())
+    {
+        pKill = alive(itr->second.kill);
+        pFear = alive(itr->second.fear);
+        if (pKill || pFear)
+            return true;
+        s_spareRoles.erase(itr);
+    }
+
+    if (std::none_of(m_tactics->creatures.begin(), m_tactics->creatures.end(),
+                     [](DungeonCreatureTactic const& tactic) { return tactic.spareControlClass != 0; }))
+        return false;
+
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(me, PB_SPARE_CONTROL_SCAN, enemies);
+
+    std::vector<Creature*> spares;
+    for (Unit* pEnemy : enemies)
+    {
+        Creature* pCreature = pEnemy ? pEnemy->ToCreature() : nullptr;
+        if (!pCreature || !pCreature->IsAlive() || !pCreature->IsInCombat() ||
+            !m_tactics->GetSpareControlClass(pCreature->GetEntry()))
+            continue;
+
+        Unit* pOnto = pCreature->GetVictim();
+        Player* pOntoPlayer = pOnto ? pOnto->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        if (HasThreatOnGroup(pCreature) || (pOntoPlayer && pGroup->IsMember(pOntoPlayer->GetObjectGuid())))
+            spares.push_back(pCreature);
+    }
+    if (spares.size() < 2)
+        return false;
+
+    // The held one is the one nearest the controller, who staged beside it before the pull.
+    uint8 const controlClass = m_tactics->GetSpareControlClass(spares.front()->GetEntry());
+    Player* pController = nullptr;
+    for (GroupReference* ref = pGroup->GetFirstMember(); ref != nullptr; ref = ref->next())
+    {
+        Player* pMember = ref->getSource();
+        if (pMember && pMember->IsAlive() && pMember->GetMap() == me->GetMap() &&
+            pMember->GetClass() == controlClass &&
+            (!pController || pMember->GetGUIDLow() < pController->GetGUIDLow()))
+            pController = pMember;
+    }
+    Unit const* pFearRef = pController ? static_cast<Unit const*>(pController) : GetPartyLeader();
+    if (!pFearRef)
+        pFearRef = me;
+
+    Creature* pFeared = nullptr;
+    for (Creature* pSpare : spares)
+        if (!pFeared || pSpare->GetDistance(pFearRef) < pFeared->GetDistance(pFearRef))
+            pFeared = pSpare;
+
+    Player* pTank = GetGroupMainTank();
+    Unit const* pKillRef = pTank ? static_cast<Unit const*>(pTank) : me;
+    Creature* pKilled = nullptr;
+    for (Creature* pSpare : spares)
+        if (pSpare != pFeared && (!pKilled || pSpare->GetDistance(pKillRef) < pKilled->GetDistance(pKillRef)))
+            pKilled = pSpare;
+
+    AssignSpareRoles(pKilled, pFeared, pFearRef);
+    pKill = pKilled;
+    pFear = pFeared;
+    return true;
+}
+
+void PartyBotAI::AssignSpareRoles(Creature* pKill, Creature* pFear, Unit const* pFearRef) const
+{
+    Group* pGroup = me->GetGroup();
+    if (!pGroup || !pKill || !pFear)
+        return;
+
+    {
+        SharedStateGuard guard(s_sharedStateLock);
+        PartyBotSpareRoles& roles = s_spareRoles[pGroup->GetId()];
+        roles.kill = pKill->GetObjectGuid();
+        roles.fear = pFear->GetObjectGuid();
+    }
+
+    if (IsCombatLogged())
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] spareroles bot='%s' kill '%s' (guid=%u), fear '%s' (guid=%u, %.1fy from '%s')",
+                 me->GetName(), pKill->GetName(), pKill->GetGUIDLow(), pFear->GetName(),
+                 pFear->GetGUIDLow(), pFearRef ? pFear->GetDistance(pFearRef) : 0.0f,
+                 pFearRef ? pFearRef->GetName() : "nobody");
+}
+
+// Held and still meant to be. Not the kill target: once the order reaches the held one, the group
+// is meant to break it, and the off-tank picks it up.
+bool PartyBotAI::IsHeldByTactics(Unit const* pTarget) const
+{
+    if (!m_tactics || !pTarget)
+        return false;
+
+    Creature const* pCreature = pTarget->ToCreature();
+    if (!pCreature || !m_tactics->GetSpareControlClass(pCreature->GetEntry()))
+        return false;
+
+    if (!pTarget->HasAuraType(SPELL_AURA_MOD_FEAR) || pTarget->HasAuraType(SPELL_AURA_PREVENTS_FLEEING))
+        return false;
+
+    if (Group* pGroup = me->GetGroup())
+    {
+        SharedStateGuard guard(s_sharedStateLock);
+        auto const itr = s_groupFocus.find(pGroup->GetId());
+        if (itr != s_groupFocus.end() && itr->second.ordered == pTarget->GetObjectGuid())
+            return false;
+    }
+
+    return true;
+}
+
+bool PartyBotAI::IsSpareControlFight() const
+{
+    if (!m_tactics)
+        return false;
+
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(me, PB_SPARE_CONTROL_SCAN, enemies);
+    for (Unit* pEnemy : enemies)
+    {
+        Creature* pCreature = pEnemy ? pEnemy->ToCreature() : nullptr;
+        if (pCreature && pCreature->IsAlive() && pCreature->IsInCombat() &&
+            m_tactics->GetSpareControlClass(pCreature->GetEntry()))
+            return true;
+    }
+
+    return false;
+}
+
+// Held by this bot's own Fear or Death Coil, which is what the controller answers for.
+//
+// Curse of Recklessness carries SPELL_AURA_PREVENTS_FLEEING, and Unit::SetFeared returns early on
+// it: the Fear aura sits on a cursed mob for its full duration while the mob keeps swinging.
+bool PartyBotAI::IsHeldByMe(Unit const* pTarget) const
+{
+    return pTarget && pTarget->IsAlive() &&
+           pTarget->HasAuraTypeByCaster(SPELL_AURA_MOD_FEAR, me->GetObjectGuid()) &&
+           !pTarget->HasAuraType(SPELL_AURA_PREVENTS_FLEEING);
+}
+
+// Held by this bot's control spell itself, any rank, rather than by Death Coil's horror.
+bool PartyBotAI::IsHeldByMyFear(Unit const* pTarget, SpellEntry const* pControl) const
+{
+    if (!IsHeldByMe(pTarget) || !pControl)
+        return false;
+
+    uint32 const first = sSpellMgr.GetFirstSpellInChain(pControl->Id);
+    for (Aura const* pAura : pTarget->GetAurasByType(SPELL_AURA_MOD_FEAR))
+        if (pAura && pAura->GetCasterGuid() == me->GetObjectGuid() &&
+            sSpellMgr.GetFirstSpellInChain(pAura->GetId()) == first)
+            return true;
+
+    return false;
+}
+
+void PartyBotAI::SnapshotSpare(Unit const* pSpare)
+{
+    m_spareThreat.clear();
+    m_spareHp = pSpare->GetHealthPercent();
+    for (HostileReference const* pRef : pSpare->GetThreatManager().getThreatList())
+        if (pRef)
+            m_spareThreat[pRef->getUnitGuid()] = pRef->getThreat();
+}
+
+// Who holds the spare the controller is not holding: a warrior that is not a tank, the lowest guid
+// of them, so the second tank stays free for the boss; failing that, a second tank. Every bot can
+// work it out alone and arrives at the same answer.
+Player* PartyBotAI::GetSpareOffTank() const
+{
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return nullptr;
+
+    Player* pMainTank = GetGroupMainTank();
+    Player* pWarrior = nullptr;
+    Player* pTank = nullptr;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || pMember == pMainTank || !pMember->IsAlive() || pMember->GetMap() != me->GetMap())
+            continue;
+
+        bool const isTank = GetEffectiveRole(pMember) == ROLE_TANK;
+        Player*& pSlot = isTank ? pTank : pWarrior;
+        if (!isTank && pMember->GetClass() != CLASS_WARRIOR)
+            continue;
+        if (!pSlot || pMember->GetGUIDLow() < pSlot->GetGUIDLow())
+            pSlot = pMember;
+    }
+
+    // A second tank first. A fury warrior named instead held Drakkisath's second guard in Berserker
+    // gear while the protection warrior beside it had nothing to hold.
+    return pTank ? pTank : pWarrior;
+}
+
+// The spare guard no controller has, while the order is on something else: what the spare
+// off-tank holds. A guard already feared, or chosen by a controller about to fear it, is theirs;
+// the one this bot already holds is kept while it stays loose.
+Creature* PartyBotAI::GetLooseSpareHold() const
+{
+    if (!m_tactics || (me->GetClass() != CLASS_WARRIOR && m_role != ROLE_TANK) ||
+        GetSpareOffTank() != me)
+        return nullptr;
+
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return nullptr;
+
+    // With the roles given out, the one the group kills, for as long as it lives; the held one only
+    // once it is all that is left.
+    Creature* pKillSpare = nullptr;
+    Creature* pFearSpare = nullptr;
+    if (GetSpareRoles(pKillSpare, pFearSpare))
+    {
+        if (pKillSpare)
+            return pKillSpare->IsInCombat() ? pKillSpare : nullptr;
+        return pFearSpare && pFearSpare->IsInCombat() && !IsAnotherEnemyFighting(pFearSpare) ? pFearSpare : nullptr;
+    }
+
+    ObjectGuid ordered;
+    {
+        SharedStateGuard guard(s_sharedStateLock);
+        auto const itr = s_groupFocus.find(pGroup->GetId());
+        if (itr != s_groupFocus.end())
+            ordered = itr->second.ordered;
+    }
+
+    std::vector<ObjectGuid> controlled;
+    for (GroupReference* ref = pGroup->GetFirstMember(); ref != nullptr; ref = ref->next())
+    {
+        Player* pMember = ref->getSource();
+        if (!pMember || pMember == me || !pMember->IsAlive())
+            continue;
+        if (PartyBotAI const* pAI = dynamic_cast<PartyBotAI const*>(pMember->AI()))
+            if (!pAI->m_spareGuid.IsEmpty())
+                controlled.push_back(pAI->m_spareGuid);
+    }
+
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(me, PB_SPARE_CONTROL_SCAN, enemies);
+
+    Creature* pBest = nullptr;
+    bool bestOnSoft = false;
+    for (Unit* pEnemy : enemies)
+    {
+        Creature* pCreature = pEnemy ? pEnemy->ToCreature() : nullptr;
+        if (!pCreature || !pCreature->IsAlive() || !pCreature->IsInCombat() ||
+            !m_tactics->GetSpareControlClass(pCreature->GetEntry()))
+            continue;
+
+        ObjectGuid const guid = pCreature->GetObjectGuid();
+        if (guid == ordered || IsHeldByTactics(pCreature) || !HasThreatOnGroup(pCreature) ||
+            std::find(controlled.begin(), controlled.end(), guid) != controlled.end())
+            continue;
+
+        if (guid == m_spareOtankGuid)
+            return pCreature;
+
+        Unit* pOnto = pCreature->GetVictim();
+        Player* pOntoPlayer = pOnto ? pOnto->ToPlayer() : nullptr;
+        bool const onSoft = pOntoPlayer && GetEffectiveRole(pOntoPlayer) != ROLE_TANK;
+        if (!pBest || (onSoft && !bestOnSoft) ||
+            (onSoft == bestOnSoft && me->GetDistance(pCreature) < me->GetDistance(pBest)))
+        {
+            pBest = pCreature;
+            bestOnSoft = onSoft;
+        }
+    }
+
+    return pBest;
+}
+
+// The one to hold: fighting the group, named for this bot's class, not the kill target. With the
+// boss as the order both guards qualify, so the ranking below decides which.
+// Nothing while it is the only thing left, because then it is the kill target whatever the order.
+Creature* PartyBotAI::SelectSpareToControl(SpellEntry const* pControl, char const** pWhy) const
+{
+    char const* why = "none in range";
+    if (pWhy)
+        *pWhy = why;
+
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return nullptr;
+
+    ObjectGuid ordered;
+    {
+        SharedStateGuard guard(s_sharedStateLock);
+        auto const itr = s_groupFocus.find(pGroup->GetId());
+        if (itr != s_groupFocus.end())
+            ordered = itr->second.ordered;
+    }
+
+    // With the roles given out, the held one and only the held one, wherever it has run to.
+    Creature* pKillSpare = nullptr;
+    Creature* pFearSpare = nullptr;
+    if (GetSpareRoles(pKillSpare, pFearSpare))
+    {
+        if (!pFearSpare)
+            why = "feareddead";
+        else if (!pFearSpare->IsInCombat())
+            why = "nothreat";
+        else if (m_tactics->GetSpareControlClass(pFearSpare->GetEntry()) != me->GetClass())
+            why = "notmine";
+        else if (pFearSpare->GetObjectGuid() == ordered)
+            why = "ordered";
+        else if (pFearSpare->HasAuraType(SPELL_AURA_PREVENTS_FLEEING))
+            why = "reckless";
+        else if (!CanUseCrowdControl(pControl, pFearSpare, true))
+            why = "nocc";
+        else if (!IsAnotherEnemyFighting(pFearSpare))
+            why = "lastenemy";
+        else
+            why = nullptr;
+
+        if (pWhy)
+            *pWhy = why;
+        return why ? nullptr : pFearSpare;
+    }
+
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(me, PB_SPARE_CONTROL_SCAN, enemies);
+
+    // Held by this bot first, so a hold is never traded; then whichever is on somebody who cannot
+    // take it, which is the one eating a healer; then the one already being worked on, so two
+    // equal guards do not alternate under a cast; then the one farther from the tank, which is the
+    // one loose; then the healthier, which the order reaches last.
+    // Behind the hold and ahead of the rest: not the one the spare off-tank already has.
+    Player* pTank = GetGroupMainTank();
+    Player* pOffTank = GetSpareOffTank();
+    auto const rank = [this, pTank, pOffTank](Creature* pCreature)
+    {
+        Unit* pOnto = pCreature->GetVictim();
+        Player* pOntoPlayer = pOnto ? pOnto->ToPlayer() : nullptr;
+        bool const onSoft = pOntoPlayer && GetEffectiveRole(pOntoPlayer) != ROLE_TANK;
+        bool const offTanked = pOffTank && pOnto == pOffTank;
+        return std::make_tuple(IsHeldByMe(pCreature), !offTanked, onSoft,
+                               pCreature->GetObjectGuid() == m_spareGuid,
+                               pTank ? pCreature->GetDistance(pTank) : 0.0f,
+                               pCreature->GetHealthPercent());
+    };
+
+    Creature* pBest = nullptr;
+    for (Unit* pEnemy : enemies)
+    {
+        Creature* pCreature = pEnemy ? pEnemy->ToCreature() : nullptr;
+        if (!pCreature || !pCreature->IsAlive() || !pCreature->IsInCombat())
+            continue;
+
+        if (m_tactics->GetSpareControlClass(pCreature->GetEntry()) != me->GetClass())
+            continue;
+
+        if (pCreature->GetObjectGuid() == ordered)
+        {
+            why = "ordered";
+            continue;
+        }
+        // Swinging at one of the group counts as much as threat on it: pulled by aggro link, a
+        // guard is on the tank a second or two before the threat list says so.
+        if (!HasThreatOnGroup(pCreature))
+        {
+            Unit* pOnto = pCreature->GetVictim();
+            Player* pOntoPlayer = pOnto ? pOnto->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+            if (!pOntoPlayer || !pGroup->IsMember(pOntoPlayer->GetObjectGuid()))
+            {
+                why = "nothreat";
+                continue;
+            }
+        }
+        if (pCreature->HasAuraType(SPELL_AURA_PREVENTS_FLEEING))
+        {
+            why = "reckless";
+            continue;
+        }
+        if (!CanUseCrowdControl(pControl, pCreature, true))
+        {
+            why = "nocc";
+            continue;
+        }
+
+        if (!pBest || rank(pCreature) > rank(pBest))
+            pBest = pCreature;
+    }
+
+    if (pBest && !IsAnotherEnemyFighting(pBest))
+    {
+        if (pWhy)
+            *pWhy = "lastenemy";
+        return nullptr;
+    }
+
+    if (pWhy)
+        *pWhy = pBest ? nullptr : why;
+    return pBest;
+}
+
+// Fear on the spare, Death Coil first when it is already on somebody who cannot take it, and never
+// Howl of Terror, which would fear the group's own target with it. Re-cast when it breaks.
+bool PartyBotAI::HoldSpareUnderControl()
+{
+    if (!m_tactics || IsInDuel())
+        return false;
+
+    SpellEntry const* pControl = me->GetClass() == CLASS_WARLOCK ? m_spells.warlock.pFear
+                                                                 : GetCrowdControlSpell();
+    if (!pControl)
+        return false;
+
+    // A Fear that went out and left nothing held: resisted, interrupted or refused by an aura.
+    if (m_spareFearAt && !me->IsNonMeleeSpellCasted(false) &&
+        WorldTimer::getMSTimeDiff(m_spareFearAt, WorldTimer::getMSTime()) > pControl->GetCastTime(me) + 500)
+    {
+        Unit* pFeared = me->GetMap()->GetUnit(m_spareFearGuid);
+        if (pFeared && pFeared->IsAlive() && !IsHeldByMyFear(pFeared, pControl) && IsCombatLogged())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] sparemiss bot='%s' Fear on '%s' (guid=%u) did not hold: "
+                     "reckless=%u feared=%u dist=%.1f",
+                     me->GetName(), pFeared->GetName(), pFeared->GetGUIDLow(),
+                     uint32(pFeared->HasAuraType(SPELL_AURA_PREVENTS_FLEEING) ? 1 : 0),
+                     uint32(pFeared->HasAuraType(SPELL_AURA_MOD_FEAR) ? 1 : 0), me->GetDistance(pFeared));
+        m_spareFearAt = 0;
+    }
+
+    // Whether the one held last still is, for the log: how long a hold lasted and who was on it
+    // when it ended answer whether the group is leaving it alone.
+    if (!m_spareGuid.IsEmpty())
+    {
+        Unit* pLast = me->GetMap()->GetUnit(m_spareGuid);
+        bool const heldNow = IsHeldByMe(pLast);
+        if (m_spareWasHeld && !heldNow && pLast && IsCombatLogged())
+        {
+            std::string hitters;
+            auto const add = [&hitters](char const* name)
+            {
+                hitters += std::string(hitters.empty() ? "" : ",") + name;
+            };
+
+            // Whose threat on it rose since the last held tick. Damage is the only thing that breaks
+            // a fear; a heal adds a little threat too, so the amounts are printed with the names.
+            std::string sources;
+            for (HostileReference const* pRef : pLast->GetThreatManager().getThreatList())
+            {
+                Unit const* pHolder = pRef ? pRef->getTarget() : nullptr;
+                if (!pHolder)
+                    continue;
+                auto const was = m_spareThreat.find(pRef->getUnitGuid());
+                float const rise = pRef->getThreat() - (was != m_spareThreat.end() ? was->second : 0.0f);
+                if (rise < 1.0f)
+                    continue;
+                char buf[64];
+                snprintf(buf, sizeof(buf), "%s%s:+%.0f", sources.empty() ? "" : ",", pHolder->GetName(), rise);
+                sources += buf;
+            }
+
+            bool ordered = false;
+            if (Group* pGroup = me->GetGroup())
+            {
+                {
+                    SharedStateGuard guard(s_sharedStateLock);
+                    auto const itr = s_groupFocus.find(pGroup->GetId());
+                    ordered = itr != s_groupFocus.end() && itr->second.ordered == m_spareGuid;
+                }
+
+                for (GroupReference* ref = pGroup->GetFirstMember(); ref != nullptr; ref = ref->next())
+                {
+                    Player* pMember = ref->getSource();
+                    if (!pMember || !pMember->IsAlive())
+                        continue;
+
+                    bool onIt = pMember->GetVictim() == pLast;
+                    for (uint32 i = CURRENT_FIRST_NON_MELEE_SPELL; i < CURRENT_MAX_SPELL && !onIt; ++i)
+                        if (Spell const* pSpell = pMember->GetCurrentSpell(CurrentSpellTypes(i)))
+                            onIt = pSpell->m_targets.getUnitTargetGuid() == m_spareGuid;
+                    if (onIt)
+                        add(pMember->GetName());
+
+                    if (Pet* pPet = pMember->GetPet())
+                        if (pPet->GetVictim() == pLast)
+                            add(pPet->GetName());
+                }
+            }
+
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] sparebroke bot='%s' '%s' (hp=%.0f, was %.0f) held %ums ordered=%u "
+                     "threat=[%s] on=[%s]",
+                     me->GetName(), pLast->GetName(), pLast->GetHealthPercent(), m_spareHp,
+                     WorldTimer::getMSTimeDiff(m_spareHeldSince, WorldTimer::getMSTime()),
+                     uint32(ordered ? 1 : 0), sources.c_str(), hitters.c_str());
+        }
+
+        if (heldNow && m_spareWasHeld)
+            SnapshotSpare(pLast);
+        if (!heldNow)
+            m_spareWasHeld = false;
+        if (!pLast || !pLast->IsAlive())
+            m_spareGuid.Clear();
+    }
+
+    char const* none = nullptr;
+    Creature* pSpare = SelectSpareToControl(pControl, &none);
+    if (!pSpare)
+    {
+        if (none != m_spareNoneReason && IsCombatLogged() && IsSpareControlFight())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] sparewait bot='%s' no spare: %s",
+                     me->GetName(), none ? none : "none");
+        m_spareNoneReason = none;
+        return false;
+    }
+    m_spareNoneReason = nullptr;
+
+    if (IsHeldByMe(pSpare))
+    {
+        if (!m_spareWasHeld || m_spareGuid != pSpare->GetObjectGuid())
+        {
+            if (IsCombatLogged())
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                         "[BotCombat] spareheld bot='%s' '%s' (guid=%u hp=%.0f, %us in) is held",
+                         me->GetName(), pSpare->GetName(), pSpare->GetGUIDLow(),
+                         pSpare->GetHealthPercent(), uint32(pSpare->GetCombatTime(false)));
+            m_spareGuid = pSpare->GetObjectGuid();
+            m_spareWasHeld = true;
+            m_spareHeldSince = WorldTimer::getMSTime();
+            SnapshotSpare(pSpare);
+        }
+
+        // Death Coil is a three second horror, a bridge to the Fear rather than a hold. Waited out,
+        // the guard came off it onto the warlock with the Fear still a cast and a half away.
+        if (me->GetClass() != CLASS_WARLOCK)
+            return false;
+
+        if (IsHeldByMyFear(pSpare, pControl))
+        {
+            // Curse of Shadow while it is held, which does no damage and so cannot break it.
+            // Drakkisath's guards carry 220 shadow resistance, and every Fear is all or nothing
+            // against it: four in a row went out at the pull and none took.
+            SpellEntry const* pCurse = m_spells.warlock.pCurseofShadow;
+            if (pCurse && !pSpare->HasAura(pCurse->Id) && pCurse->IsTargetInRange(me, pSpare) &&
+                me->IsWithinLOSInMap(pSpare) && CanTryToCastSpell(pSpare, pCurse) &&
+                DoCastSpell(pSpare, pCurse) == SPELL_CAST_OK)
+            {
+                if (IsCombatLogged())
+                    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                             "[BotCombat] sparecurse bot='%s' cast '%s' on held '%s' (guid=%u)",
+                             me->GetName(), pCurse->SpellName[0].c_str(), pSpare->GetName(),
+                             pSpare->GetGUIDLow());
+                return true;
+            }
+
+            // Refreshed before it runs out rather than after. Waited out, each twenty second Fear
+            // left the guard loose for two to nine seconds while the next was cast, and one of
+            // those gaps was a healer's life. Early enough for a resisted refresh to be tried again
+            // while the first still holds.
+            int32 remaining = 0;
+            for (Aura const* pAura : pSpare->GetAurasByType(SPELL_AURA_MOD_FEAR))
+                if (pAura && pAura->GetCasterGuid() == me->GetObjectGuid())
+                    remaining = std::max(remaining, pAura->GetAuraDuration());
+            if (remaining > int32(PB_SPARE_REFRESH_MS))
+                return false;
+        }
+    }
+
+    // A control already on its way is left to land, on this spare or the other one: restarting a
+    // cast to chase a ranking that changed under it is how a fear never arrives.
+    // True rather than false, so the cone walk behind this gate cannot cancel it.
+    if (Spell const* pCurrent = me->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+        if (pCurrent->m_targets.getUnitTargetGuid() == pSpare->GetObjectGuid() ||
+            pCurrent->m_spellInfo->Id == pControl->Id)
+            return true;
+
+    Unit* pOnto = pSpare->GetVictim();
+    Player* pOntoPlayer = pOnto ? pOnto->ToPlayer() : nullptr;
+    bool const onSoft = pOntoPlayer && GetEffectiveRole(pOntoPlayer) != ROLE_TANK;
+
+    m_spareControlCast = true;
+    SpellEntry const* pSpell = nullptr;
+    if (me->GetClass() == CLASS_WARLOCK && onSoft && !IsHeldByMe(pSpare) && m_spells.warlock.pDeathCoil &&
+        m_spells.warlock.pDeathCoil->IsTargetInRange(me, pSpare) &&
+        CanTryToCastSpell(pSpare, m_spells.warlock.pDeathCoil))
+        pSpell = m_spells.warlock.pDeathCoil;
+    else if (CanTryToCastSpell(pSpare, pControl))
+        pSpell = pControl;
+    char const* const refusal = pSpell ? nullptr : DescribeCastRefusal(pSpare, pControl);
+    m_spareControlCast = false;
+
+    // Ahead of the cone walk: only a cast that can go out from here, and nothing with a cast time
+    // while the walk is under way.
+    if (m_spareCastOnly)
+    {
+        if (!pSpell || !pSpell->IsTargetInRange(me, pSpare) || !me->IsWithinLOSInMap(pSpare))
+            return false;
+        if (m_frontalConeSince && pSpell->GetCastTime(me) > 0)
+            return false;
+    }
+
+    // Into reach whether or not the spell is ready, so the cast goes out the moment it is. Never
+    // through the front of a breather or into its melee: a feared guard runs past Drakkisath, and
+    // the warlock that followed it to ten yards in front of him went from full health to dead.
+    if (pSpell != m_spells.warlock.pDeathCoil &&
+        (!pControl->IsTargetInRange(me, pSpare) || !me->IsWithinLOSInMap(pSpare)))
+    {
+        static float const offsets[] = { 0.0f, 0.5f, -0.5f, 1.0f, -1.0f, 1.5f, -1.5f };
+        float const toMe = pSpare->GetAngle(me);
+        for (float offset : offsets)
+        {
+            float x, y, z;
+            pSpare->GetNearPoint(me, x, y, z, 0.0f, PB_SPARE_CONTROL_APPROACH,
+                                 Geometry::NormalizeOrientation(toMe + offset));
+            if (IsSpotInBreatherDanger(x, y, z))
+                continue;
+            if (SafeMoveTo(x, y, z))
+                return true;
+        }
+        if (IsCombatLogged() && m_spareWaitReason != PB_SPARE_NO_SAFE_SPOT)
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] sparewait bot='%s' '%s' (%.1fy) has no reach spot clear of a breather",
+                     me->GetName(), pSpare->GetName(), me->GetDistance(pSpare));
+        m_spareWaitReason = PB_SPARE_NO_SAFE_SPOT;
+        return false;
+    }
+
+    if (!pSpell)
+    {
+        if (refusal != m_spareWaitReason && IsCombatLogged())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] sparewait bot='%s' '%s' (hp=%.0f, %us in) on '%s': %s",
+                     me->GetName(), pSpare->GetName(), pSpare->GetHealthPercent(),
+                     uint32(pSpare->GetCombatTime(false)), pOnto ? pOnto->GetName() : "nobody",
+                     refusal ? refusal : "none");
+        m_spareWaitReason = refusal;
+        return false;
+    }
+    m_spareWaitReason = nullptr;
+
+    // A loose spare outranks whatever the controller was casting on the kill target.
+    if (me->IsNonMeleeSpellCasted(false))
+        me->InterruptNonMeleeSpells(false);
+
+    m_spareControlCast = true;
+    SpellCastResult const result = DoCastSpell(pSpare, pSpell);
+    m_spareControlCast = false;
+    if (result != SPELL_CAST_OK)
+        return false;
+
+    if (pSpell == pControl)
+    {
+        m_spareFearGuid = pSpare->GetObjectGuid();
+        m_spareFearAt = WorldTimer::getMSTime();
+    }
+    m_spareGuid = pSpare->GetObjectGuid();
+    if (IsCombatLogged())
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] sparecast bot='%s' cast '%s' on '%s' (guid=%u hp=%.0f, %us in), on '%s' "
+                 "first=%u",
+                 me->GetName(), pSpell->SpellName[0].c_str(), pSpare->GetName(),
+                 pSpare->GetGUIDLow(), pSpare->GetHealthPercent(),
+                 uint32(pSpare->GetCombatTime(false)), pOnto ? pOnto->GetName() : "nobody",
+                 uint32(m_spareCastOnly ? 1 : 0));
+    return true;
+}
+
+static constexpr float PB_SPARE_STAGE_LEADER_RANGE = 50.0f;
+static constexpr float PB_SPARE_STAGE_MARGIN = 5.0f;
+static constexpr float PB_SPARE_STAGE_SLACK = 4.0f;
+static constexpr float PB_SPARE_STAGE_MAX_WALK = 10.0f;
+
+// Where the warlock waits for a pull with a spare in it.
+//
+// Behind the leader with the rest of the raid it was forty nine yards from Drakkisath's guards when
+// the tank threw, and walked for four seconds before the first Fear could start. Just outside the
+// nearer guard's aggro radius, on the leader's side of it, the Fear is a short step and a cast
+// away. The margin covers the pet at the warlock's heel, which aggroes on its own.
+//
+// True on a tick spent walking there. Standing there is m_spareStaging, which the follow respects.
+bool PartyBotAI::StageForSpareControl()
+{
+    if (!m_tactics || me->GetClass() != CLASS_WARLOCK || !m_spells.warlock.pFear || IsInDuel() ||
+        m_holdPosition || IsGroupInCombat() || !me->GetMap()->IsDungeon())
+        return false;
+
+    Player* pLeader = GetPartyLeader();
+    if (!pLeader || pLeader == me || !pLeader->IsAlive() || pLeader->IsInCombat() ||
+        pLeader->GetMap() != me->GetMap())
+        return false;
+
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(pLeader, PB_SPARE_STAGE_LEADER_RANGE, enemies);
+
+    Creature* pSpare = nullptr;
+    for (Unit* pEnemy : enemies)
+    {
+        Creature* pCreature = pEnemy ? pEnemy->ToCreature() : nullptr;
+        if (!pCreature || !pCreature->IsAlive() || pCreature->IsInCombat() ||
+            m_tactics->GetSpareControlClass(pCreature->GetEntry()) != CLASS_WARLOCK)
+            continue;
+        if (!pSpare || pCreature->GetDistance(pLeader) < pSpare->GetDistance(pLeader))
+            pSpare = pCreature;
+    }
+    if (!pSpare)
+        return false;
+
+    // The jobs are given out here, before the pull, so the first Fear goes where every later one
+    // will. Given out at the pull instead, the warlock's opening Fear went at the guard that then
+    // became the kill target. Kept from an earlier pull, the held one is where this bot stands.
+    Creature* pKillSpare = nullptr;
+    Creature* pFearSpare = nullptr;
+    if (GetSpareRoles(pKillSpare, pFearSpare) && pFearSpare && !pFearSpare->IsInCombat() &&
+        pFearSpare->GetDistance(pLeader) <= PB_SPARE_STAGE_LEADER_RANGE)
+        pSpare = pFearSpare;
+    else if (!pFearSpare)
+    {
+        Creature* pOther = nullptr;
+        for (Unit* pEnemy : enemies)
+        {
+            Creature* pCreature = pEnemy ? pEnemy->ToCreature() : nullptr;
+            if (pCreature && pCreature != pSpare && pCreature->IsAlive() &&
+                m_tactics->GetSpareControlClass(pCreature->GetEntry()) == CLASS_WARLOCK &&
+                (!pOther || pCreature->GetDistance(pSpare) < pOther->GetDistance(pSpare)))
+                pOther = pCreature;
+        }
+        if (pOther)
+            AssignSpareRoles(pOther, pSpare, me);
+    }
+
+    float const radius = pSpare->GetAttackDistance(me) + PB_SPARE_STAGE_MARGIN;
+    float const fearRange = Spells::GetSpellMaxRange(
+        sSpellRangeStore.LookupEntry(m_spells.warlock.pFear->rangeIndex));
+    if (radius > fearRange + PB_SPARE_STAGE_MAX_WALK)
+        return false;
+
+    float const distance = pSpare->GetDistance(me);
+    if (distance >= radius - 1.0f && distance <= radius + PB_SPARE_STAGE_SLACK &&
+        !PositionWouldAggroUnengaged(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ()))
+    {
+        m_spareStaging = true;
+        return false;
+    }
+
+    if (me->IsMoving() && m_spareStageLogged == pSpare->GetObjectGuid() &&
+        me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+    {
+        m_spareStaging = true;
+        return true;
+    }
+
+    float const toLeader = pSpare->GetAngle(pLeader);
+    static float const offsets[] = { 0.0f, 0.35f, -0.35f, 0.7f, -0.7f };
+    for (float offset : offsets)
+    {
+        float x, y, z;
+        pSpare->GetNearPoint(me, x, y, z, 0.0f, radius, Geometry::NormalizeOrientation(toLeader + offset));
+        if (PositionWouldAggroUnengaged(x, y, z, 1.0f) || PathWouldAggroUnengaged(x, y, z) ||
+            !SafeMoveTo(x, y, z))
+            continue;
+
+        m_spareStaging = true;
+        if (m_spareStageLogged != pSpare->GetObjectGuid() && IsCombatLogged())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] sparestage bot='%s' to (%.1f %.1f), %.1fy from '%s' (guid=%u, "
+                     "aggro %.1fy, fear %.0fy)",
+                     me->GetName(), x, y, radius, pSpare->GetName(), pSpare->GetGUIDLow(),
+                     pSpare->GetAttackDistance(me), fearRange);
+        m_spareStageLogged = pSpare->GetObjectGuid();
+        return true;
+    }
+
+    if (m_spareStageLogged != pSpare->GetObjectGuid() && IsCombatLogged())
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] sparestage bot='%s' found no safe spot %.1fy from '%s' (guid=%u)",
+                 me->GetName(), radius, pSpare->GetName(), pSpare->GetGUIDLow());
+    m_spareStageLogged = pSpare->GetObjectGuid();
     return false;
 }
 
@@ -4460,6 +6002,11 @@ Unit* PartyBotAI::SelectAttackTarget(Player* pLeader) const
     }
     else
     {
+        // Ahead of the mark and the leader, for the reason given in the target pick: nobody else
+        // will take it. This is also the road a healer's filler damage comes by.
+        if (Unit* pOwn = SelectSelfDefenceAttacker())
+            return pOwn;
+
         // Stick to marked target in combat.
         if (me->IsInCombat() || pLeader->GetVictim())
         {
@@ -4556,7 +6103,7 @@ Unit* PartyBotAI::SelectControlledLeftoverTarget() const
         if (!pEnemy || !pEnemy->IsAlive())
             continue;
 
-        if (!pEnemy->HasBreakableByDamageCrowdControlAura())
+        if (!pEnemy->HasBreakableByDamageCrowdControlAura() && !IsHeldByTactics(pEnemy))
             continue;
 
         // IsValidHostileTarget already carries the "is there anything better to hit" question, so
@@ -4636,7 +6183,8 @@ bool PartyBotAI::IsAnotherEnemyFighting(Unit const* pExcept) const
         if (pEnemy == pExcept || !pEnemy->IsAlive())
             continue;
 
-        if (pEnemy->HasBreakableByDamageCrowdControlAura() || IsBanished(pEnemy))
+        if (pEnemy->HasBreakableByDamageCrowdControlAura() || IsBanished(pEnemy) ||
+            IsHeldByTactics(pEnemy))
             continue;
 
         if (IsEngagedWithGroup(pEnemy) || (pEnemy->IsInCombat() && HasThreatOnGroup(pEnemy)))
@@ -4795,6 +6343,20 @@ bool PartyBotAI::CanInterruptWith(SpellEntry const* pSpellEntry, Unit const* pTa
     if (pTarget->IsImmuneToSpell(pSpellEntry, false))
         return false;
 
+    // Kidney Shot spends the combo points the next finisher would have, and they only count on the
+    // target they were built on: elsewhere it is refused, or lands as a one point stun. So only on
+    // that target, and only over a heal or a crowd control. A target not casting yet is a heal
+    // guard being chosen ahead of the heal, and is let through.
+    if (me->GetClass() == CLASS_ROGUE && pSpellEntry == m_spells.rogue.pKidneyShot)
+    {
+        if (me->GetComboTargetGuid() != pTarget->GetObjectGuid())
+            return false;
+
+        uint32 const priority = GetInterruptPriority(pTarget);
+        if (priority != PB_INTERRUPT_NONE && priority < PB_INTERRUPT_HEAL)
+            return false;
+    }
+
     for (uint32 i = 0; i < MAX_SPELL_EFFECTS; ++i)
     {
         if (pSpellEntry->Effect[i] != SPELL_EFFECT_INTERRUPT_CAST)
@@ -4815,7 +6377,61 @@ bool PartyBotAI::IsIgnoredByParty(Unit const* pEnemy) const
     if (!pCreature)
         return false;
 
-    return m_tactics->IsIgnoredByParty(pCreature->GetEntry());
+    // Self-defence entries too: every caller is asking about somebody else's attacker or about the
+    // group's target, and the one bot that should take these on finds them through
+    // SelectSelfDefenceAttacker instead.
+    return m_tactics->IsIgnoredByParty(pCreature->GetEntry()) ||
+           m_tactics->IsSelfDefenceOnly(pCreature->GetEntry());
+}
+
+Unit* PartyBotAI::SelectSelfDefenceAttacker() const
+{
+    if (!m_tactics || m_tactics->selfDefenceOnlyEntries.empty())
+        return nullptr;
+
+    for (Unit* pAttacker : me->GetAttackers())
+    {
+        Creature const* pCreature = pAttacker ? pAttacker->ToCreature() : nullptr;
+        if (pCreature && m_tactics->IsSelfDefenceOnly(pCreature->GetEntry()) &&
+            IsValidHostileTarget(pAttacker))
+            return pAttacker;
+    }
+
+    return nullptr;
+}
+
+bool PartyBotAI::IsLeftToDamageDealers(Unit const* pEnemy) const
+{
+    if (!m_tactics || !m_tactics->interceptSparesTank || !pEnemy)
+        return false;
+
+    Creature const* pCreature = pEnemy->ToCreature();
+    return pCreature && m_tactics->IsInterceptEntry(pCreature->GetEntry());
+}
+
+bool PartyBotAI::IsKeptFromAreaDamage(Unit const* pEnemy) const
+{
+    if (!pEnemy)
+        return false;
+
+    // A dominated member is still a member, and an area spell finds them as an enemy.
+    if (IsFreeablyDominatedPlayer(pEnemy))
+        return true;
+
+    Creature const* pCreature = pEnemy->ToCreature();
+    if (!pCreature)
+        return false;
+
+    // Anything neutral that is not fighting yet, which an area spell hits and so wakes. Scholomance's
+    // Viewing Room is the case: thirty two elite Students stand in it at faction 15, neutral to
+    // everybody, and the first one hit turns all of them hostile along with Vectus and Marduk
+    // Blackpool. Once they are fighting they are hostile and this stops applying. Critters are
+    // left out, since killing a rat starts nothing and Scholomance has fifty five of them.
+    if (!pCreature->IsInCombat() && pCreature->GetCreatureType() != CREATURE_TYPE_CRITTER &&
+        pCreature->GetReactionTo(me) == REP_NEUTRAL && me->GetReactionTo(pCreature) == REP_NEUTRAL)
+        return true;
+
+    return m_tactics && m_tactics->IsKeptFromAreaDamage(pCreature->GetEntry());
 }
 
 bool PartyBotAI::IsSummonWorthLeavingBossFor(Unit const* pAdd, bool logIt) const
@@ -4938,7 +6554,7 @@ void PartyBotAI::EndTrapAttempt(uint32 now)
 
 bool PartyBotAI::TryFreezingTrapSequence()
 {
-    if (me->GetClass() != CLASS_HUNTER || IsInDuel() || m_holdPosition)
+    if (me->GetClass() != CLASS_HUNTER || IsInDuel() || IsMovementPinned())
         return false;
 
     if (!m_spells.hunter.pFreezingTrap || !m_spells.hunter.pFeignDeath)
@@ -5003,7 +6619,8 @@ bool PartyBotAI::TryFreezingTrapSequence()
     }
 
     if (!me->IsSpellReady(m_spells.hunter.pFreezingTrap) ||
-        !me->IsSpellReady(m_spells.hunter.pFeignDeath))
+        !me->IsSpellReady(m_spells.hunter.pFeignDeath) ||
+        IsThreatDropUnsafe())
         return false;
 
     Unit* pAdd = FindSummonWorthTrapping(PB_TRAP_SUMMON_RADIUS);
@@ -5219,6 +6836,9 @@ bool PartyBotAI::GetFightAnchor(Unit const* pVictim, float& x, float& y, float& 
     if (!pCreature)
         return false;
 
+    if (m_role != ROLE_TANK && m_tactics->IsAnchorTankOnly(pCreature->GetEntry()))
+        return false;
+
     return m_tactics->GetFightAnchor(pCreature->GetEntry(), x, y, z, radius);
 }
 
@@ -5229,6 +6849,15 @@ bool PartyBotAI::GetFightAnchor(Unit const* pVictim, float& x, float& y, float& 
 // walking to it, and one the leader has walked away is not dragged back to it.
 bool PartyBotAI::WouldLeaveHeldGround(float x, float y, float z) const
 {
+    // The Lyceum stack is held ground centred on the leader: nothing that moves a bot may take it
+    // past its leash, except towards the leader.
+    if (Player const* pAnchor = GetSwarmStackAnchor())
+    {
+        if (StackDistance(pAnchor, x, y) > GetSwarmLeash() &&
+            StackDistance(pAnchor, x, y) > StackDistance(pAnchor, me))
+            return true;
+    }
+
     if (!m_tactics || m_tactics->holdLines.empty())
         return false;
 
@@ -5258,7 +6887,7 @@ bool PartyBotAI::ReturnToHeldGround()
     if (!m_tactics || m_tactics->holdLines.empty() || IsInDuel())
         return false;
 
-    if (!me->IsInCombat() || m_holdPosition || IsPulling() || me->HasAttackOrders())
+    if (!me->IsInCombat() || IsMovementPinned() || IsPulling() || me->HasAttackOrders())
         return false;
 
     // Nothing can be walked anywhere in these states, and a feared bot is still being moved by the
@@ -5346,7 +6975,7 @@ bool PartyBotAI::ReturnToHeldGround()
 // looks for sight on the landing.
 bool PartyBotAI::RecoverHealLineOfSight()
 {
-    if (m_role != ROLE_HEALER || !me->IsInCombat() || IsInDuel())
+    if (m_role != ROLE_HEALER || !me->IsInCombat() || IsInDuel() || GetSwarmStackAnchor())
         return false;
 
     if (me->IsMoving() || me->IsMounted() || me->IsNonMeleeSpellCasted())
@@ -5402,7 +7031,8 @@ bool PartyBotAI::RecoverHealLineOfSight()
 // definition in motion.
 bool PartyBotAI::CloseOnUnreachableHealTarget()
 {
-    if (m_role != ROLE_HEALER || !me->IsInCombat() || IsInDuel() || m_holdPosition)
+    if (m_role != ROLE_HEALER || !me->IsInCombat() || IsInDuel() || IsMovementPinned() ||
+        GetSwarmStackAnchor())
         return false;
 
     if (me->IsMounted() || me->IsNonMeleeSpellCasted())
@@ -5537,7 +7167,14 @@ float PartyBotAI::GetTacticalStandoff(Unit const* pTarget) const
     if (!pCreature)
         return 0.0f;
 
-    return m_tactics->GetRangedStandoff(pCreature->GetEntry());
+    float const standoff = m_tactics->GetRangedStandoff(pCreature->GetEntry());
+    if (m_role == ROLE_MELEE_DPS || m_role == ROLE_TANK)
+        return 0.0f;
+
+    if (m_role == ROLE_HEALER)
+        return std::max(standoff, m_tactics->GetHealerStandoff(pCreature->GetEntry()));
+
+    return standoff;
 }
 
 // Whether this enemy is part of the fight the group is already having, as opposed to something
@@ -5706,9 +7343,13 @@ void PartyBotAI::GetInterruptSpells(std::vector<SpellEntry const*>& out) const
             break;
         case CLASS_DRUID:
             add(m_spells.druid.pBash);
+            add(m_spells.druid.pFeralCharge);
             break;
         case CLASS_MAGE:
             add(m_spells.mage.pCounterspell);
+            break;
+        case CLASS_PRIEST:
+            add(m_spells.priest.pSilence);
             break;
         case CLASS_PALADIN:
             add(m_spells.paladin.pHammerOfJustice);
@@ -5816,14 +7457,44 @@ static uint32 ScoreSpellForInterrupt(SpellEntry const* pSpellEntry, Unit const* 
         return share >= PB_INTERRUPT_BIG_HEAL_SHARE ? PB_INTERRUPT_HEAL : PB_INTERRUPT_MINOR_HEAL;
     }
 
-    // Anything else with a cast time long enough to take away. Summons rank with damage: both are
-    // work the group has to undo afterwards.
+    // A cut to the healing the group receives, ranked with a heal for the same arithmetic from the
+    // other side. Blackhand Dreadweaver's Veil of Shadow (7068) is minus seventy five percent
+    // healing taken for fifteen seconds, and it scored nothing here, so every kick in Dragonspire
+    // Hall went on Shadow Bolt while Veil landed on the tank.
+    for (uint32 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+    {
+        if (pSpellEntry->Effect[i] == SPELL_EFFECT_APPLY_AURA &&
+            pSpellEntry->EffectApplyAuraName[i] == SPELL_AURA_MOD_HEALING_PCT &&
+            pSpellEntry->EffectBasePoints[i] < 0)
+            return PB_INTERRUPT_HEAL;
+    }
+
+    // A summon, ranked with a big heal rather than with damage. A heal undoes damage already
+    // dealt; an add is a whole new health bar on top of it, swinging at somebody, and both are
+    // stopped by the same kick.
+    //
+    // Every summon effect and not only SPELL_EFFECT_SUMMON. Blackhand Summoner's two spells
+    // (15792, 15794) are SPELL_EFFECT_SUMMON_WILD, a five second cast every sixteen to twenty
+    // four seconds that drops an elite into the pack, and they scored nothing at all here: the
+    // interrupt scan walked past the one cast in Dragonspire Hall that most needed stopping.
+    for (uint32 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+    {
+        switch (pSpellEntry->Effect[i])
+        {
+            case SPELL_EFFECT_SUMMON:
+            case SPELL_EFFECT_SUMMON_WILD:
+            case SPELL_EFFECT_SUMMON_GUARDIAN:
+            case SPELL_EFFECT_SUMMON_DEMON:
+                return PB_INTERRUPT_HEAL;
+        }
+    }
+
+    // Anything else with a cast time long enough to take away.
     for (uint32 i = 0; i < MAX_SPELL_EFFECTS; ++i)
     {
         switch (pSpellEntry->Effect[i])
         {
             case SPELL_EFFECT_SCHOOL_DAMAGE:
-            case SPELL_EFFECT_SUMMON:
             case SPELL_EFFECT_WEAPON_DAMAGE:
                 return PB_INTERRUPT_DAMAGE;
         }
@@ -5910,6 +7581,7 @@ uint32 PartyBotAI::GetWorstKnownCastPriority(Unit const* pEnemy) const
 
     static std::unordered_map<uint32, uint32> s_worstKnownCast;
 
+    SharedStateGuard guard(s_sharedStateLock);
     auto cached = s_worstKnownCast.find(entry);
     if (cached != s_worstKnownCast.end())
         return std::max(cached->second, tableFloor);
@@ -6026,6 +7698,10 @@ Unit* PartyBotAI::SelectInterruptTarget(SpellEntry const* pInterruptSpell, uint3
     Unit* pBest = nullptr;
     uint32 bestPriority = PB_INTERRUPT_NONE;
 
+    // A bot covering a healer's next heal spends its interrupt on nothing else.
+    Creature const* pGuarded = FindHealerToInterrupt();
+    bool const guarding = pGuarded && IsGuardingHealer(pGuarded);
+
     auto consider = [&](Unit* pEnemy, bool isOwnVictim)
     {
         if (!pEnemy || !IsValidHostileTarget(pEnemy) || !me->IsWithinLOSInMap(pEnemy))
@@ -6039,6 +7715,12 @@ Unit* PartyBotAI::SelectInterruptTarget(SpellEntry const* pInterruptSpell, uint3
 
         uint32 const priority = GetInterruptPriority(pEnemy);
         if (priority < minPriority)
+            return;
+
+        // Her damage is the healer's problem; her heal is the whole fight. Concussion Blow went on
+        // a Smite of hers in the first kill, forty five seconds of cooldown for a few hundred
+        // damage.
+        if (IsHealerToInterrupt(pEnemy) ? priority < PB_INTERRUPT_MINOR_HEAL : guarding)
             return;
 
         // Hold, when this mob is known to have something worse in its book than the damage it is
@@ -6153,6 +7835,13 @@ bool PartyBotAI::InterruptHostileCasters()
             // immune to the effect is worse than not having the ability: it reads in the log as
             // an interrupt, so the failure looks like timing.
             if (!CanInterruptWith(pInterruptSpell, pCaster))
+                continue;
+
+            // A healer's Earth Shock on a mob the tank has not picked up yet is that mob's first
+            // target: Mogrim shocked a Rage Talon Fire Tongue the second it arrived and had an
+            // attacker on him from then until he died. Only control is worth that.
+            if (m_role == ROLE_HEALER && pass.minPriority < PB_INTERRUPT_CONTROL &&
+                TankLacksThreatLeadOn(pCaster, GetHealerThreatTank(nullptr)))
                 continue;
 
             // Read before the cast, because interrupting it is what makes it unreadable
@@ -6319,6 +8008,523 @@ bool PartyBotAI::InterruptHostileCasters()
     return false;
 }
 
+// A healer whose every heal has to be stopped, and what the group has seen of it.
+//
+// The first Emperor kill had Princess Moira cast Heal about twelve times and the group stop two.
+// Nothing about the interrupts themselves was wrong: the warriors held them for the heal, and the
+// one in reach when it came took it. What failed was being in reach. Every warrior interrupt is a
+// melee ability, Moira walks after whoever she is fighting, and the search for something to
+// interrupt only ever looked as far as the ability reaches -- so she was out of everyone's sight
+// for most of the fight, and a 3.5 second cast is too short to start walking once it has begun.
+//
+// So it is answered ahead of time. Her heal comes on a fixed timer, which the group learns from
+// the casts it sees; two bots with an interrupt ready are chosen to cover the next one and walk
+// into reach before it is due; and anyone in reach with one ready takes the cast the moment it
+// starts, cancelling its own if it is casting. Chosen once for the whole group and stored here, so
+// every bot agrees on who is covering and two bots do not both walk off the boss for one heal.
+static constexpr float PB_HEAL_WATCH_RADIUS = 80.0f;
+static constexpr uint32 PB_HEAL_WATCH_DEFAULT_PERIOD_MS = 8000;
+static constexpr uint32 PB_HEAL_WATCH_STALE_MS = 40000;
+static constexpr uint32 PB_HEAL_GUARD_REFRESH_MS = 500;
+static constexpr uint32 PB_HEAL_GUARD_LEAD_MS = 3000;
+static constexpr uint32 PB_HEAL_GUARD_GCD_LEAD_MS = 1500;
+static constexpr float PB_HEAL_GUARD_RUN_SPEED = 7.0f;
+static constexpr float PB_HEAL_GUARD_STICKY_YARDS = 15.0f;
+static constexpr float PB_HEAL_GUARD_ANCHORED_PENALTY = 3.0f;
+
+struct PbWatchedHeal
+{
+    uint32 lastStartMs = 0;
+    uint32 periodMs = 0;
+    bool inProgress = false;
+    uint32 castSerial = 0;
+    ObjectGuid guards[2];
+    uint32 guardsChosenMs = 0;
+    uint32 noGuardLoggedSerial = UINT32_MAX;
+    uint32 claimedSerial = 0;
+    uint32 claimedMs = 0;
+    bool survivalLogged = false;
+};
+
+static std::unordered_map<uint64, PbWatchedHeal> g_watchedHeals;
+
+static bool IsCastingHealNow(Unit const* pCaster)
+{
+    Spell const* pSpell = pCaster->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    if (pSpell && pSpell->getState() == SPELL_STATE_PREPARING && pSpell->m_spellInfo->IsHealSpell())
+        return true;
+
+    pSpell = pCaster->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+    return pSpell && pSpell->getState() == SPELL_STATE_CASTING && pSpell->m_spellInfo->IsHealSpell();
+}
+
+// Updated by whichever bot looks first in a tick; the rest find it already current.
+static PbWatchedHeal& ObserveWatchedHeal(Unit const* pHealer)
+{
+    SharedStateGuard guard(s_sharedStateLock);
+    PbWatchedHeal& state = g_watchedHeals[pHealer->GetObjectGuid().GetRawValue()];
+    uint32 const now = WorldTimer::getMSTime();
+
+    if (state.lastStartMs && WorldTimer::getMSTimeDiff(state.lastStartMs, now) > PB_HEAL_WATCH_STALE_MS)
+    {
+        state.lastStartMs = 0;
+        state.periodMs = 0;
+    }
+
+    bool const casting = IsCastingHealNow(pHealer);
+    if (casting && !state.inProgress)
+    {
+        if (state.lastStartMs)
+        {
+            uint32 const since = WorldTimer::getMSTimeDiff(state.lastStartMs, now);
+            if (since > 3000)
+                state.periodMs = since;
+        }
+
+        state.lastStartMs = now;
+        ++state.castSerial;
+    }
+
+    state.inProgress = casting;
+    return state;
+}
+
+// Whether the next heal could start within the lead. Unknown counts as yes: before the first heal
+// has been seen there is no timer to wait on, and being early costs some damage where being late
+// costs the heal.
+static bool IsWatchedHealDueWithin(PbWatchedHeal const& state, uint32 leadMs)
+{
+    if (state.inProgress || !state.lastStartMs)
+        return true;
+
+    uint32 const period = state.periodMs ? state.periodMs : PB_HEAL_WATCH_DEFAULT_PERIOD_MS;
+    uint32 const since = WorldTimer::getMSTimeDiff(state.lastStartMs, WorldTimer::getMSTime());
+    return since + leadMs >= period;
+}
+
+static uint32 RageKeptOnStanceChange(Unit const* pUnit);
+
+Creature* PartyBotAI::FindHealerToInterrupt() const
+{
+    if (!m_tactics || !m_tactics->HasHealerToInterrupt() || !me->IsInCombat())
+        return nullptr;
+
+    // Asked from inside the interrupt search for every ability on every pass, so one scan a tick.
+    uint32 const now = WorldTimer::getMSTime();
+    if (m_healerScanAt == now)
+        return m_healerScanGuid.IsEmpty() ? nullptr : me->GetMap()->GetCreature(m_healerScanGuid);
+
+    m_healerScanAt = now;
+    m_healerScanGuid.Clear();
+
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(me, PB_HEAL_WATCH_RADIUS, enemies);
+
+    Creature* pBest = nullptr;
+    for (Unit* pUnit : enemies)
+    {
+        Creature* pCreature = pUnit->ToCreature();
+        if (!pCreature || !pCreature->IsAlive() || !pCreature->IsInCombat() ||
+            !m_tactics->MustInterruptEveryHeal(pCreature->GetEntry()) ||
+            !IsAttackableHostileTarget(pCreature))
+            continue;
+
+        if (!pBest || me->GetDistance(pCreature) < me->GetDistance(pBest))
+            pBest = pCreature;
+    }
+
+    if (pBest)
+        m_healerScanGuid = pBest->GetObjectGuid();
+
+    return pBest;
+}
+
+bool PartyBotAI::IsHealerToInterrupt(Unit const* pEnemy) const
+{
+    Creature const* pCreature = pEnemy ? pEnemy->ToCreature() : nullptr;
+    return pCreature && m_tactics && m_tactics->MustInterruptEveryHeal(pCreature->GetEntry());
+}
+
+bool PartyBotAI::IsGuardingHealer(Unit const* pHealer) const
+{
+    SharedStateGuard guard(s_sharedStateLock);
+    auto itr = g_watchedHeals.find(pHealer->GetObjectGuid().GetRawValue());
+    if (itr == g_watchedHeals.end())
+        return false;
+
+    PbWatchedHeal const& state = itr->second;
+    if (WorldTimer::getMSTimeDiff(state.guardsChosenMs, WorldTimer::getMSTime()) > 3 * PB_HEAL_GUARD_REFRESH_MS)
+        return false;
+
+    return state.guards[0] == me->GetObjectGuid() || state.guards[1] == me->GetObjectGuid();
+}
+
+// The interrupt this bot could put on the target soonest, and how far it is from being able to.
+//
+// Ready now, affordable, and able to do anything to this target. A warrior's stance is not held
+// against it, since the stance is a swap away, but the rage the swap throws away is. Asked of other
+// bots as well as this one, which is how the group picks who covers the next heal.
+SpellEntry const* PartyBotAI::GetReadyInterruptFor(Unit const* pTarget, float& reachGap) const
+{
+    std::vector<SpellEntry const*> candidates;
+    GetInterruptSpells(candidates);
+
+    bool const warrior = me->GetClass() == CLASS_WARRIOR;
+    SpellEntry const* const stances[3] =
+    {
+        m_spells.warrior.pBattleStance, m_spells.warrior.pDefensiveStance, m_spells.warrior.pBerserkerStance
+    };
+    ShapeshiftForm const stanceForms[3] = { FORM_BATTLESTANCE, FORM_DEFENSIVESTANCE, FORM_BERSERKERSTANCE };
+
+    SpellEntry const* pBest = nullptr;
+    float bestGap = 0.0f;
+
+    for (SpellEntry const* pSpell : candidates)
+    {
+        if (!me->IsSpellReady(pSpell) || !CanInterruptWith(pSpell, pTarget))
+            continue;
+
+        if (!IsHardInterrupt(pSpell) && pTarget->IsImmuneToMechanic(MECHANIC_STUN))
+            continue;
+
+        bool needsStance = false;
+        if (pSpell->GetErrorAtShapeshiftedCast(me->GetShapeshiftForm()) != SPELL_CAST_OK)
+        {
+            if (!warrior)
+                continue;
+
+            bool reachable = false;
+            for (uint32 i = 0; i < 3; ++i)
+                if (stances[i] && me->IsSpellReady(stances[i]) &&
+                    pSpell->GetErrorAtShapeshiftedCast(stanceForms[i]) == SPELL_CAST_OK)
+                    reachable = true;
+
+            if (!reachable)
+                continue;
+
+            needsStance = true;
+        }
+
+        Powers const powerType = Powers(pSpell->powerType);
+        uint32 const cost = Spell::CalculatePowerCost(pSpell, me);
+        uint32 have = me->GetPower(powerType);
+        if (needsStance && powerType == POWER_RAGE)
+            have = std::min(have, RageKeptOnStanceChange(me));
+        if (warrior && powerType == POWER_RAGE && m_spells.warrior.pBloodrage &&
+            me->IsSpellReady(m_spells.warrior.pBloodrage))
+            have += 100;
+        if (have < cost)
+            continue;
+
+        float gap = 0.0f;
+        float const distance = me->GetCombatDistance(pTarget);
+        if (pSpell->rangeIndex == SPELL_RANGE_IDX_COMBAT)
+        {
+            if (!me->CanReachWithMeleeAutoAttack(pTarget))
+                gap = std::max(0.5f, distance - 3.0f);
+        }
+        else
+        {
+            float maxRange = 5.0f;
+            if (SpellRangeEntry const* pRange = sSpellRangeStore.LookupEntry(pSpell->rangeIndex))
+                maxRange = pRange->maxRange;
+            gap = std::max(0.0f, distance - (maxRange - 1.0f));
+        }
+
+        if (gap <= 0.0f && !me->IsWithinLOSInMap(pTarget))
+            gap = 1.0f;
+
+        if (!pBest || gap < bestGap)
+        {
+            pBest = pSpell;
+            bestGap = gap;
+        }
+    }
+
+    reachGap = bestGap;
+    return pBest;
+}
+
+// Which two bots cover the next heal. Picked from the bots that hold a ready interrupt, nearest to
+// reach first, so a bot already standing beside her is chosen over one that has to walk. A tank
+// or a healer is only picked if it is in reach already: moving the tank off the boss, or the
+// healer out of position, costs more than the heal does. A bot already covering keeps the job
+// unless someone is much closer, so the choice does not flicker between two bots and leave both
+// walking back and forth. Whoever spends its interrupt drops out, and its replacement has the
+// rest of the timer to get there.
+static void ChooseHealGuards(Player* pAnyBot, Creature* pHealer, PbWatchedHeal& state)
+{
+    uint32 const now = WorldTimer::getMSTime();
+    if (state.guardsChosenMs && WorldTimer::getMSTimeDiff(state.guardsChosenMs, now) < PB_HEAL_GUARD_REFRESH_MS)
+        return;
+
+    ObjectGuid const previous[2] = { state.guards[0], state.guards[1] };
+    state.guards[0].Clear();
+    state.guards[1].Clear();
+    state.guardsChosenMs = now;
+
+    Group* pGroup = pAnyBot->GetGroup();
+    if (!pGroup)
+        return;
+
+    struct Candidate { float cost; ObjectGuid guid; };
+    std::vector<Candidate> candidates;
+
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || !pMember->IsAlive() || !pMember->IsInWorld() ||
+            pMember->GetMapId() != pHealer->GetMapId() ||
+            !pMember->IsWithinDistInMap(pHealer, PB_HEAL_WATCH_RADIUS))
+            continue;
+
+        PlayerBotEntry const* pEntry = pMember->GetSession() ? pMember->GetSession()->GetBot() : nullptr;
+        PartyBotAI const* pAI = pEntry ? dynamic_cast<PartyBotAI const*>(pEntry->ai.get()) : nullptr;
+        if (!pAI)
+            continue;
+
+        float gap = 0.0f;
+        if (!pAI->GetReadyInterruptFor(pHealer, gap))
+            continue;
+
+        CombatBotRoles const role = pAI->GetRole();
+        bool const anchored = role == ROLE_TANK || role == ROLE_HEALER;
+        if (anchored && gap > 0.0f)
+            continue;
+
+        // Behind a damage dealer that is in reach too, so the tank's interrupts stay free for the
+        // boss's own casts when someone else can cover hers.
+        float cost = anchored ? gap + PB_HEAL_GUARD_ANCHORED_PENALTY : gap;
+        if (pMember->GetObjectGuid() == previous[0] || pMember->GetObjectGuid() == previous[1])
+            cost -= PB_HEAL_GUARD_STICKY_YARDS;
+
+        candidates.push_back({ cost, pMember->GetObjectGuid() });
+    }
+
+    std::sort(candidates.begin(), candidates.end(), [](Candidate const& a, Candidate const& b)
+    {
+        if (a.cost != b.cost)
+            return a.cost < b.cost;
+        return a.guid.GetRawValue() < b.guid.GetRawValue();
+    });
+
+    for (size_t i = 0; i < candidates.size() && i < 2; ++i)
+        state.guards[i] = candidates[i].guid;
+
+    if (candidates.empty() && state.noGuardLoggedSerial != state.castSerial &&
+        sWorld.getConfig(CONFIG_BOOL_PARTY_BOT_COMBAT_LOG))
+    {
+        state.noGuardLoggedSerial = state.castSerial;
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] healguard none: no bot in the group holds a ready interrupt for '%s' "
+                 "after heal #%u",
+                 pHealer->GetName(), state.castSerial);
+    }
+}
+
+// Ahead of the casting gate in UpdateAI, so a mage halfway through a Frostbolt drops it for the
+// Counterspell rather than finishing it first, and ahead of everything else in the combat tick.
+bool PartyBotAI::TryInterruptWatchedHeal()
+{
+    Creature* pHealer = FindHealerToInterrupt();
+    if (!pHealer)
+        return false;
+
+    SharedStateGuard guard(s_sharedStateLock);
+    PbWatchedHeal& state = ObserveWatchedHeal(pHealer);
+    if (!state.inProgress)
+        return false;
+
+    float gap = 0.0f;
+    SpellEntry const* pSpell = GetReadyInterruptFor(pHealer, gap);
+
+    int32 castLeft = -1;
+    if (Spell const* pTheirSpell = pHealer->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+        castLeft = pTheirSpell->GetCastedTime();
+
+    if (IsCombatLogged() && m_healWatchLoggedCast != state.castSerial)
+    {
+        m_healWatchLoggedCast = state.castSerial;
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] healwatch bot='%s' role=%s saw '%s' start heal #%u castleft=%dms "
+                 "dist=%.1f interrupt='%s' gap=%.1f guard=%u power=%u casting=%u",
+                 me->GetName(), GetRoleName(GetRole()), pHealer->GetName(), state.castSerial,
+                 castLeft, me->GetDistance(pHealer), pSpell ? pSpell->SpellName[0].c_str() : "none",
+                 gap, uint32(IsGuardingHealer(pHealer)), me->GetPower(me->GetPowerType()),
+                 uint32(me->IsNonMeleeSpellCasted(false, false, true)));
+    }
+
+    // An interrupt that went out and the cast is still going: a miss, dodge or parry, since every
+    // warrior interrupt rolls on the melee table. Whoever sees it first says so, with its own reach,
+    // which is the backup's story.
+    if (state.claimedSerial == state.castSerial && !state.survivalLogged &&
+        WorldTimer::getMSTimeDiff(state.claimedMs, WorldTimer::getMSTime()) > 500)
+    {
+        state.survivalLogged = true;
+        if (IsCombatLogged())
+        {
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] healwatch survived '%s' heal #%u still casting %ums after an interrupt "
+                     "castleft=%dms; bot='%s' role=%s interrupt='%s' gap=%.1f guard=%u",
+                     pHealer->GetName(), state.castSerial,
+                     WorldTimer::getMSTimeDiff(state.claimedMs, WorldTimer::getMSTime()), castLeft,
+                     me->GetName(), GetRoleName(GetRole()), pSpell ? pSpell->SpellName[0].c_str() : "none",
+                     gap, uint32(IsGuardingHealer(pHealer)));
+        }
+    }
+
+    if (!pSpell || gap > 0.0f || WasRecentlyInterrupted(pHealer->GetObjectGuid()))
+        return false;
+
+    if (pSpell->GetErrorAtShapeshiftedCast(me->GetShapeshiftForm()) != SPELL_CAST_OK)
+    {
+        SpellEntry const* const stances[3] =
+        {
+            m_spells.warrior.pBattleStance, m_spells.warrior.pDefensiveStance, m_spells.warrior.pBerserkerStance
+        };
+        ShapeshiftForm const stanceForms[3] = { FORM_BATTLESTANCE, FORM_DEFENSIVESTANCE, FORM_BERSERKERSTANCE };
+
+        bool swapped = false;
+        for (uint32 i = 0; i < 3 && !swapped; ++i)
+            if (stances[i] && pSpell->GetErrorAtShapeshiftedCast(stanceForms[i]) == SPELL_CAST_OK &&
+                CanTryToCastSpell(me, stances[i]) && DoCastSpell(me, stances[i]) == SPELL_CAST_OK)
+                swapped = true;
+
+        if (!swapped)
+            return false;
+    }
+
+    if (Powers(pSpell->powerType) == POWER_RAGE &&
+        me->GetPower(POWER_RAGE) < Spell::CalculatePowerCost(pSpell, me) &&
+        m_spells.warrior.pBloodrage && CanTryToCastSpell(me, m_spells.warrior.pBloodrage))
+        DoCastSpell(me, m_spells.warrior.pBloodrage);
+
+    if (me->IsNonMeleeSpellCasted(false, false, true))
+        me->InterruptNonMeleeSpells(false);
+
+    if (!CanTryToCastSpell(pHealer, pSpell))
+        return false;
+
+    if (DoCastSpell(pHealer, pSpell) != SPELL_CAST_OK)
+        return false;
+
+    NoteGroupInterrupt(pHealer->GetObjectGuid());
+    state.claimedSerial = state.castSerial;
+    state.claimedMs = WorldTimer::getMSTime();
+    state.survivalLogged = false;
+
+    if (IsCombatLogged())
+    {
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] healwatch interrupt bot='%s' role=%s stopped '%s' heal #%u with '%s' "
+                 "castleft=%dms guard=%u",
+                 me->GetName(), GetRoleName(GetRole()), pHealer->GetName(), state.castSerial,
+                 pSpell->SpellName[0].c_str(), castLeft, uint32(IsGuardingHealer(pHealer)));
+    }
+
+    return true;
+}
+
+// Getting into reach before the heal, for the two bots covering it. Takes the tick only while it
+// is walking a bot over, or keeping a melee bot beside her when the boss is out of its reach;
+// once in reach of both, the bot fights the boss as normal and the interrupt above does the rest.
+bool PartyBotAI::UpdateHealGuard()
+{
+    Creature* pHealer = FindHealerToInterrupt();
+    if (!pHealer)
+    {
+        EndHealGuard();
+        return false;
+    }
+
+    SharedStateGuard guard(s_sharedStateLock);
+    PbWatchedHeal& state = ObserveWatchedHeal(pHealer);
+    ChooseHealGuards(me, pHealer, state);
+
+    float gap = 0.0f;
+    SpellEntry const* pSpell = IsGuardingHealer(pHealer) ? GetReadyInterruptFor(pHealer, gap) : nullptr;
+    if (!pSpell)
+    {
+        EndHealGuard();
+        return false;
+    }
+
+    uint32 const lead = PB_HEAL_GUARD_LEAD_MS + uint32(gap / PB_HEAL_GUARD_RUN_SPEED * 1000.0f);
+    if (!IsWatchedHealDueWithin(state, lead))
+    {
+        EndHealGuard();
+        return false;
+    }
+
+    m_healGuarding = true;
+
+    if (gap > 0.0f)
+    {
+        // By target, not by type. The first Emperor kill with guards had both warriors "covering"
+        // for whole windows while standing on the boss: AttackStart had put the chase back on him,
+        // a chase is a chase, and the walk to Moira was never asked for again.
+        Unit const* pChasing = nullptr;
+        if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE)
+            if (ChaseMovementGenerator<Player> const* pMoveGen =
+                    dynamic_cast<ChaseMovementGenerator<Player> const*>(me->GetMotionMaster()->GetCurrent()))
+                pChasing = pMoveGen->GetTarget();
+
+        if (pChasing != pHealer)
+        {
+            float const standoff = pSpell->rangeIndex == SPELL_RANGE_IDX_COMBAT ? 0.0f
+                                 : std::max(0.0f, me->GetCombatDistance(pHealer) - gap - 4.0f);
+            me->GetMotionMaster()->MoveChase(pHealer, standoff);
+            bool const repointed = m_healGuardChasing;
+            m_healGuardChasing = true;
+
+            if (IsCombatLogged())
+            {
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                         "[BotCombat] healguard bot='%s' role=%s moving to cover '%s' with '%s' "
+                         "gap=%.1f after heal #%u, known period %ums%s",
+                         me->GetName(), GetRoleName(GetRole()), pHealer->GetName(),
+                         pSpell->SpellName[0].c_str(), gap, state.castSerial, state.periodMs,
+                         repointed ? (pChasing ? " (chase had been moved to another target)"
+                                               : " (chase had been dropped)")
+                                   : "");
+            }
+        }
+        return true;
+    }
+
+    // In reach. A melee bot whose boss is out of its reach stays here rather than letting the
+    // rotation walk it back; a ranged one can do both from where it stands.
+    Unit* pVictim = me->GetVictim();
+    bool const melee = pSpell->rangeIndex == SPELL_RANGE_IDX_COMBAT;
+    if (melee && (!pVictim || !me->CanReachWithMeleeAutoAttack(pVictim)))
+        return true;
+
+    return false;
+}
+
+void PartyBotAI::EndHealGuard()
+{
+    if (!m_healGuarding)
+        return;
+
+    m_healGuarding = false;
+
+    if (!m_healGuardChasing)
+        return;
+
+    m_healGuardChasing = false;
+
+    if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != CHASE_MOTION_TYPE)
+        return;
+
+    me->GetMotionMaster()->Clear(false, true);
+    me->GetMotionMaster()->MoveIdle();
+
+    Unit* pVictim = me->GetVictim();
+    if (pVictim && pVictim->IsAlive() && (GetRole() == ROLE_MELEE_DPS || m_role == ROLE_TANK))
+        BeginChasing(pVictim);
+}
+
 // A creature beating on somebody who is not the tank.
 //
 // This is the other half of no longer switching targets to chase loose adds. A tank that keeps the
@@ -6333,6 +8539,21 @@ Unit* PartyBotAI::SelectPeelTarget() const
 {
     if (m_role != ROLE_TANK)
         return nullptr;
+
+    // Holding a boss the instance wants held, so an add taunted onto this tank is an add on the
+    // boss's tank: Drakkisath's tank took a guard by Taunt at forty seven percent and was dead
+    // inside thirty seconds. The other tank peels.
+    if (KeepsBossOverOrder(nullptr))
+        return nullptr;
+
+    // Onyxia does not want a second tank on her threat, so the check above does not
+    // cover her. Leaving her to taunt a whelp is how she turns onto the raid.
+    if (GetGroupMainTank() == me)
+    {
+        Unit* pVictim = me->GetVictim();
+        if (pVictim && pVictim->GetEntry() == PB_ONYXIA_ENTRY && pVictim->IsInCombat())
+            return nullptr;
+    }
 
     Group* pGroup = me->GetGroup();
     if (!pGroup)
@@ -6386,6 +8607,12 @@ Unit* PartyBotAI::SelectPeelTarget() const
             if (IsIgnoredByParty(pAttacker))
                 continue;
 
+            // Nor for what the instance sends the damage dealers after. A taunted Mindless
+            // Skeleton walks to the tank and stands in Baron's aura beside him, which is the one
+            // place the intercept cannot reach it without the melee leaving him.
+            if (IsLeftToDamageDealers(pAttacker))
+                continue;
+
             // One peel per target per cooldown. A mob taunted a moment ago is already running at
             // the tank and has not arrived, so its victim is still whoever it was hitting and it
             // reads as needing the taunt again: one capture taunts a single Deviate Adder five
@@ -6427,8 +8654,35 @@ bool PartyBotAI::HasTauntReadyFor(Unit const* pTarget) const
     return false;
 }
 
+// Whether an area taunt would take something off another tank.
+bool PartyBotAI::AreaTauntWouldStealFromTank(SpellEntry const* pSpellEntry) const
+{
+    float radius = 0.0f;
+    for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        if (pSpellEntry->EffectRadiusIndex[i])
+            radius = std::max(radius, Spells::GetSpellRadius(
+                sSpellRadiusStore.LookupEntry(pSpellEntry->EffectRadiusIndex[i])));
+    if (radius <= 0.0f)
+        return false;
+
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(me, radius, enemies);
+    for (Unit* pEnemy : enemies)
+    {
+        Player const* pHolder = pEnemy->GetVictim() ? pEnemy->GetVictim()->ToPlayer() : nullptr;
+        if (pHolder && pHolder != me && GetEffectiveRole(pHolder) == ROLE_TANK)
+            return true;
+    }
+
+    return false;
+}
+
 bool PartyBotAI::PeelForTheHealer()
 {
+    // The tank on a spare guard holds that guard and nothing else; UpdateOffTankHold taunts it back.
+    if (GetLooseSpareHold())
+        return false;
+
     Unit* pPeelTarget = SelectPeelTarget();
     if (!pPeelTarget)
         return false;
@@ -6436,6 +8690,11 @@ bool PartyBotAI::PeelForTheHealer()
     for (const auto& pSpellEntry : m_spellListTaunt)
     {
         if (!CanTryToCastSpell(pPeelTarget, pSpellEntry))
+            continue;
+
+        // Challenging Shout taunts everything around the warrior, and a peel beside the boss
+        // takes the boss with the add: Drakkisath went from one tank to the other on every shout.
+        if (AreaTauntWouldStealFromTank(pSpellEntry))
             continue;
 
         if (DoCastSpell(pPeelTarget, pSpellEntry) != SPELL_CAST_OK)
@@ -6715,11 +8974,16 @@ bool PartyBotAI::SafeMoveTo(float x, float y, float z)
 // rest of the fight even after the tank had dragged the mob well clear of it.
 void PartyBotAI::ReconsiderMeleeChaseAngle()
 {
-    if (m_role != ROLE_MELEE_DPS || !me->IsInCombat() || m_holdPosition)
+    if (m_role != ROLE_MELEE_DPS || !me->IsInCombat() || IsMovementPinned() || m_healGuarding)
         return;
 
     Unit* pVictim = me->GetVictim();
     if (!pVictim)
+        return;
+
+    // Behind her is the tail. The flank angle is recomputed every tick by UpdateOnyxiaFight;
+    // this check only knows front and rear, and rear is the wrong answer.
+    if (pVictim->GetEntry() == PB_ONYXIA_ENTRY)
         return;
 
     // Only while actually chasing. A point move or a hold is somebody else's decision.
@@ -6802,6 +9066,15 @@ void PartyBotAI::ReconsiderMeleeChaseAngle()
 // what the leader was walking around. Spreading out happens across the rear, not around it.
 void PartyBotAI::GetFormationSlot(float& distance, float& angle) const
 {
+    // In the Lyceum there is no corridor to drag an aggro radius along, and every Reservist comes to
+    // the group anyway, so the slot is a ring on the leader rather than an arc behind them.
+    if (IsInSwarmArea())
+    {
+        distance = PB_SWARM_STACK_SLOT;
+        angle = float(me->GetGUIDLow() % 8) * (M_PI_F / 4.0f);
+        return;
+    }
+
     switch (m_role)
     {
         case ROLE_HEALER:
@@ -6957,10 +9230,22 @@ void PartyBotAI::CollectLooseEnemies(std::vector<Unit*>& out) const
                 if (pCreature->GetCreatureType() == CREATURE_TYPE_CRITTER)
                     continue;
 
+            // Onyxia on a healer is the main tank's taunt. An offtank walking over to collect
+            // her is the turn that puts the breath on the raid. Whelps are not her, and those
+            // are the offtank's.
+            if (pAttacker->GetEntry() == PB_ONYXIA_ENTRY && GetGroupMainTank() != me)
+                continue;
+
             // And not what the dungeon table says to leave alone. This is the chokepoint for the
             // whole peel: what is not collected here is not fetched, not shouted at and not
             // switched to, so one filter covers all three.
             if (IsIgnoredByParty(pAttacker))
+                continue;
+
+            // The tank walking to a skeleton on the healer is how Baron was walked onto the
+            // healer in the 2026-11-19 attempts: "herd took 'Mindless Skeleton' off the healer",
+            // and the boss and his thirty yard aura followed the tank across the room.
+            if (m_role == ROLE_TANK && IsLeftToDamageDealers(pAttacker))
                 continue;
 
             if ((pAttacker->GetLevel() + PB_PEEL_LEVEL_FLOOR) < me->GetLevel())
@@ -7080,6 +9365,12 @@ bool PartyBotAI::GetGatherAnchor(float& x, float& y, float& z) const
 // with nobody coming for it.
 bool PartyBotAI::ShouldThisWarriorPeel(Unit* pAdd, bool onHealer) const
 {
+    // A damage warrior pays for a peel in its own damage, and an add on anyone but the healer can
+    // wait for the tank.
+    bool const damage = m_role == ROLE_MELEE_DPS;
+    if (damage && !onHealer)
+        return false;
+
     Group* pGroup = me->GetGroup();
     if (!pGroup)
         return true;
@@ -7093,12 +9384,20 @@ bool PartyBotAI::ShouldThisWarriorPeel(Unit* pAdd, bool onHealer) const
         if (!pMember || pMember == me || !pMember->IsAlive())
             continue;
 
-        if (pMember->GetMap() != me->GetMap() || pMember->GetClass() != CLASS_WARRIOR)
+        if (pMember->GetMap() != me->GetMap())
             continue;
 
         PlayerBotEntry const* pEntry = pMember->GetSession() ? pMember->GetSession()->GetBot() : nullptr;
         PartyBotAI const* pAI = pEntry ? dynamic_cast<PartyBotAI const*>(pEntry->ai.get()) : nullptr;
         if (!pAI)
+            continue;
+
+        // Nor one a tank of any class is already taking, by body or by taunt.
+        if (damage && pAI->m_role == ROLE_TANK &&
+            (pAI->m_gatherPeelTarget == addGuid || pMember->GetVictim() == pAdd || pAI->HasTauntReadyFor(pAdd)))
+            return false;
+
+        if (pMember->GetClass() != CLASS_WARRIOR)
             continue;
 
         // Already gone for it.
@@ -7120,7 +9419,13 @@ bool PartyBotAI::ShouldThisWarriorPeel(Unit* pAdd, bool onHealer) const
 
 bool PartyBotAI::GatherLooseEnemies()
 {
-    if (me->GetClass() != CLASS_WARRIOR)
+    // Everything loose in the Lyceum is already on the stack; the swarm target pick takes it.
+    if (me->GetClass() != CLASS_WARRIOR || GetSwarmStackAnchor())
+        return false;
+
+    // Not the tank on a spare guard. Drakkisath's guard tank swept the boss off the group with
+    // Challenging Shout and left its guard.
+    if (GetLooseSpareHold())
         return false;
 
     if (!me->IsInCombat())
@@ -7128,6 +9433,20 @@ bool PartyBotAI::GatherLooseEnemies()
         m_gatherPeelTarget.Clear();
         m_gatherReturnTarget.Clear();
         return false;
+    }
+
+    // The tank holding a boss the instance wants held leaves the adds to the other tank.
+    if (KeepsBossOverOrder(nullptr))
+        return false;
+
+    // Same for Onyxia, which does not set the second-on-threat flag that the check
+    // above reads. Warders and whelps belong to the offtank. The main tank stays on her.
+    if (GetGroupMainTank() == me)
+    {
+        Unit* pVictim = me->GetVictim();
+        if (pVictim && pVictim->GetEntry() == PB_ONYXIA_ENTRY && pVictim->IsAlive() &&
+            pVictim->IsInCombat())
+            return false;
     }
 
     // Part-way through a peel, so finish it before considering anything else.
@@ -7190,7 +9509,7 @@ bool PartyBotAI::GatherLooseEnemies()
         }
     }
 
-    if (m_holdPosition || IsInDuel() || IsPulling() || me->IsNonMeleeSpellCasted())
+    if (IsMovementPinned() || IsInDuel() || IsPulling() || me->IsNonMeleeSpellCasted())
         return false;
 
     if (me->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_STUNNED | UNIT_STATE_FLEEING))
@@ -7489,7 +9808,7 @@ bool PartyBotAI::GatherLooseEnemies()
 // so: it moves the mob as well, which is the only version of this that works in melee.
 bool PartyBotAI::AvoidUnpulledNeighbours()
 {
-    if (IsInDuel() || m_holdPosition || IsPulling() || me->HasAttackOrders())
+    if (IsInDuel() || IsMovementPinned() || IsPulling() || me->HasAttackOrders() || GetSwarmStackAnchor())
         return false;
 
     // Mounted means travelling, which is the follow generator's business and already subject to
@@ -7577,7 +9896,8 @@ bool PartyBotAI::AvoidUnpulledNeighbours()
 
 bool PartyBotAI::DragFightAwayFromNeighbours()
 {
-    if (m_role != ROLE_TANK || !me->IsInCombat() || m_holdPosition || IsInDuel())
+    if (m_role != ROLE_TANK || !me->IsInCombat() || IsMovementPinned() || IsInDuel() ||
+        GetSwarmStackAnchor())
         return false;
 
     if (me->IsNonMeleeSpellCasted() || IsPulling())
@@ -7588,6 +9908,13 @@ bool PartyBotAI::DragFightAwayFromNeighbours()
 
     Unit* pVictim = me->GetVictim();
     if (!pVictim || !me->CanReachWithMeleeAutoAttack(pVictim))
+        return false;
+
+    // Onyxia is walked to the north rim and then stood on. A drag back toward the
+    // group takes the tank off that rim, she turns, and nobody is allowed to hit her.
+    // A warder is walked just clear of the nova and stood on. Dragging it back into
+    // the raid is the nova.
+    if (pVictim->GetEntry() == PB_ONYXIA_ENTRY || pVictim->GetEntry() == PB_ONYXIA_WARDER)
         return false;
 
     // Nothing to get away from.
@@ -7650,6 +9977,128 @@ bool PartyBotAI::DragFightAwayFromNeighbours()
     m_lastDragZ = z;
     m_lastDragTime = time(nullptr);
 
+    return true;
+}
+
+// How often the tank looks, how finely it searches round the boss, and the margin on the breath it
+// counts with, so somebody standing at the edge of the front counts as in it.
+static constexpr uint32 PB_CONE_TURN_INTERVAL_MS = 2500;
+static constexpr uint32 PB_CONE_TURN_DIRECTIONS = 24;
+static constexpr float PB_CONE_TURN_ARC = float(M_PI);
+static constexpr float PB_CONE_TURN_RANGE_MARGIN = 4.0f;
+
+// A creature faces its victim, and a breath goes down its facing. So where the tank stands decides
+// who the breath lands on: on the group's side of the boss it is the group. Drakkisath's tank held
+// him wherever the pull left him and the rest of the raid stepped out of his front ninety nine
+// times in one attempt.
+//
+// The tank takes the side of the boss whose front has the fewest of the group in it, at the reach
+// it already has, and the boss turns after it. A step round the boss rather than a drag: the fight
+// stays where it is. Counted rather than averaged: facing away from the group's middle points the
+// breath at the guard's tank and its melee when the group is on two sides of the boss.
+bool PartyBotAI::TurnConeAwayFromGroup()
+{
+    if (m_role != ROLE_TANK || !m_tactics || !me->IsInCombat() || IsMovementPinned() || IsInDuel() ||
+        IsPulling() || me->IsNonMeleeSpellCasted())
+        return false;
+
+    if (me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL) || me->HasUnitState(UNIT_STATE_ROOT))
+        return false;
+
+    Unit* pVictim = me->GetVictim();
+    Creature* pBoss = pVictim ? pVictim->ToCreature() : nullptr;
+    if (!pBoss || !pBoss->IsAlive() || pBoss->GetVictim() != me ||
+        !me->CanReachWithMeleeAutoAttack(pBoss))
+        return false;
+
+    // Her facing is not "whichever arc is empty". The tank walks to the north side so the tail
+    // points at the entrance. A generic turn fights that and the gate never opens.
+    if (pBoss->GetEntry() == PB_ONYXIA_ENTRY)
+        return false;
+
+    float const coneRange = m_tactics->GetFrontalConeRange(pBoss->GetEntry());
+    if (coneRange <= 0.0f)
+        return false;
+
+    uint32 const now = WorldTimer::getMSTime();
+    if (m_coneTurnAt && WorldTimer::getMSTimeDiff(m_coneTurnAt, now) < PB_CONE_TURN_INTERVAL_MS)
+        return false;
+
+    Group* pGroup = me->GetGroup();
+    if (!pGroup || !CanIssueCombatMovement())
+        return false;
+
+    auto const between = [](float a, float b)
+    {
+        float diff = std::fabs(Geometry::NormalizeOrientation(a - b));
+        return diff > float(M_PI) ? 2.0f * float(M_PI) - diff : diff;
+    };
+
+    // Bearings from the boss of everybody its breath could reach.
+    std::vector<float> bearings;
+    for (GroupReference* ref = pGroup->GetFirstMember(); ref != nullptr; ref = ref->next())
+    {
+        Player* pMember = ref->getSource();
+        if (!pMember || pMember == me || !pMember->IsAlive() || pMember->GetMap() != me->GetMap() ||
+            pBoss->GetDistance(pMember) > coneRange + PB_CONE_TURN_RANGE_MARGIN)
+            continue;
+        bearings.push_back(pBoss->GetAngle(pMember));
+    }
+
+    auto const inFront = [&](float facing)
+    {
+        uint32 count = 0;
+        for (float bearing : bearings)
+            if (between(bearing, facing) < PB_CONE_TURN_ARC / 2.0f)
+                ++count;
+        return count;
+    };
+
+    float const current = pBoss->GetAngle(me);
+    uint32 const inFrontNow = inFront(current);
+    if (!inFrontNow)
+        return false;
+
+    // The emptiest front, and of those the one nearest where the tank already stands.
+    float away = current;
+    uint32 fewest = inFrontNow;
+    for (uint32 i = 0; i < PB_CONE_TURN_DIRECTIONS; ++i)
+    {
+        float const facing = Geometry::NormalizeOrientation(current + 2.0f * float(M_PI) * i / PB_CONE_TURN_DIRECTIONS);
+        uint32 const count = inFront(facing);
+        if (count < fewest || (count == fewest && count < inFrontNow && between(facing, current) < between(away, current)))
+        {
+            away = facing;
+            fewest = count;
+        }
+    }
+    if (fewest >= inFrontNow)
+        return false;
+
+    float const off = between(away, current);
+    uint32 const counted = uint32(bearings.size());
+    m_coneTurnAt = now;
+
+    float const reach = std::max(pBoss->GetDistance(me), 1.0f);
+    float x, y, z;
+    pBoss->GetNearPoint(me, x, y, z, 0.0f, reach, away);
+
+    if (PositionWouldAggroUnengaged(x, y, z) || PathWouldAggroUnengaged(x, y, z) || !SafeMoveTo(x, y, z))
+    {
+        if (IsCombatLogged())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] coneturn bot='%s' cannot take the far side of '%s' (%.0f deg off)",
+                     me->GetName(), pBoss->GetName(), off * 180.0f / float(M_PI));
+        return false;
+    }
+
+    NoteCombatMovement();
+    if (IsCombatLogged())
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] coneturn bot='%s' stepped %.1fy round '%s' (%.0f deg): %u of %u in "
+                 "front, now %u",
+                 me->GetName(), me->GetDistance(x, y, z), pBoss->GetName(),
+                 off * 180.0f / float(M_PI), inFrontNow, counted, fewest);
     return true;
 }
 
@@ -7805,7 +10254,39 @@ void PartyBotAI::CollectGroundHazards(std::vector<AvoidCircle>& out) const
 {
     out.clear();
 
-    if (!m_tactics || m_tactics->groundHazardSpellIds.empty())
+    if (!m_tactics)
+        return;
+
+    // Armed traps, so a step out of one thing never lands on an egg. Their radius is the whole
+    // sphere the trap tests, and the margin covers the bot's own bounding radius it adds to it.
+    if (!m_tactics->trapEntries.empty())
+    {
+        DungeonTrapField traps;
+        traps.Collect(me, PB_GROUND_HAZARD_SCAN + PB_GROUND_HAZARD_MAX_TRAVEL);
+        for (DungeonTrapField::Trap const& trap : traps.traps)
+            out.push_back({ trap.x, trap.y, trap.radius + PB_TRAP_AVOID_MARGIN });
+    }
+
+    // Allies carrying a spread aura. Not ground, but the same thing to whoever is deciding where
+    // to stand: a circle round somebody else that it costs damage to be inside.
+    if (!m_tactics->spreadAuras.empty())
+    {
+        if (Group* pGroup = me->GetGroup())
+        {
+            for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+            {
+                Player* pAlly = itr->getSource();
+                if (!pAlly || pAlly == me || !pAlly->IsInMap(me))
+                    continue;
+
+                float const radius = SpreadRadiusCarriedBy(pAlly);
+                if (radius > 0.0f)
+                    out.push_back({ pAlly->GetPositionX(), pAlly->GetPositionY(), radius });
+            }
+        }
+    }
+
+    if (m_tactics->groundHazardSpellIds.empty())
         return;
 
     std::list<WorldObject*> found;
@@ -7903,6 +10384,1045 @@ bool PartyBotAI::StepOutOfGroundHazard()
     return true;
 }
 
+float PartyBotAI::SpreadRadiusCarriedBy(Unit const* pUnit) const
+{
+    if (!m_tactics || !pUnit || !pUnit->IsAlive())
+        return 0.0f;
+
+    float widest = 0.0f;
+    for (DungeonSpreadAura const& spread : m_tactics->spreadAuras)
+        if (pUnit->HasAura(spread.spellId))
+            widest = std::max(widest, spread.radius);
+
+    return widest;
+}
+
+// Get clear of an ally carrying a spread aura.
+//
+// Written for General Drakkisath's Conflagration: a confuse on his victim that sets fire to
+// everyone within five yards of it every couple of seconds. The carrier cannot help it, so the
+// rule belongs to everybody else, and it is a step rather than a formation because the carrier
+// wanders and the step is asked again every tick it does.
+//
+// The carrier itself does nothing. It is confused, so nothing it chose would happen anyway.
+bool PartyBotAI::SpreadFromMarkedAlly()
+{
+    if (!m_tactics || m_tactics->spreadAuras.empty())
+        return false;
+
+    uint32 const now = WorldTimer::getMSTime();
+
+    if (m_spreadSince &&
+        WorldTimer::getMSTimeDiff(m_spreadSince, now) < PB_SPREAD_HOLD_MS &&
+        me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+        return true;
+
+    m_spreadSince = 0;
+
+    if (SpreadRadiusCarriedBy(me) > 0.0f)
+        return false;
+
+    if (!me->IsAlive() || me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL) ||
+        me->IsTaxiFlying() || me->HasUnitState(UNIT_STATE_ROOT))
+        return false;
+
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return false;
+
+    Player* pCarrier = nullptr;
+    float carrierRadius = 0.0f;
+    float nearest = 0.0f;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pAlly = itr->getSource();
+        if (!pAlly || pAlly == me || !pAlly->IsInMap(me))
+            continue;
+
+        float const radius = SpreadRadiusCarriedBy(pAlly);
+        if (radius <= 0.0f)
+            continue;
+
+        float const distance = me->GetDistance2d(pAlly);
+        if (distance >= radius)
+            continue;
+
+        if (!pCarrier || distance < nearest)
+        {
+            pCarrier = pAlly;
+            carrierRadius = radius;
+            nearest = distance;
+        }
+    }
+
+    if (!pCarrier)
+        return false;
+
+    std::vector<AvoidCircle> avoid;
+    CollectGroundHazards(avoid);
+
+    float x, y, z;
+    if (!FindSpotClearOfPoint(pCarrier->GetPositionX(), pCarrier->GetPositionY(),
+                              carrierRadius + PB_SPREAD_MARGIN, PB_SPREAD_MAX_TRAVEL,
+                              x, y, z, 0.0f, &avoid))
+    {
+        if (IsCombatLogged())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] spreadstuck bot='%s' is %.1fy from '%s' carrying a %.0fy spread "
+                     "aura and found nowhere to step",
+                     me->GetName(), nearest, pCarrier->GetName(), carrierRadius);
+        return false;
+    }
+
+    if (IsCombatLogged())
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] spread bot='%s' role=%s stepped %.1fy away from '%s' (was %.1fy, "
+                 "radius %.0fy)",
+                 me->GetName(), GetRoleName(m_role), me->GetDistance(x, y, z), pCarrier->GetName(),
+                 nearest, carrierRadius);
+
+    me->InterruptNonMeleeSpells(false);
+    me->GetMotionMaster()->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+    m_spreadSince = now;
+    return true;
+}
+
+float PartyBotAI::GetMeleeChaseAngle(Unit const* pVictim) const
+{
+    // Her flank, not her back: the back is Tail Sweep. The Onyxia plan places melee itself, so
+    // this only matters for a chase that starts before it does.
+    if (pVictim && pVictim->GetEntry() == PB_ONYXIA_ENTRY)
+        return M_PI_F / 2.0f;
+    return M_PI_F;
+}
+
+bool PartyBotAI::MeleeFallsBackToFront(Unit const* pVictim) const
+{
+    // A rogue in front cannot Backstab. The rear stays the position even when it
+    // is the less convenient side of a pack.
+    if (me->GetClass() == CLASS_ROGUE)
+        return false;
+
+    // The front is the breath. Losing Backstab is the trade the default makes; here the
+    // trade is the raid.
+    if (pVictim && pVictim->GetEntry() == PB_ONYXIA_ENTRY)
+        return false;
+    return true;
+}
+
+
+bool PartyBotAI::HoldForWarderNova()
+{
+    if (me->GetMapId() != MAP_ONYXIAS_LAIR || m_role != ROLE_MELEE_DPS)
+        return false;
+
+    Unit* victim = me->GetVictim();
+    if (!victim || victim->GetEntry() != PB_ONYXIA_WARDER || !victim->IsAlive() || !victim->IsInCombat())
+    {
+        m_warderNovaGuid.Clear();
+        return false;
+    }
+
+    if (m_warderNovaGuid != victim->GetObjectGuid())
+    {
+        m_warderNovaGuid = victim->GetObjectGuid();
+        m_warderNovaAt = WorldTimer::getMSTime();
+        if (IsCombatLogged())
+        {
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] wardernova bot='%s' staying outside 20y of '%s' for the first Fire Nova",
+                     me->GetName(), victim->GetName());
+        }
+    }
+
+    if (WorldTimer::getMSTimeDiff(m_warderNovaAt, WorldTimer::getMSTime()) >= PB_ONYXIA_NOVA_WAIT_MS)
+        return false;
+
+    if (me->GetDistance(victim) < PB_ONYXIA_NOVA_RANGE)
+    {
+        if (!(me->IsMoving() &&
+              me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE))
+        {
+            float x = 0.0f, y = 0.0f, z = 0.0f;
+            victim->GetNearPoint(me, x, y, z, 0.0f, PB_ONYXIA_NOVA_RANGE + 2.0f, victim->GetAngle(me));
+            // During the boss, the straight step out of the nova can be her breath or her
+            // tail. The flank at nova range is the step that is outside both.
+            Creature* ony = FindOnyxia();
+            if (ony && ony->IsInCombat() && OnyxiaPointInDanger(ony, x, y, false))
+            {
+                float const flank = Geometry::NormalizeOrientation(ony->GetOrientation() + M_PI_F / 2.0f);
+                ony->GetNearPoint(me, x, y, z, 0.0f, PB_ONYXIA_NOVA_RANGE + 4.0f, flank);
+            }
+            if (!ony || !ony->IsInCombat() || !OnyxiaPointInDanger(ony, x, y, false))
+                me->GetMotionMaster()->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+        }
+    }
+    else if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE)
+        me->GetMotionMaster()->MoveIdle();
+
+    for (uint8 att = BASE_ATTACK; att < MAX_ATTACK; ++att)
+    {
+        WeaponAttackType const type = WeaponAttackType(att);
+        if (me->GetAttackTimer(type) < 1000)
+            me->SetAttackTimer(type, 1000);
+    }
+    return true;
+}
+
+// Fire Nova is centred on the warder, and the warder walks to whoever holds it. So the tank decides
+// who the nova hits: held in the middle of the group it is twenty yards of everyone every twelve
+// seconds, which trash packs and the boss fight both did. This walks the tank, and the warder
+// behind him, just clear of the casters and healers, then he stands.
+//
+// Melee and other tanks are not counted. Melee close on it by design and eat the nova after the
+// first, and counting them would have the tank walk away from the people chasing him forever.
+// The step is away from the stacked raid, only far enough to clear 22 yards, and only while
+// that is still true. Picking the emptiest bearing every leg is what dragged the warder across
+// the room. If the raid walks onto him after he has planted, one short step, then he plants again.
+// The main tank is left alone once she is in combat: peeling him off her is how she turns.
+bool PartyBotAI::PullWarderClearOfGroup()
+{
+    if (me->GetMapId() != MAP_ONYXIAS_LAIR || m_role != ROLE_TANK)
+        return false;
+
+    Unit* warder = me->GetVictim();
+    if (!warder || warder->GetEntry() != PB_ONYXIA_WARDER || !warder->IsAlive() ||
+        warder->GetVictim() != me)
+    {
+        m_warderHolding = false;
+        m_warderCorrectionSpent = false;
+        m_warderHoldGuid.Clear();
+        return false;
+    }
+
+    Creature* ony = FindOnyxia();
+    bool const bossUp = ony && ony->IsAlive() && ony->IsInCombat();
+    if (bossUp && GetGroupMainTank() == me)
+        return false;
+
+    if (m_warderHoldGuid != warder->GetObjectGuid())
+    {
+        m_warderHoldGuid = warder->GetObjectGuid();
+        m_warderHolding = false;
+        m_warderCorrectionSpent = false;
+    }
+
+    if (me->IsNonMeleeSpellCasted() || m_holdPosition || IsPulling() ||
+        me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL | UNIT_STATE_ROOT))
+        return false;
+
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return false;
+
+    std::vector<Player*> exposed;
+    for (GroupReference* ref = pGroup->GetFirstMember(); ref != nullptr; ref = ref->next())
+    {
+        Player* pMember = ref->getSource();
+        if (!pMember || pMember == me || !pMember->IsAlive() || !pMember->IsInWorld() ||
+            pMember->GetMap() != me->GetMap())
+            continue;
+
+        CombatBotRoles const role = GetEffectiveRole(pMember);
+        if (role == ROLE_TANK || role == ROLE_MELEE_DPS)
+            continue;
+
+        // The nova is centred on the warder, and the warder walks to this tank.
+        // The spot that has to be 22 yards clear is where the tank is standing,
+        // which is where the warder will be. Measuring the warder instead kept
+        // the tank walking until it caught up, and the raid walked with him.
+        if (pMember->GetDistance(me) < PB_ONYXIA_NOVA_RANGE)
+            exposed.push_back(pMember);
+    }
+
+    auto const stand = [&]() -> bool
+    {
+        m_warderHoldGuid = warder->GetObjectGuid();
+        m_warderHolding = true;
+        MovementGeneratorType const gen = me->GetMotionMaster()->GetCurrentMovementGeneratorType();
+        if (gen == POINT_MOTION_TYPE || gen == CHASE_MOTION_TYPE || gen == FOLLOW_MOTION_TYPE)
+        {
+            me->GetMotionMaster()->Clear(false, true);
+            me->GetMotionMaster()->MoveIdle();
+        }
+        if (IsCombatLogged() && time(nullptr) - m_warderTankLog >= 10)
+        {
+            m_warderTankLog = time(nullptr);
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] wardertank bot='%s' holding '%s'",
+                     me->GetName(), warder->GetName());
+        }
+        // False so the rotation still runs. Standing is not a reason to stop tanking.
+        return false;
+    };
+
+    if (exposed.empty())
+    {
+        m_warderCorrectionSpent = false;
+        return stand();
+    }
+
+    // The one step after they walked back on is in progress, or already done.
+    if (m_warderHolding && m_warderCorrectionSpent)
+    {
+        if (me->IsMoving() &&
+            me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+            return true;
+        return stand();
+    }
+
+    // A leg already under way is left to finish. It is a step away from the raid,
+    // not a new bearing chosen because a further corner of the room is emptier.
+    if (me->IsMoving() && me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+        return true;
+
+    if (!CanIssueCombatMovement())
+        return false;
+
+    auto const clearance = [&exposed](float x, float y)
+    {
+        float least = 1000.0f;
+        for (Player* p : exposed)
+            least = std::min(least, std::hypot(p->GetPositionX() - x, p->GetPositionY() - y));
+        return least;
+    };
+
+    float ax = 0.0f, ay = 0.0f;
+    for (Player* p : exposed)
+    {
+        ax += me->GetPositionX() - p->GetPositionX();
+        ay += me->GetPositionY() - p->GetPositionY();
+    }
+    float const alen = std::hypot(ax, ay);
+    // Stacked on top of him: step toward the north rim, not a fresh direction each tick.
+    float const away = Geometry::NormalizeOrientation(alen < 0.5f ? 0.0f : std::atan2(ay, ax));
+    float const here = clearance(me->GetPositionX(), me->GetPositionY());
+    float need = PB_ONYXIA_NOVA_RANGE - here + 3.0f;
+    if (need < 4.0f)
+        need = 4.0f;
+    if (m_warderHolding)
+        need = std::min(need, 8.0f);
+    else
+        need = std::min(need, PB_ONYXIA_WARDER_PULL_STEP);
+
+    float bestOff = 10.0f;
+    float bestClear = here;
+    float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+    bool haveClear = false;
+    bool haveStep = false;
+    for (uint32 i = 0; i < PB_ONYXIA_WARDER_PULL_BEARINGS; ++i)
+    {
+        float const bearing = 2.0f * float(M_PI) * i / PB_ONYXIA_WARDER_PULL_BEARINGS;
+        float const off = OnyxiaAngleBetween(bearing, away);
+        // Only the direction away from the stacked raid. The other bearings are
+        // how a tank tours the platform looking for the emptiest tile.
+        if (off > 1.4f)
+            continue;
+
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        me->GetNearPoint(me, x, y, z, 0.0f, need, bearing);
+        if (WouldLeaveHeldGround(x, y, z))
+            continue;
+        if (bossUp && OnyxiaPointInDanger(ony, x, y, false))
+            continue;
+
+        float const clear = clearance(x, y);
+        if (clear < here + 2.0f)
+            continue;
+
+        if (clear >= PB_ONYXIA_NOVA_RANGE && off < bestOff)
+        {
+            haveClear = true;
+            haveStep = true;
+            bestOff = off;
+            sx = x;
+            sy = y;
+            sz = z;
+        }
+        else if (!haveClear && clear > bestClear)
+        {
+            haveStep = true;
+            bestClear = clear;
+            sx = x;
+            sy = y;
+            sz = z;
+        }
+    }
+
+    if (!haveStep || !SafeMoveTo(sx, sy, sz))
+    {
+        // Boxed by the hold, or by her breath. Standing beats another lap.
+        m_warderCorrectionSpent = true;
+        return stand();
+    }
+
+    NoteCombatMovement();
+    if (m_warderHolding)
+        m_warderCorrectionSpent = true;
+
+    if (IsCombatLogged())
+    {
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] wardertank bot='%s' walking '%s' off %u of the group inside %.0fy: "
+                 "%.1fy clear of the nearest, %.1fy after this leg",
+                 me->GetName(), warder->GetName(), uint32(exposed.size()),
+                 PB_ONYXIA_NOVA_RANGE, here, haveClear ? PB_ONYXIA_NOVA_RANGE : bestClear);
+    }
+    return true;
+}
+
+Unit* PartyBotAI::FindAggroedWarder() const
+{
+    // Idle warders are the tank's pull. This is only one that is already fighting,
+    // which is the trash pack and a corpse her aggro just respawned into the raid.
+    // Anything off the platform is left: chasing it is the tunnel, and her evade line.
+    std::list<Unit*> nearby;
+    me->GetEnemyListInRadiusAround(me, 45.0f, nearby);
+
+    Unit* best = nullptr;
+    float bestDist = 46.0f;
+    for (Unit* u : nearby)
+    {
+        if (!u || u->GetEntry() != PB_ONYXIA_WARDER || !u->IsAlive() || !u->IsInCombat())
+            continue;
+        if (WouldLeaveHeldGround(u->GetPositionX(), u->GetPositionY(), u->GetPositionZ()))
+            continue;
+
+        float const d = me->GetDistance(u);
+        if (d < bestDist)
+        {
+            bestDist = d;
+            best = u;
+        }
+    }
+    return best;
+}
+
+// Get out of the front of something that breathes.
+//
+// Gyth, Drakkisath and the Chromatic Dragonspawn all carry a cone in front of them, and the
+// only member who belongs there is the one the creature is facing on purpose -- its victim, the
+// tank. Everybody else walks round the side: melee to the rear, where it wanted to be anyway,
+// and everyone else a quarter turn, which keeps them at the range they were already standing at.
+//
+// The arc tested is wider than any of the breaths, because the creature turns as its victim
+// moves and a member standing just outside the cone is in it a second later. See
+// PB_FRONTAL_CONE_ARC for how far, and for the narrower arc a bot that has just arrived answers to.
+//
+// True only while the walk is under way, and the walk casts what it can on the way: a bot that
+// has arrived falls through to its rotation on the same tick.
+bool PartyBotAI::StayOutOfFrontalCone()
+{
+    if (!m_tactics)
+        return false;
+
+    uint32 const now = WorldTimer::getMSTime();
+
+    if (m_frontalConeSince)
+    {
+        if (WorldTimer::getMSTimeDiff(m_frontalConeSince, now) < PB_FRONTAL_CONE_HOLD_MS &&
+            me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+        {
+            CastInstantsWhileLeavingCone();
+            return true;
+        }
+
+        m_frontalConeSince = 0;
+        m_frontalConeSettledSince = now;
+    }
+
+    bool const settled = m_frontalConeSettledSince &&
+        WorldTimer::getMSTimeDiff(m_frontalConeSettledSince, now) < PB_FRONTAL_CONE_SETTLE_MS;
+    float const arc = settled ? PB_FRONTAL_CONE_SETTLED_ARC : PB_FRONTAL_CONE_ARC;
+
+    if (!me->IsAlive() || me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL) ||
+        me->IsTaxiFlying() || me->HasUnitState(UNIT_STATE_ROOT))
+        return false;
+
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(me, PB_FLEEING_SCAN, enemies);
+
+    Creature* pBreather = nullptr;
+    float coneRange = 0.0f;
+    for (Unit* pEnemy : enemies)
+    {
+        Creature* pCreature = pEnemy ? pEnemy->ToCreature() : nullptr;
+        if (!pCreature || !pCreature->IsAlive() || !pCreature->IsInCombat())
+            continue;
+
+        float const range = m_tactics->GetFrontalConeRange(pCreature->GetEntry());
+        if (range <= 0.0f)
+            continue;
+
+        // Onyxia's rear is Tail Sweep, and the melee exit below is facing + pi, the middle of
+        // that cone. UpdateOnyxiaFight puts people on the flank. This must not walk them back.
+        if (pCreature->GetEntry() == PB_ONYXIA_ENTRY)
+            continue;
+
+        // Its victim stands there by design. So does a creature not facing anybody in particular,
+        // which is one walking between targets rather than one about to breathe.
+        if (pCreature->GetVictim() == me || !pCreature->GetVictim())
+            continue;
+
+        if (pCreature->GetDistance(me) > range + PB_FRONTAL_CONE_ENTER_MARGIN)
+            continue;
+
+        if (!pCreature->HasInArc(me, arc))
+            continue;
+
+        // Melee still walking in and not yet inside the breath itself. Its chase already ends at
+        // the rear, and turning the approach into a walk round at the range it started from cost
+        // more swings than the cone ever did: most dodges in one Scholomance run began nine to
+        // thirteen yards out.
+        if ((m_role == ROLE_MELEE_DPS || m_role == ROLE_TANK) &&
+            !me->CanReachWithMeleeAutoAttack(pCreature) && pCreature->GetDistance(me) > range)
+            continue;
+
+        pBreather = pCreature;
+        coneRange = range;
+        break;
+    }
+
+    if (!pBreather)
+        return false;
+
+    // The ways out, in preference order: melee to the back, where it wanted to be anyway; anyone
+    // else straight out past the breath's reach, then a quarter turn round the side it is already
+    // nearer to, then the other side. The shortest of those that wakes nothing wins.
+    //
+    // The aggro test is the policy-free one, because a bot under an attack order skips the
+    // policy check and a cone dodge under orders is still a discretionary step: Drakkisath's
+    // off-tank, twenty five yards out, swung a quarter turn round him to six yards from the hall's
+    // Elite and Assassin, and Peklok's dodge put the room's south pack into the fight.
+    float const facing = pBreather->GetOrientation();
+    float const bearing = pBreather->GetAngle(me);
+    float const relative = Geometry::NormalizeOrientation(bearing - facing);
+    bool const leftSide = relative < float(M_PI);
+
+    float const quarterOut = float(M_PI) / 2.0f + 0.6f;
+    float const distance = std::max(pBreather->GetDistance(me), pBreather->GetObjectBoundingRadius() + 2.0f);
+    float const clear = coneRange + PB_FRONTAL_CONE_MARGIN + 1.5f;
+
+    // A tank the breather is not on goes to the back with the melee: it is there to take the boss
+    // when its holder is lost, and Taunt and Mocking Blow are melee range. Stepped out past the
+    // breath, Drakkisath's off-tank spent every Conflagration at twenty five yards and the boss
+    // spent it on the healers.
+    bool const toBack = m_role == ROLE_MELEE_DPS || m_role == ROLE_TANK;
+
+    struct Exit { float angle; float radius; };
+    std::vector<Exit> exits;
+    if (toBack)
+        exits.push_back({ facing + float(M_PI),
+                          pBreather == me->GetVictim() ? PB_FRONTAL_CONE_MELEE_EXIT : distance });
+    else
+        exits.push_back({ bearing, std::max(distance, clear) });
+    exits.push_back({ facing + (leftSide ? quarterOut : -quarterOut), distance });
+    exits.push_back({ facing + (leftSide ? -quarterOut : quarterOut), distance });
+    if (!toBack)
+        exits.push_back({ facing + float(M_PI), distance });
+
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    float bestTravel = -1.0f;
+    for (size_t i = 0; i < exits.size(); ++i)
+    {
+        float ex, ey, ez;
+        pBreather->GetNearPoint(me, ex, ey, ez, 0.0f, exits[i].radius,
+                                Geometry::NormalizeOrientation(exits[i].angle));
+
+        if (i == 0)
+            x = ex, y = ey, z = ez;
+
+        if (PositionWouldAggroUnengaged(ex, ey, ez) || PathWouldAggroUnengaged(ex, ey, ez))
+            continue;
+
+        float const travel = me->GetDistance(ex, ey, ez);
+
+        // Melee and tanks keep the back whenever it is safe; for the rest the shortest safe exit wins.
+        if (bestTravel < 0.0f || (!toBack && travel < bestTravel))
+        {
+            x = ex, y = ey, z = ez;
+            bestTravel = travel;
+            if (toBack)
+                break;
+        }
+    }
+
+    bool moved = false;
+    if (bestTravel >= 0.0f)
+    {
+        if (!me->IsStopped())
+            me->StopMoving();
+        me->GetMotionMaster()->Clear(false, true);
+        me->GetMotionMaster()->MoveIdle();
+
+        moved = SafeMoveTo(x, y, z);
+        if (!moved)
+            if (Unit* pVictim = me->GetVictim())
+                BeginChasing(pVictim);
+    }
+
+    if (!moved)
+    {
+        if (IsCombatLogged())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] conestuck bot='%s' role=%s is in front of '%s' (%.1fy, cone %.0fy) "
+                     "and the way round is refused",
+                     me->GetName(), GetRoleName(m_role), pBreather->GetName(),
+                     pBreather->GetDistance(me), coneRange);
+        return false;
+    }
+
+    if (IsCombatLogged())
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] cone bot='%s' role=%s left the front of '%s' (%.1fy, cone %.0fy, "
+                 "victim '%s') for (%.1f %.1f)",
+                 me->GetName(), GetRoleName(m_role), pBreather->GetName(),
+                 pBreather->GetDistance(me), coneRange, pBreather->GetVictim()->GetName(), x, y);
+
+    m_frontalConeSince = now;
+    m_frontalConeSettledSince = 0;
+    m_frontalConeX = x;
+    m_frontalConeY = y;
+    m_frontalConeZ = z;
+    CastInstantsWhileLeavingCone();
+    return true;
+}
+
+// Only the class rotation, not the gates in front of it: every one of those can move the bot, and
+// the walk is the one move that has to happen. The rotation can still issue one of its own, a
+// hunter backing off or a melee chase, so the walk is put back if it was replaced.
+void PartyBotAI::CastInstantsWhileLeavingCone()
+{
+    if (me->IsNonMeleeSpellCasted(false))
+        return;
+
+    m_frontalConeInstantsOnly = true;
+    RunClassRotation();
+    m_frontalConeInstantsOnly = false;
+
+    if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != POINT_MOTION_TYPE &&
+        me->GetDistance(m_frontalConeX, m_frontalConeY, m_frontalConeZ) > 1.0f)
+        SafeMoveTo(m_frontalConeX, m_frontalConeY, m_frontalConeZ);
+}
+
+Unit* PartyBotAI::FindFleeingEnemy() const
+{
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(me, PB_FLEEING_SCAN, enemies);
+
+    Unit* pNearest = nullptr;
+    for (Unit* pEnemy : enemies)
+    {
+        if (!IsRunningForHelp(pEnemy) || !IsValidHostileTarget(pEnemy))
+            continue;
+
+        if (!pNearest || me->GetDistance(pEnemy) < me->GetDistance(pNearest))
+            pNearest = pEnemy;
+    }
+
+    return pNearest;
+}
+
+// Stop a creature that has broken off to fetch help.
+//
+// The focus already turns the damage dealers onto it. This is the part damage cannot do in time:
+// a mob at fifteen percent running at full speed is out of melee reach in a second, and the pack
+// it is running to is further than the group's range. A snare or a stun ends the run where it is.
+// Every class that has one tries it; the one that lands is enough, and the rest are spent on
+// cooldowns that come back long before the next runner.
+bool PartyBotAI::StopFleeingEnemy()
+{
+    Unit* pRunner = FindFleeingEnemy();
+    if (!pRunner)
+        return false;
+
+    // Already stopped by somebody: it is no longer running, but the aura check is cheaper than
+    // waiting for the movement state to say so.
+    if (pRunner->HasAuraType(SPELL_AURA_MOD_STUN) || pRunner->HasAuraType(SPELL_AURA_MOD_ROOT))
+        return false;
+
+    // Slowed is not stopped: a runner at half speed still arrives, only later. Once it is slowed
+    // only a stun or a root is worth the cast.
+    bool const slowed = pRunner->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
+    auto stops = [](SpellEntry const* pSpell)
+    {
+        return pSpell->HasAura(SPELL_AURA_MOD_STUN) || pSpell->HasAura(SPELL_AURA_MOD_ROOT);
+    };
+
+    std::vector<SpellEntry const*> stoppers;
+    switch (me->GetClass())
+    {
+        case CLASS_HUNTER:
+            stoppers = { m_spells.hunter.pConcussiveShot, m_spells.hunter.pWingClip };
+            break;
+        case CLASS_MAGE:
+            stoppers = { m_spells.mage.pFrostNova, m_spells.mage.pFrostbolt };
+            break;
+        case CLASS_SHAMAN:
+            stoppers = { m_spells.shaman.pFrostShock };
+            break;
+        case CLASS_PALADIN:
+            stoppers = { m_spells.paladin.pHammerOfJustice };
+            break;
+        case CLASS_ROGUE:
+            stoppers = { m_spells.rogue.pKidneyShot, m_spells.rogue.pGouge };
+            break;
+        case CLASS_WARRIOR:
+            stoppers = { m_spells.warrior.pHamstring, m_spells.warrior.pPiercingHowl };
+            break;
+        default:
+            return false;
+    }
+
+    for (SpellEntry const* pSpell : stoppers)
+    {
+        if (!pSpell || (slowed && !stops(pSpell)) || !CanTryToCastSpell(pRunner, pSpell))
+            continue;
+
+        if (me->GetClass() == CLASS_ROGUE && pSpell == m_spells.rogue.pKidneyShot &&
+            me->GetComboTargetGuid() != pRunner->GetObjectGuid())
+            continue;
+
+        if (DoCastSpell(pRunner, pSpell) != SPELL_CAST_OK)
+            continue;
+
+        if (IsCombatLogged())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] runner bot='%s' role=%s cast %u at '%s' (guid=%u hp=%.0f %.1fy) "
+                     "running for help",
+                     me->GetName(), GetRoleName(m_role), pSpell->Id, pRunner->GetName(),
+                     pRunner->GetObjectGuid().GetCounter(), pRunner->GetHealthPercent(),
+                     me->GetDistance(pRunner));
+        return true;
+    }
+
+    return false;
+}
+
+// Light up a stealthed creature the instance names before it opens on somebody.
+//
+// The Blackhand Assassins of the Spire stand stealthed among the packs and are found by walking
+// into them, by which point one is behind the healer. A hunter's Flare is what a group brings
+// for this, and it is cast at the ground under the assassin: a point cast that needs no target,
+// which is the only kind that can be aimed at something the caster cannot see.
+bool PartyBotAI::RevealStealthedEnemy()
+{
+    if (!m_tactics || m_tactics->stealthedEntries.empty() || me->GetClass() != CLASS_HUNTER)
+        return false;
+
+    uint32 const now = WorldTimer::getMSTime();
+    if (m_lastFlareScan && WorldTimer::getMSTimeDiff(m_lastFlareScan, now) < PB_FLARE_SCAN_MS)
+        return false;
+    m_lastFlareScan = now;
+
+    if (!me->HasSpell(SPELL_FLARE))
+        return false;
+
+    SpellEntry const* pFlare = sSpellMgr.GetSpellEntry(SPELL_FLARE);
+    if (!pFlare || !me->IsSpellReady(pFlare) || me->IsNonMeleeSpellCasted(false))
+        return false;
+
+    std::list<Creature*> found;
+    MaNGOS::AllCreaturesMatchingOneEntryInRange check(me, m_tactics->stealthedEntries, PB_STEALTH_SCAN);
+    MaNGOS::CreatureListSearcher<MaNGOS::AllCreaturesMatchingOneEntryInRange> searcher(found, check);
+    Cell::VisitGridObjects(me, searcher, PB_STEALTH_SCAN);
+
+    Creature* pNearest = nullptr;
+    for (Creature* pCreature : found)
+    {
+        if (!pCreature->IsAlive() || !pCreature->HasAuraType(SPELL_AURA_MOD_STEALTH))
+            continue;
+
+        if (!me->IsWithinLOSInMap(pCreature))
+            continue;
+
+        if (!pNearest || me->GetDistance(pCreature) < me->GetDistance(pNearest))
+            pNearest = pCreature;
+    }
+
+    if (!pNearest)
+        return false;
+
+    SpellCastResult const result = me->CastSpell(pNearest->GetPositionX(), pNearest->GetPositionY(),
+                                                 pNearest->GetPositionZ(), pFlare, false);
+
+    if (IsCombatLogged())
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] flare bot='%s' at stealthed '%s' (guid=%u %.1fy) result=%u",
+                 me->GetName(), pNearest->GetName(), pNearest->GetObjectGuid().GetCounter(),
+                 me->GetDistance(pNearest), uint32(result));
+
+    return result == SPELL_CAST_OK;
+}
+
+// Whether giving up this bot's threat now would leave a creature that must not evade with nobody
+// to hit. Feign Death and Vanish both empty the bot from every threat list at once, and a creature
+// with an empty list evades -- which in the Spire's arena fails the whole event.
+//
+// Asked of each such creature's threat list rather than of whether one is in the fight at all, so
+// a hunter is still free to feign off a dragonspawn the warrior is holding. Only a creature with
+// nobody but this bot (and its pet, which goes with it) is a reason to stay.
+bool PartyBotAI::IsThreatDropUnsafe() const
+{
+    if (!m_tactics || m_tactics->evadeFailEntries.empty())
+        return false;
+
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(me, PB_EVADE_FAIL_SCAN, enemies);
+
+    for (Unit* pEnemy : enemies)
+    {
+        Creature* pCreature = pEnemy ? pEnemy->ToCreature() : nullptr;
+        if (!pCreature || !pCreature->IsAlive() || !pCreature->IsInCombat() ||
+            !m_tactics->IsEvadeFailEntry(pCreature->GetEntry()))
+            continue;
+
+        bool heldByOthers = false;
+        for (HostileReference const* pRef : pCreature->GetThreatManager().getThreatList())
+        {
+            Unit const* pHolder = pRef ? pRef->getTarget() : nullptr;
+            if (!pHolder || pHolder == me || !pHolder->IsAlive())
+                continue;
+
+            if (pHolder->GetCharmerOrOwnerGuid() == me->GetObjectGuid())
+                continue;
+
+            heldByOthers = true;
+            break;
+        }
+
+        if (!heldByOthers)
+            return true;
+    }
+
+    return false;
+}
+
+// Which tank holds a boss the instance wants a tank kept on, asked by every tank of itself.
+//
+// The one with the most threat on it, so the answer agrees across tanks without a message and does
+// not move between ticks. A tank its aura has taken out of the fight is passed over, which is what
+// makes the other one the answer the moment Conflagration lands. Ties go to the lower guid.
+bool PartyBotAI::IsBossTankFor(Unit* pBoss) const
+{
+    if (m_role != ROLE_TANK || !pBoss)
+        return false;
+
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return false;
+
+    ThreatManager& threat = pBoss->GetThreatManager();
+    float const mine = threat.getThreat(me);
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || pMember == me || !pMember->IsAlive() || pMember->GetMap() != me->GetMap() ||
+            GetEffectiveRole(pMember) != ROLE_TANK || SpreadRadiusCarriedBy(pMember) > 0.0f)
+            continue;
+
+        float const theirs = threat.getThreat(pMember);
+        if (theirs > mine || (theirs == mine && pMember->GetGUIDLow() < me->GetGUIDLow()))
+            return false;
+    }
+
+    return true;
+}
+
+// Whether an attack order for something else should leave this tank where it is.
+//
+// The order is for the damage dealers' kill target. Drakkisath's guards are what the group kills
+// first, and re-issuing the order put both tanks on a guard every poll: nobody held Drakkisath,
+// who went to the healers, and the raid died at 17:34 with him at full health.
+bool PartyBotAI::KeepsBossOverOrder(Unit const* pOrdered) const
+{
+    if (m_role != ROLE_TANK || !m_tactics)
+        return false;
+
+    Unit* pVictim = me->GetVictim();
+    Creature* pBoss = pVictim ? pVictim->ToCreature() : nullptr;
+    return pBoss && pBoss != pOrdered && pBoss->IsAlive() && pBoss->IsInCombat() &&
+           m_tactics->IsSecondOnThreatWanted(pBoss->GetEntry()) && IsBossTankFor(pBoss);
+}
+
+// Whether an attack order should leave this tank on the mob it is holding.
+//
+// Only when the ordered mob is already on another tank. Two tanks on one mob is never what the
+// order meant, and following it every time it is given walks the off-tank off the add it just
+// peeled: Drakkisath's second guard was peeled and handed back to the healers once a poll.
+bool PartyBotAI::KeepsHeldMobOverOrder(Unit const* pOrdered) const
+{
+    if (m_role != ROLE_TANK || !pOrdered)
+        return false;
+
+    Unit* pVictim = me->GetVictim();
+    if (!pVictim || pVictim == pOrdered || !pVictim->IsAlive() || pVictim->GetVictim() != me)
+        return false;
+
+    Player const* pOrderedHolder = pOrdered->GetVictim() ? pOrdered->GetVictim()->ToPlayer()
+                                                         : nullptr;
+    return pOrderedHolder && pOrderedHolder != me && pOrderedHolder->IsAlive() &&
+           GetEffectiveRole(pOrderedHolder) == ROLE_TANK;
+}
+
+void PartyBotAI::RecordLeaderTrail(Player const* pLeader)
+{
+    if (!m_tactics || m_tactics->trapEntries.empty() || !pLeader || !pLeader->IsInMap(me))
+    {
+        m_leaderTrail.clear();
+        return;
+    }
+
+    float const x = pLeader->GetPositionX();
+    float const y = pLeader->GetPositionY();
+    float const z = pLeader->GetPositionZ();
+
+    if (!m_leaderTrail.empty())
+    {
+        TrailPoint const& last = m_leaderTrail.back();
+        float const dx = x - last.x;
+        float const dy = y - last.y;
+        float const dz = z - last.z;
+        float const stepSq = dx * dx + dy * dy + dz * dz;
+
+        if (stepSq < PB_TRAIL_SPACING * PB_TRAIL_SPACING)
+            return;
+
+        // A teleport, a summon or a corpse run: the trail no longer connects to where the
+        // leader is, and walking it would walk the bot somewhere the leader is not.
+        if (stepSq > 30.0f * 30.0f)
+            m_leaderTrail.clear();
+    }
+
+    m_leaderTrail.push_back({ x, y, z });
+    while (m_leaderTrail.size() > PB_TRAIL_MAX_POINTS)
+        m_leaderTrail.pop_front();
+}
+
+// Walk the leader's own route across a field of traps rather than a straight line to the leader.
+//
+// The follow generator already refuses a route over an egg, and that refusal is what this exists
+// to replace: refused, the bot stands where it is and the group crosses the Rookery without it.
+// The leader's footsteps are a route a player has just walked without hatching anything, so the
+// bot walks those, as far up them as it can reach without crossing a trap, stopping its own
+// follow distance short of the leader.
+bool PartyBotAI::FollowLeaderTrail(Player* pLeader)
+{
+    if (!m_tactics || m_tactics->trapEntries.empty() || m_leaderTrail.empty() ||
+        me->IsInCombat() || m_holdPosition || !pLeader)
+    {
+        m_trailFollowSince = 0;
+        return false;
+    }
+
+    DungeonTrapField traps;
+    traps.Collect(me, PB_TRAIL_TRAP_SCAN);
+    if (traps.Empty())
+    {
+        m_trailFollowSince = 0;
+        return false;
+    }
+
+    float slotDistance, slotAngle;
+    GetFormationSlot(slotDistance, slotAngle);
+
+    if (me->IsWithinDist(pLeader, slotDistance + 1.0f, false))
+    {
+        if (m_trailFollowSince)
+        {
+            if (!me->IsStopped())
+                me->StopMoving();
+            me->GetMotionMaster()->Clear(false, true);
+            me->GetMotionMaster()->MoveIdle();
+        }
+        m_trailFollowSince = 0;
+        return true;
+    }
+
+    uint32 const now = WorldTimer::getMSTime();
+    if (m_trailFollowSince && me->IsMoving() &&
+        WorldTimer::getMSTimeDiff(m_trailFollowSince, now) < 1000)
+        return true;
+
+    // The furthest point up the trail that is its follow distance short of the leader and that the
+    // bot can walk to from here without crossing anything. CanWalkTo carries the trap test.
+    TrailPoint const* pGoal = nullptr;
+    for (auto itr = m_leaderTrail.rbegin(); itr != m_leaderTrail.rend(); ++itr)
+    {
+        if (pLeader->GetDistance(itr->x, itr->y, itr->z) < slotDistance)
+            continue;
+
+        if (me->GetDistance(itr->x, itr->y, itr->z) < 1.5f)
+            break;
+
+        if (CanWalkTo(itr->x, itr->y, itr->z))
+        {
+            pGoal = &*itr;
+            break;
+        }
+    }
+
+    if (!pGoal)
+    {
+        // Nowhere on the trail to go. Standing still among the eggs is the safe answer: the
+        // follow would only be refused by the generator anyway.
+        if (IsCombatLogged() && !m_trailFollowSince)
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] trailstuck bot='%s' has %u trail points and none walkable, "
+                     "%.1fy from the leader",
+                     me->GetName(), uint32(m_leaderTrail.size()), me->GetDistance(pLeader));
+        m_trailFollowSince = now;
+        return true;
+    }
+
+    me->GetMotionMaster()->Clear(false, true);
+    me->GetMotionMaster()->MoveIdle();
+    me->GetMotionMaster()->MovePoint(0, pGoal->x, pGoal->y, pGoal->z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+    m_trailFollowSince = now;
+    return true;
+}
+
+// Bring a bot into a hold line the group is fighting in.
+//
+// For the Spire's arena, whose event is lost by anything evading and fought with the door shut:
+// a bot that was trailing on the ramp when the leader set it off is outside a fight it has no
+// part in, and the rule that brings bots back to held ground only runs on bots that are fighting.
+// This one runs on those that are not.
+bool PartyBotAI::GatherStragglerToHoldLine(Player* pLeader)
+{
+    if (!m_tactics || !pLeader || me->IsInCombat() || !pLeader->IsInCombat() ||
+        !pLeader->IsInMap(me) || m_holdPosition)
+        return false;
+
+    DungeonHoldLine const* pLine =
+        m_tactics->GetHoldLineAt(pLeader->GetPositionX(), pLeader->GetPositionY(),
+                                 pLeader->GetPositionZ());
+    if (!pLine || !pLine->gatherStragglers)
+        return false;
+
+    if (m_tactics->GetHoldLineAt(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ()) == pLine)
+        return false;
+
+    if (me->IsMoving() && me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+        return true;
+
+    float x, y, z;
+    pLeader->GetNearPoint(me, x, y, z, 0.0f, 3.0f, pLeader->GetAngle(me));
+
+    me->GetMotionMaster()->Clear(false, true);
+    me->GetMotionMaster()->MoveIdle();
+    me->GetMotionMaster()->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+
+    if (IsCombatLogged())
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] straggler bot='%s' role=%s is %.1fy from the held spot at (%.1f %.1f) "
+                 "the group is fighting in, walking in",
+                 me->GetName(), GetRoleName(m_role), me->GetDistance2d(pLine->x, pLine->y),
+                 pLine->x, pLine->y);
+
+    return true;
+}
+
 // Walk out of sight of a cast rather than eat it.
 //
 // This is what a player does to Archmage Arugal, and the reason it works is that the sight check on
@@ -7949,7 +11469,7 @@ bool PartyBotAI::TakeCoverFromCast()
     if (m_role != ROLE_RANGE_DPS && m_role != ROLE_HEALER)
         return false;
 
-    if (m_holdPosition || IsInDuel())
+    if (IsMovementPinned() || IsInDuel())
         return false;
 
     if (me->HasUnitState(UNIT_STATE_CAN_NOT_MOVE) || me->IsTaxiFlying())
@@ -8075,12 +11595,95 @@ static bool CanEscapeOnFoot(Unit const* pBot, Unit const* pEnemy)
 // Deliberately narrow. Only creatures the group is actually fighting, only creatures the table
 // names a standoff for, and only ranged bots and healers -- the same line BackOutOfMeleeRange
 // draws, for the same reason: a melee bot outside the radius is a melee bot not attacking.
-bool PartyBotAI::HoldTacticalStandoff()
+// How far the healer may stand off its named spot before walking back to it, how often it may
+// reissue the walk, and how far round it looks for the creature that names the spot.
+static constexpr float PB_HEALER_SPOT_SLACK = 3.0f;
+static constexpr time_t PB_HEALER_SPOT_INTERVAL = 2;
+static constexpr float PB_HEALER_SPOT_SCAN = 60.0f;
+
+// Ahead of the standoff search, which is the fallback when the spot is no good. Never mid-cast:
+// a heal the walk would cancel is worth more than a second sooner on the spot, and the next tick
+// with no cast running walks it.
+bool PartyBotAI::HoldHealerSpot()
 {
-    if (m_role != ROLE_RANGE_DPS && m_role != ROLE_HEALER)
+    if (m_role != ROLE_HEALER || !m_tactics || GetSwarmStackAnchor())
         return false;
 
-    if (m_holdPosition || IsInDuel() || !m_tactics)
+    if (IsMovementPinned() || IsInDuel() || me->IsNonMeleeSpellCasted())
+        return false;
+
+    if (me->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_STUNNED | UNIT_STATE_FLEEING |
+                         UNIT_STATE_CONFUSED))
+        return false;
+
+    time_t const now = time(nullptr);
+    if (now - m_lastHealerSpotWalk < PB_HEALER_SPOT_INTERVAL)
+        return false;
+
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(me, PB_HEALER_SPOT_SCAN, enemies);
+
+    for (Unit* pEnemy : enemies)
+    {
+        if (!pEnemy || !pEnemy->IsAlive() || !pEnemy->IsCreature())
+            continue;
+
+        float x, y, z;
+        if (!m_tactics->GetHealerSpot(pEnemy->ToCreature()->GetEntry(), x, y, z))
+            continue;
+
+        if (!IsEngagedWithGroup(pEnemy))
+            continue;
+
+        // The fight has come to the spot, so the spot is no longer clear of it.
+        float const fromCreature = pEnemy->GetDistance(x, y, z);
+        if (fromCreature < GetTacticalStandoff(pEnemy))
+            return false;
+
+        // Nor any use if the tank cannot be healed from it.
+        Player* pTank = GetGroupMainTank();
+        if (pTank && pTank != me && pTank->IsAlive() &&
+            pTank->GetDistance(x, y, z) > GetMaxHealSpellRange() - 1.0f)
+            return false;
+
+        float const offSpot = me->GetDistance(x, y, z);
+        if (offSpot <= PB_HEALER_SPOT_SLACK)
+            return false;
+
+        if (IsCombatLogged())
+        {
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] healerspot bot='%s' walking to the spot for '%s': %.1fy off it, "
+                     "spot %.1fy from it and %.1fy from the tank",
+                     me->GetName(), pEnemy->GetName(), offSpot, fromCreature,
+                     pTank ? pTank->GetDistance(x, y, z) : 0.0f);
+        }
+
+        m_lastHealerSpotWalk = now;
+        me->GetMotionMaster()->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+        return true;
+    }
+
+    return false;
+}
+
+bool PartyBotAI::HoldTacticalStandoff()
+{
+    if ((m_role != ROLE_RANGE_DPS && m_role != ROLE_HEALER) || GetSwarmStackAnchor())
+        return false;
+
+    // The tank-party shaman's place is beside the tank. The standoff would put them back on the
+    // flank, which is outside a totem's radius of him.
+    if (ShamanTotemAnchored())
+        return false;
+
+    // Onyxia's own slot puts hunters outside the hitbox. This walk was pulling
+    // them back inside it, then failing to find a spot, and they never shot.
+    if (Creature* ony = FindOnyxia())
+        if (ony->IsAlive() && ony->IsInCombat())
+            return false;
+
+    if (IsMovementPinned() || IsInDuel() || !m_tactics)
         return false;
 
     if (!IsRangedDamageClass(me->GetClass()) ||
@@ -8156,13 +11759,19 @@ bool PartyBotAI::HoldTacticalStandoff()
     Player* pAnchor = (m_role == ROLE_HEALER) ? GetGroupMainTank() : nullptr;
     float const anchorReach = pAnchor ? GetMaxHealSpellRange() : 0.0f;
 
+    // A healer's healerStandoff can ask for more than the ceiling allows, and a healer's job is in
+    // reach of the tank rather than of this creature, so its ceiling is its heal range instead.
+    float ceiling = PB_STANDOFF_CEILING;
+    if (m_role == ROLE_HEALER && want + PB_STANDOFF_MARGIN > ceiling)
+        ceiling = std::max(ceiling, GetMaxHealSpellRange() - PB_STANDOFF_MARGIN);
+
     float x, y, z;
     if (!FindSpotClearOfPoint(pTight->GetPositionX(), pTight->GetPositionY(),
                               want + PB_STANDOFF_MARGIN, PB_STANDOFF_MAX_TRAVEL,
-                              x, y, z, PB_STANDOFF_CEILING, nullptr, pAnchor, anchorReach) &&
+                              x, y, z, ceiling, nullptr, pAnchor, anchorReach) &&
         !FindSpotClearOfPoint(pTight->GetPositionX(), pTight->GetPositionY(),
                               want + PB_STANDOFF_MARGIN, PB_STANDOFF_MAX_TRAVEL,
-                              x, y, z, PB_STANDOFF_CEILING))
+                              x, y, z, ceiling))
     {
         if (IsCombatLogged())
         {
@@ -8209,10 +11818,17 @@ bool PartyBotAI::HoldTacticalStandoff()
 // of the tank has made the group's problem worse than the one it was solving.
 bool PartyBotAI::KeepCasterStandoff()
 {
-    if (m_role != ROLE_RANGE_DPS && m_role != ROLE_HEALER)
+    if ((m_role != ROLE_RANGE_DPS && m_role != ROLE_HEALER) || GetSwarmStackAnchor())
         return false;
 
-    if (m_holdPosition || IsInDuel())
+    if (ShamanTotemAnchored())
+        return false;
+
+    if (Creature* ony = FindOnyxia())
+        if (ony->IsAlive() && ony->IsInCombat())
+            return false;
+
+    if (IsMovementPinned() || IsInDuel())
         return false;
 
     // Same condition BeginChasing uses to decide whether this bot keeps a standoff at all. A
@@ -8265,6 +11881,18 @@ bool PartyBotAI::KeepCasterStandoff()
     if (!pCrowder)
         return false;
 
+    // A healer never backs away. Every step it takes away from a mob is a step away from the tank
+    // and towards the next pack, and the mob it pulled follows it there anyway. With aggro it goes
+    // to the tank; without it, it stays where it is.
+    if (m_role == ROLE_HEALER)
+        return pCrowder->GetVictim() == me && RunToTankFrom(pCrowder);
+
+    // Spacing is for a mob that is not yet on this bot. One that is, and that it cannot outrun,
+    // follows it to wherever the spacing leads, which is how a dying warlock drags its attacker
+    // across the room.
+    if (pCrowder->GetVictim() == me && !CanEscapeOnFoot(me, pCrowder))
+        return RunToTankFrom(pCrowder);
+
     std::vector<AvoidCircle> hazards;
     CollectGroundHazards(hazards);
 
@@ -8307,13 +11935,84 @@ bool PartyBotAI::KeepCasterStandoff()
     return true;
 }
 
-bool PartyBotAI::BackOutOfMeleeRange()
+// Hand a mob this bot cannot outrun to the tank. Running to the tank is not running away: the bot
+// does not have to be faster than the mob, because the mob follows it into the tank's reach, which
+// is where the taunt sticks. False when there is no tank to go to or it is already close, and the
+// bot then stands and takes it rather than running anywhere else.
+bool PartyBotAI::RunToTankFrom(Unit* pChaser)
 {
-    if (m_role != ROLE_RANGE_DPS && m_role != ROLE_HEALER)
+    if (m_role == ROLE_TANK || IsMovementPinned() || me->IsNonMeleeSpellCasted() ||
+       !CanIssueCombatMovement())
         return false;
 
-    if (m_holdPosition || IsInDuel())
+    // A spare guard to the tank holding the other guard, not to the main tank beside the boss. Run
+    // to Drakkisath's tank, a shaman with a guard on him went from two thirds health to dead in
+    // the boss's Cleave and breath.
+    Player* pTank = GetGroupMainTank();
+    if (Creature const* pCreature = pChaser->ToCreature())
+        if (m_tactics && m_tactics->GetSpareControlClass(pCreature->GetEntry()))
+            if (Player* pOffTank = GetSpareOffTank())
+                if (pOffTank->IsAlive() && pOffTank != me)
+                    pTank = pOffTank;
+    if (!pTank || pTank == me || !pTank->IsAlive())
         return false;
+
+    if (IsSpotInBreatherDanger(pTank->GetPositionX(), pTank->GetPositionY(), pTank->GetPositionZ()))
+        return false;
+
+    float const tankDistance = me->GetDistance(pTank);
+    if (tankDistance <= PB_HEALER_TANK_HUDDLE_RANGE || !me->IsWithinLOSInMap(pTank))
+        return false;
+
+    time_t const now = time(nullptr);
+    if (now - m_lastBackout < PB_BACKOUT_INTERVAL)
+        return false;
+
+    if (!me->IsStopped())
+        me->StopMoving();
+
+    float x, y, z;
+    pTank->GetPosition(x, y, z);
+    me->GetMotionMaster()->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+
+    m_lastBackout = now;
+    NoteCombatMovement();
+
+    if (IsCombatLogged())
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] huddle bot='%s' role=%s hp=%.0f could not outrun '%s', walked %.1fy "
+                 "to the tank '%s' to hand it over",
+                 me->GetName(), GetRoleName(m_role), me->GetHealthPercent(), pChaser->GetName(),
+                 tankDistance, pTank->GetName());
+
+    return true;
+}
+
+bool PartyBotAI::BackOutOfMeleeRange()
+{
+    if ((m_role != ROLE_RANGE_DPS && m_role != ROLE_HEALER) || GetSwarmStackAnchor())
+        return false;
+
+    if (ShamanTotemAnchored())
+        return false;
+
+    if (IsMovementPinned() || IsInDuel())
+        return false;
+
+    // A healer does not step out of melee. Something swinging at it is handed to the tank, and
+    // anything else it stands next to. See KeepCasterStandoff.
+    if (m_role == ROLE_HEALER)
+    {
+        std::list<Unit*> attackers;
+        me->GetEnemyListInRadiusAround(me, PB_CASTER_MELEE_FLOOR, attackers);
+        for (Unit* pEnemy : attackers)
+        {
+            if (pEnemy && pEnemy->IsAlive() && pEnemy->IsCreature() &&
+                pEnemy->GetVictim() == me && pEnemy->CanReachWithMeleeAutoAttack(me))
+                return RunToTankFrom(pEnemy);
+        }
+        return false;
+    }
 
     // A caster with no mana and a wand is a melee character for the rest of the fight, and
     // walking it out of range of the only attack it has left helps nobody. Matches the condition
@@ -8406,46 +12105,11 @@ bool PartyBotAI::BackOutOfMeleeRange()
         // Antu'sul off this priest five times in forty seconds and it walked straight back every
         // time, because the priest it was chasing was standing ten to twenty yards away.
         //
-        // Healers only. A ranged damage dealer has a standoff it is entitled to keep, and a melee
-        // bot is already where this would send it.
-        if (pStuckOn && m_role == ROLE_HEALER && !me->IsNonMeleeSpellCasted() &&
-            CanIssueCombatMovement())
-        {
-            if (Player* pTank = GetGroupMainTank())
-            {
-                float const tankDistance = me->GetDistance(pTank);
-
-                if (pTank->IsAlive() && pTank != me &&
-                    tankDistance > PB_HEALER_TANK_HUDDLE_RANGE &&
-                    me->IsWithinLOSInMap(pTank))
-                {
-                    time_t const now = time(nullptr);
-                    if (now - m_lastBackout >= PB_BACKOUT_INTERVAL)
-                    {
-                        if (!me->IsStopped())
-                            me->StopMoving();
-
-                        float x, y, z;
-                        pTank->GetPosition(x, y, z);
-                        me->GetMotionMaster()->MovePoint(0, x, y, z, MOVE_PATHFINDING);
-
-                        m_lastBackout = now;
-                        NoteCombatMovement();
-
-                        if (IsCombatLogged())
-                        {
-                            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
-                                     "[BotCombat] huddle bot='%s' role=healer could not outrun "
-                                     "'%s', walked %.1fy to the tank '%s' to hand it over",
-                                     me->GetName(), pStuckOn->GetName(), tankDistance,
-                                     pTank->GetName());
-                        }
-
-                        return true;
-                    }
-                }
-            }
-        }
+        // A healer in the swing radius of the group's mob goes whether or not it is the target;
+        // a ranged damage dealer only once the mob is on it; until then its standoff stands.
+        if (pStuckOn && (m_role == ROLE_HEALER || pStuckOn->GetVictim() == me) &&
+            RunToTankFrom(pStuckOn))
+            return true;
 
         // Say so, once in a while, so that a healer being eaten reads as a decision rather than as
         // an AI that has stopped noticing.
@@ -8507,10 +12171,11 @@ bool PartyBotAI::BackOutOfMeleeRange()
 
 bool PartyBotAI::StepAwayFromHeldAttacker()
 {
-    if (m_role == ROLE_TANK || m_role == ROLE_MELEE_DPS)
+    if (m_role == ROLE_TANK || m_role == ROLE_MELEE_DPS || m_role == ROLE_HEALER ||
+        GetSwarmStackAnchor())
         return false;
 
-    if (!me->IsInCombat() || IsInDuel() || m_holdPosition)
+    if (!me->IsInCombat() || IsInDuel() || IsMovementPinned())
         return false;
 
     // Not mid-cast. Interrupting a heal to dodge damage the healer can out-heal is the wrong trade,
@@ -8566,7 +12231,7 @@ bool PartyBotAI::RecoverLineOfSight()
     // being in melee is its whole job and the chase already takes it there, and a healer marched
     // towards a mob it merely could not see - a healer needs line of sight to the people it heals,
     // and closing on the enemy to get it is exactly backwards.
-    if (GetRole() != ROLE_RANGE_DPS)
+    if (GetRole() != ROLE_RANGE_DPS || GetSwarmStackAnchor())
     {
         m_blindTargetGuid.Clear();
         m_blindTicks = 0;
@@ -8736,6 +12401,36 @@ Player* PartyBotAI::SelectResurrectionTarget(SpellEntry const* pSpellEntry) cons
     if (!pGroup)
         return nullptr;
 
+    // Written when the cast lands, not when it starts. Resurrection takes ten
+    // seconds, so the request check never sees the other healers who began on
+    // this same corpse during the cast. One body, one cast. The next dead
+    // member is the target instead.
+    auto const resurrectionInProgress = [&](Player const* pMember)
+    {
+        for (GroupReference* other = pGroup->GetFirstMember(); other != nullptr; other = other->next())
+        {
+            Player const* pCaster = other->getSource();
+            if (!pCaster || pCaster == me || !pCaster->IsAlive())
+                continue;
+
+            Spell const* pCast = pCaster->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (!pCast || !pCast->m_spellInfo)
+                continue;
+
+            uint32 const state = pCast->getState();
+            if (state != SPELL_STATE_PREPARING && state != SPELL_STATE_CASTING)
+                continue;
+
+            if (pCast->m_targets.getUnitTargetGuid() != pMember->GetObjectGuid())
+                continue;
+
+            SpellEntry const* pInfo = pCast->m_spellInfo;
+            if (pInfo->HasEffect(SPELL_EFFECT_RESURRECT) || pInfo->HasEffect(SPELL_EFFECT_RESURRECT_NEW))
+                return true;
+        }
+        return false;
+    };
+
     Player* pBest = nullptr;
     for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
     {
@@ -8749,6 +12444,16 @@ Player* PartyBotAI::SelectResurrectionTarget(SpellEntry const* pSpellEntry) cons
             // released, which is everyone once wipe recovery is doing its job.
             DeathState const deathState = pMember->GetDeathState();
             if (deathState != CORPSE && deathState != DEAD)
+                continue;
+
+            // Already offered one and not answered. A bot accepts at once, so this is somebody who
+            // has not, and the effect does nothing to a target with a request pending: two priests
+            // spent a four and a half minute buff window raising a headless harness leader, and
+            // the raid pulled Drakkisath with no Fortitude on anybody.
+            if (pMember->IsRessurectRequested())
+                continue;
+
+            if (resurrectionInProgress(pMember))
                 continue;
 
             if (!me->IsWithinLOSInMap(pMember))
@@ -8767,6 +12472,28 @@ Player* PartyBotAI::SelectResurrectionTarget(SpellEntry const* pSpellEntry) cons
     }
 
     return pBest;
+}
+
+// Out of combat resurrection, for the whole group rather than this bot alone. A healer nobody has
+// hit yet reads as out of combat in the middle of a pull, and used to spend ten seconds raising a
+// corpse that the fight it was standing in then killed again.
+//
+// Only the cost of the spell is asked for, not a full bar. This runs ahead of drinking, which
+// otherwise holds the healer down until it is full, and a group waiting on a drink before every
+// resurrection after a wipe waits the length of one drink per corpse.
+bool PartyBotAI::TryResurrectGroupMember()
+{
+    if (!m_resurrectionSpell || IsInDuel() || IsGroupInCombat())
+        return false;
+
+    Player* pTarget = SelectResurrectionTarget(m_resurrectionSpell);
+    if (!pTarget || !CanTryToCastSpell(pTarget, m_resurrectionSpell))
+        return false;
+
+    if (me->GetStandState() != UNIT_STAND_STATE_STAND)
+        me->SetStandState(UNIT_STAND_STATE_STAND);
+
+    return DoCastSpell(pTarget, m_resurrectionSpell) == SPELL_CAST_OK;
 }
 
 void PartyBotAI::AddSelfResurrectionReagent()
@@ -8928,6 +12655,8 @@ Unit const* PartyBotAI::GetCurrentFollowTarget() const
     return nullptr;
 }
 
+static constexpr float PB_SHIELD_RAGE_TANK_EMERGENCY_PCT = 40.0f;
+
 Player* PartyBotAI::SelectShieldTarget() const
 {
     if (!m_spells.priest.pPowerWordShield)
@@ -8970,6 +12699,13 @@ Player* PartyBotAI::SelectShieldTarget() const
             if (pMember->IsImmuneToMechanic(MECHANIC_SHIELD) ||
                 !me->IsWithinLOSInMap(pMember) ||
                 !m_spells.priest.pPowerWordShield->IsTargetInRange(me, pMember))
+                continue;
+
+            // A shield on a warrior or bear tank eats the hits their rage comes from, so it costs
+            // threat as well as four hundred mana. Eight shields in one Emperor fight, half of them
+            // on the tank, were most of what emptied the priest. Kept for when it is life or death.
+            if (pMember->GetPowerType() == POWER_RAGE && GetEffectiveRole(pMember) == ROLE_TANK &&
+                pMember->GetHealthPercent() >= PB_SHIELD_RAGE_TANK_EMERGENCY_PCT)
                 continue;
 
             if (!swarm)
@@ -9065,6 +12801,20 @@ bool PartyBotAI::AddToPlayerGroup()
     return true;
 }
 
+// Whether a person, rather than another bot, is in this group. Read from the member slots so that a
+// player who is offline or on a loading screen still counts: bots are never offline members.
+static bool GroupHasRealPlayer(Group const* pGroup)
+{
+    for (auto const& slot : pGroup->GetMemberSlots())
+    {
+        Player const* pMember = ObjectAccessor::FindPlayerNotInWorld(slot.guid);
+        if (!pMember || !pMember->IsBot())
+            return true;
+    }
+
+    return false;
+}
+
 void PartyBotAI::OnPacketReceived(WorldPacket const* packet)
 {
     //printf("Bot received %s\n", LookupOpcodeName(packet->GetOpcode()));
@@ -9104,12 +12854,28 @@ void PartyBotAI::OnPacketReceived(WorldPacket const* packet)
                     pGroup->GetLootMethod() == NEED_BEFORE_GREED ||
                     pGroup->GetLootMethod() == MASTER_LOOT)
                 {
+                    // The kill log only reaches the killer's raid subgroup, while the round robin
+                    // looter rotates across the whole raid, so the bot holding the claim is often
+                    // not one that heard about the kill. With a person in the group, whichever bot
+                    // did hear releases any bot's claim, not just its own.
+                    bool const anyBotClaim = GroupHasRealPlayer(pGroup);
                     ObjectGuid victimGuid = *(((uint64*)(*packet).contents()) + 1);
                     if (Creature* pCreature = me->GetMap()->GetCreature(victimGuid))
                     {
-                        pCreature->m_Events.AddLambdaEventAtOffset([pCreature, guid = me->GetGUID()]()
+                        pCreature->m_Events.AddLambdaEventAtOffset([pCreature, guid = me->GetGUID(), anyBotClaim]()
                         {
-                            if (pCreature->loot.roundRobinPlayer == guid)
+                            uint64 const holder = pCreature->loot.roundRobinPlayer;
+                            if (!holder)
+                                return;
+
+                            bool release = holder == guid;
+                            if (!release && anyBotClaim)
+                            {
+                                Player const* pHolder = ObjectAccessor::FindPlayerNotInWorld(ObjectGuid(holder));
+                                release = pHolder && pHolder->IsBot();
+                            }
+
+                            if (release)
                             {
                                 // unassign loot from bot so real players can loot
                                 pCreature->loot.roundRobinPlayer = 0;
@@ -9215,26 +12981,127 @@ bool PartyBotAI::DidPlayerNeedRoll(Roll const* pRoll) const
     return false;
 }
 
-// Whether this bot wants the thing on the corpse badly enough to roll for it.
+// The classes an item set belongs to, or 0 when it belongs to nobody in particular.
 //
-// Need for a genuine upgrade and pass on everything else, deliberately: greed would have the group
-// hoovering up every vendor grey and every drop a real player was hoping for, and winning things it
-// will not wear is how a bot's bags fill until it can no longer loot at all. Passing costs the bot
-// nothing, because an item nobody needs still goes to whoever did want it.
-RollVote PartyBotAI::DecideLootRoll(uint32 itemId) const
+// The pieces' own class restriction is the first answer, but every Tier 0 and Tier 0.5 set in this
+// database is unrestricted: Dreadmist is wearable by anyone in cloth, and a resto shaman whose
+// healer weights like its intellect and spirit outscored the warlock it was made for. Those sets
+// are still tied to one class, through the class-restricted quests that turn their pieces in or
+// hand them out, and that is read here rather than kept as a table of set ids.
+static uint32 GetItemSetClassMask(uint32 setId)
 {
-    ItemPrototype const* pProto = sObjectMgr.GetItemPrototype(itemId);
-    if (!pProto)
-        return ROLL_PASS;
+    if (!setId)
+        return 0;
 
-    // Every branch reports itself, passes included. A pass is the answer that looks like a
-    // malfunction from the outside -- a blue drops, a bot that obviously wants it says nothing, and
-    // there is no way to tell a considered decline from a broken one. Declining a rare shield
-    // because the green in the slot carries stamina is correct and completely invisible, so the
-    // score that decided it is written down next to the verdict.
-    char const* reason;
-    float delta = 0.0f;
-    RollVote vote = ROLL_PASS;
+    static std::unordered_map<uint32, uint32> const masks = []()
+    {
+        std::unordered_map<uint32, uint32> pieces;
+        std::unordered_map<uint32, uint32> quests;
+        std::unordered_map<uint32, uint32> setOfItem;
+
+        for (auto const& itr : sObjectMgr.GetItemPrototypeMap())
+        {
+            ItemPrototype const& proto = itr.second;
+            if (!proto.ItemSet)
+                continue;
+
+            setOfItem[proto.ItemId] = proto.ItemSet;
+            uint32 const allowed = proto.AllowableClass & CLASSMASK_ALL_PLAYABLE;
+            if (allowed && allowed != CLASSMASK_ALL_PLAYABLE)
+                pieces[proto.ItemSet] |= allowed;
+        }
+
+        auto noteQuestItem = [&](uint32 itemId, uint32 classes)
+        {
+            auto const set = setOfItem.find(itemId);
+            if (set != setOfItem.end())
+                quests[set->second] |= classes;
+        };
+
+        for (auto const& itr : sObjectMgr.GetQuestTemplates())
+        {
+            Quest const* pQuest = itr.second.get();
+            uint32 const classes = pQuest->GetRequiredClasses() & CLASSMASK_ALL_PLAYABLE;
+            if (!classes || classes == CLASSMASK_ALL_PLAYABLE)
+                continue;
+
+            for (uint32 itemId : pQuest->ReqItemId)
+                noteQuestItem(itemId, classes);
+            for (uint32 itemId : pQuest->RewItemId)
+                noteQuestItem(itemId, classes);
+            for (uint32 itemId : pQuest->RewChoiceItemId)
+                noteQuestItem(itemId, classes);
+        }
+
+        std::unordered_map<uint32, uint32> result = pieces;
+        for (auto const& itr : quests)
+            if (!result.count(itr.first) && itr.second != CLASSMASK_ALL_PLAYABLE)
+                result[itr.first] = itr.second;
+        return result;
+    }();
+
+    auto const itr = masks.find(setId);
+    return itr == masks.end() ? 0 : itr->second;
+}
+
+// Armour in a slot that has an armour class: cloaks are cloth to the client and worn by everyone.
+static bool HasArmorWeight(ItemPrototype const* pProto)
+{
+    if (pProto->Class != ITEM_CLASS_ARMOR)
+        return false;
+
+    switch (pProto->InventoryType)
+    {
+        case INVTYPE_HEAD:
+        case INVTYPE_SHOULDERS:
+        case INVTYPE_CHEST:
+        case INVTYPE_ROBE:
+        case INVTYPE_WAIST:
+        case INVTYPE_LEGS:
+        case INVTYPE_FEET:
+        case INVTYPE_WRISTS:
+        case INVTYPE_HANDS:
+            break;
+        default:
+            return false;
+    }
+
+    switch (pProto->GetProficiencySkill())
+    {
+        case SKILL_CLOTH:
+        case SKILL_LEATHER:
+        case SKILL_MAIL:
+        case SKILL_PLATE_MAIL:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// How well an item suits a character, beyond whether it is an upgrade. A set piece belongs to the
+// set's class first, and armour to the classes for whom it is the heaviest they can wear; the
+// first outranks the second, which is why it is worth two.
+static uint32 GetLootFit(Player const* pPlayer, ItemPrototype const* pProto, uint32 setClasses)
+{
+    uint32 fit = 0;
+    if (setClasses & pPlayer->GetClassMask())
+        fit += 2;
+    if (HasArmorWeight(pProto) &&
+        pProto->GetProficiencySkill() == pPlayer->GetHighestKnownArmorProficiency())
+        fit += 1;
+    return fit;
+}
+
+// Whether this bot would wear the item, with the score that decided it.
+//
+// relative is the upgrade as a share of what the item is worth to this bot. Raw deltas from two
+// different weight rows are not comparable -- a healer's intellect and a warlock's shadow damage are
+// on unrelated scales -- but the fraction of the item that is improvement is.
+bool PartyBotAI::WantsLootItem(ItemPrototype const* pProto, char const*& reason, float& delta,
+                               float& relative) const
+{
+    delta = 0.0f;
+    relative = 0.0f;
 
     // Not a question of taste. A bot that cannot wear the thing has no upgrade to measure, and
     // CanUseItem is what rules out the wrong weapon and the level it has not reached yet.
@@ -9244,8 +13111,17 @@ RollVote PartyBotAI::DecideLootRoll(uint32 itemId) const
     // legal equip and a ridiculous one. The armour weight that decides it is 0.084 a point
     // against stamina's 4, so a cloth robe with a few stamina outscores a four hundred armour
     // breastplate carrying none -- which is most of the plate a level 40 warrior can reach.
+    Item const* pMainHand = me->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
+    bool const offHandOnly = pProto->InventoryType == INVTYPE_SHIELD ||
+                             pProto->InventoryType == INVTYPE_HOLDABLE ||
+                             pProto->InventoryType == INVTYPE_WEAPONOFFHAND;
+
     if (me->CanUseItem(pProto) != EQUIP_ERR_OK)
         reason = "cannot use it at all";
+    // An off-hand scores against an empty slot, so beside a two-hander it reads as a full upgrade:
+    // Mogrim's staff took Draconian Deflector from both tanks as worth "100%" of itself.
+    else if (offHandOnly && pMainHand && pMainHand->GetProto()->InventoryType == INVTYPE_2HWEAPON)
+        reason = "does not fit beside its two-handed weapon";
     else if (ItemEvaluator::IsCosmeticArmor(pProto))
         reason = "is a costume, not armour";
     else if (m_role != ROLE_HEALER && !ItemEvaluator::IsUsableArmorClass(me, pProto))
@@ -9260,11 +13136,13 @@ RollVote PartyBotAI::DecideLootRoll(uint32 itemId) const
 
         if (delta > 0.0f)
         {
+            float const worth = sItemEvaluator.Score(sItemEvaluator.ResolveItem(pProto), *pWeights);
+            relative = delta / std::max(worth, 1.0f);
             reason = "better than what it is wearing";
-            vote = ROLL_NEED;
+            return true;
         }
-        else
-            reason = "no better than what it is wearing";
+
+        reason = "no better than what it is wearing";
     }
     else
     {
@@ -9274,14 +13152,167 @@ RollVote PartyBotAI::DecideLootRoll(uint32 itemId) const
         reason = "has no stat weights to judge it by";
     }
 
-    if (IsCombatLogged())
+    return false;
+}
+
+// Another bot in this roll that the item suits better, if there is one.
+//
+// Needing on every upgrade let any bot that could wear a thing roll for it on equal terms with the
+// one it was made for, and the dice then gave a warlock's Dreadmist Bracers to a resto shaman in
+// cloth. Each bot asks the same question of the others, and the order is total -- set class, then
+// heaviest armour, then the larger relative upgrade, then the lower guid -- so exactly one of them
+// still needs.
+//
+// Only bots are weighed. A person who needed has already taken it from every bot, and a person who
+// has not answered is waited for before any bot votes at all, so all that is left by now is someone
+// who passed or let the window go, and standing aside for them would leave the item unclaimed.
+Player const* PartyBotAI::FindBetterLootFit(Roll const* pRoll, ItemPrototype const* pProto,
+                                            float relative, char const*& why,
+                                            float& theirRelative) const
+{
+    uint32 const setClasses = GetItemSetClassMask(pProto->ItemSet);
+    uint32 const myFit = GetLootFit(me, pProto, setClasses);
+
+    // Between two tanks the main tank comes first: an off-tank's bigger relative upgrade is not
+    // worth more than the tank everything is built around.
+    Player const* const pMainTank = GetGroupMainTank();
+    auto const tankEdge = [this, pMainTank](Player const* pA, Player const* pB)
     {
-        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] roll bot='%s' %s '%s' (%u): %s, worth "
-                 "%+.1f", me->GetName(), vote == ROLL_NEED ? "needs" : "passes on", pProto->Name1,
-                 itemId, reason, delta);
+        if (!pMainTank || (pA != pMainTank && pB != pMainTank) ||
+            GetEffectiveRole(pA) != ROLE_TANK || GetEffectiveRole(pB) != ROLE_TANK)
+            return 0;
+        return pA == pMainTank ? 1 : -1;
+    };
+
+    Player const* pBest = nullptr;
+    Player const* pBestSoFar = me;
+    uint32 bestFit = myFit;
+    float bestRelative = relative;
+    uint32 bestGuid = me->GetGUIDLow();
+
+    for (auto const& vote : pRoll->playerVote)
+    {
+        if (vote.first == me->GetObjectGuid())
+            continue;
+        if (vote.second != ROLL_NEED && vote.second != ROLL_NOT_EMITED_YET)
+            continue;
+
+        Player* pOther = ObjectAccessor::FindPlayer(vote.first);
+        if (!pOther || !pOther->IsBot() || pOther->GetMap() != me->GetMap())
+            continue;
+
+        PartyBotAI const* pOtherAI = dynamic_cast<PartyBotAI const*>(pOther->AI());
+        if (!pOtherAI)
+            continue;
+
+        char const* otherReason;
+        float otherDelta;
+        float otherRelative;
+        bool const wants = pOtherAI->WantsLootItem(pProto, otherReason, otherDelta, otherRelative);
+        if (!wants && vote.second != ROLL_NEED)
+            continue;
+
+        uint32 const fit = GetLootFit(pOther, pProto, setClasses);
+        int const edge = tankEdge(pOther, pBestSoFar);
+        bool const better = fit != bestFit ? fit > bestFit :
+                            edge != 0 ? edge > 0 :
+                            otherRelative != bestRelative ? otherRelative > bestRelative :
+                            pOther->GetGUIDLow() < bestGuid;
+        if (!better)
+            continue;
+
+        pBest = pOther;
+        pBestSoFar = pOther;
+        bestFit = fit;
+        bestRelative = otherRelative;
+        bestGuid = pOther->GetGUIDLow();
     }
 
-    return vote;
+    if (!pBest)
+        return nullptr;
+
+    uint32 const theirFit = GetLootFit(pBest, pProto, setClasses);
+    if ((theirFit & 2) && !(myFit & 2))
+        why = "the set is theirs";
+    else if (theirFit > myFit)
+        why = "it is their heaviest armour and not ours";
+    else if (tankEdge(pBest, me) > 0)
+        why = "they are the main tank";
+    else
+        why = "it is a bigger upgrade for them";
+
+    theirRelative = bestRelative;
+    return pBest;
+}
+
+// Whether this bot wants the thing on the corpse badly enough to roll for it.
+//
+// Need for a genuine upgrade and pass on everything else, deliberately: greed would have the group
+// hoovering up every vendor grey and every drop a real player was hoping for, and winning things it
+// will not wear is how a bot's bags fill until it can no longer loot at all. Passing costs the bot
+// nothing, because an item nobody needs still goes to whoever did want it.
+RollVote PartyBotAI::DecideLootRoll(Roll const* pRoll) const
+{
+    ItemPrototype const* pProto = sObjectMgr.GetItemPrototype(pRoll->itemid);
+    if (!pProto)
+        return ROLL_PASS;
+
+    // A spell book this bot can read and does not yet know is greed, never need. That is how a
+    // spell book reaches a bot now that none are handed out: it takes its chance on the roll like
+    // anyone else and learns the spell if it wins. Greed rather than need so that a player who
+    // wants the book still outranks every bot (UpdateLootRolls has already stood the bots down for
+    // a need), and so that a bot cannot take a book from a player who only wanted it for the gold.
+    if (uint32 const spellId = GetBookSpellForBot(me, pProto))
+    {
+        if (IsCombatLogged())
+        {
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] roll bot='%s' greeds on book '%s' (%u): "
+                     "teaches spell %u it does not have", me->GetName(), pProto->Name1,
+                     pProto->ItemId, spellId);
+        }
+        return ROLL_GREED;
+    }
+
+    // Every branch reports itself, passes included. A pass is the answer that looks like a
+    // malfunction from the outside -- a blue drops, a bot that obviously wants it says nothing, and
+    // there is no way to tell a considered decline from a broken one. Declining a rare shield
+    // because the green in the slot carries stamina is correct and completely invisible, so the
+    // score that decided it is written down next to the verdict.
+    char const* reason;
+    float delta;
+    float relative;
+    if (!WantsLootItem(pProto, reason, delta, relative))
+    {
+        if (IsCombatLogged())
+        {
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] roll bot='%s' passes on '%s' (%u): "
+                     "%s, worth %+.1f", me->GetName(), pProto->Name1, pProto->ItemId, reason, delta);
+        }
+        return ROLL_PASS;
+    }
+
+    char const* why = nullptr;
+    float theirRelative = 0.0f;
+    if (Player const* pBetter = FindBetterLootFit(pRoll, pProto, relative, why, theirRelative))
+    {
+        if (IsCombatLogged())
+        {
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] roll bot='%s' passes on '%s' (%u): "
+                     "'%s' is a better fit, %s, worth %+.1f (%.0f%%) against their %.0f%%",
+                     me->GetName(), pProto->Name1, pProto->ItemId, pBetter->GetName(), why, delta,
+                     relative * 100.0f, theirRelative * 100.0f);
+        }
+        return ROLL_PASS;
+    }
+
+    if (IsCombatLogged())
+    {
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] roll bot='%s' needs '%s' (%u): %s, worth "
+                 "%+.1f (%.0f%%)", me->GetName(), pProto->Name1, pProto->ItemId, reason, delta,
+                 relative * 100.0f);
+    }
+
+    return ROLL_NEED;
 }
 
 // Answer any roll this bot has been asked for and has not yet voted on.
@@ -9304,6 +13335,7 @@ void PartyBotAI::UpdateLootRolls()
     uint32 itemId = 0;
     bool defer = false;
     bool playerClaimed = false;
+    Roll const* pChosen = nullptr;
 
     for (Roll const* pRoll : pGroup->GetRolls())
     {
@@ -9317,6 +13349,7 @@ void PartyBotAI::UpdateLootRolls()
         lootedTarget = pRoll->lootedTargetGUID;
         itemSlot = pRoll->itemSlot;
         itemId = pRoll->itemid;
+        pChosen = pRoll;
 
         // Asked before deferring, and it is why the wait can end early: once somebody has claimed
         // the item there is nothing left to wait for and nothing left to decide.
@@ -9352,7 +13385,7 @@ void PartyBotAI::UpdateLootRolls()
         }
     }
     else
-        vote = DecideLootRoll(itemId);
+        vote = DecideLootRoll(pChosen);
 
     pGroup->CountRollVote(me, lootedTarget, itemSlot, vote);
 }
@@ -9457,6 +13490,18 @@ void PartyBotAI::UpdateCorpseLooting()
     if (m_corpsesToLoot.empty() || me->IsInCombat() || !me->IsAlive() || me->IsBeingTeleported())
         return;
 
+    // With a person in the group every corpse is theirs, including whatever they chose to leave on
+    // it: the emptying exists so bot-only groups can skin, not to tidy up after someone who can
+    // loot for themselves. Their rolls still run when they open the corpse.
+    if (Group const* pGroup = me->GetGroup())
+    {
+        if (GroupHasRealPlayer(pGroup) && !sConfig.GetBoolDefault("PartyBot.LootCorpsesWithPlayers", false))
+        {
+            m_corpsesToLoot.clear();
+            return;
+        }
+    }
+
     time_t const now = time(nullptr);
 
     for (auto itr = m_corpsesToLoot.begin(); itr != m_corpsesToLoot.end();)
@@ -9508,6 +13553,30 @@ void PartyBotAI::OnPlayerLogin()
 
 void PartyBotAI::UpdateAI(uint32 const diff)
 {
+    // The point spline writes his facing to the direction of travel on every world tick,
+    // and this function's real work only runs every 250ms. A swing is checked after this
+    // returns, so the main tank has to be turned toward her here or the run to the rim
+    // is a string of misses and a healer takes her. SetInFront only writes the orientation.
+    // SetFacingTo would replace the point spline.
+    // Same turn for every melee and every tank. A swing more than 1.4 yards
+    // from her centre requires facing, and a point move leaves them looking
+    // along the path. The flag stays on, the distance says they are in range,
+    // and the swing is a miss, so they stand there and never build rage.
+    // SetInFront only writes the orientation. SetFacingTo would replace the spline.
+    if (me->GetMapId() == MAP_ONYXIAS_LAIR && me->IsAlive() &&
+        (m_role == ROLE_TANK || m_role == ROLE_MELEE_DPS))
+    {
+        if (Unit* victim = me->GetVictim())
+        {
+            bool const onHer = victim->GetEntry() == PB_ONYXIA_ENTRY &&
+                               !victim->HasAura(PB_ONYXIA_HOVER);
+            bool const whelp = victim->GetEntry() == PB_ONYXIA_WHELP;
+            if ((onHer || whelp) && victim->IsAlive() &&
+                !me->HasInArc(victim, 2.0f * M_PI_F / 3.0f))
+                me->SetInFront(victim);
+        }
+    }
+
     m_updateTimer.Update(diff);
     if (m_updateTimer.Passed())
         m_updateTimer.Reset(PB_UPDATE_INTERVAL);
@@ -9620,6 +13689,11 @@ void PartyBotAI::UpdateAI(uint32 const diff)
             // Swords at 10 against a creature defending at 315 and a raid that missed nearly
             // every swing it took. Everything that is not gear is brought up to level here.
             MakeCharacterCurrentForLevel();
+
+            // The provisions a conjured bot is handed, which a roster member never was: no
+            // Demonic Rune, so a healer's second mana recovery each fight was missing. Only what
+            // is not already carried, so a resummon tops up rather than piles up.
+            StockProvisionConsumables();
 
             me->TeleportTo(m_mapId, m_x, m_y, m_z, m_o);
         }
@@ -9831,6 +13905,12 @@ void PartyBotAI::UpdateAI(uint32 const diff)
     // The interrupts stay, because both cases below are shots that will never leave: nothing to
     // shoot at, or a target inside the minimum range a bow needs. Dropping the autorepeat lets the
     // rotation reach for something it can actually do.
+    //
+    // Above both, and above the casting gate below that returns for as long as a cast runs: a heal
+    // the instance says must never land is stopped by whoever can reach it, own cast or not.
+    if (TryInterruptWatchedHeal())
+        return;
+
     if (me->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
     {
         // And a caster that still has mana. A wand is what a caster does when the bar is empty,
@@ -9846,9 +13926,15 @@ void PartyBotAI::UpdateAI(uint32 const diff)
         // The mana test is the bounded one rather than the bare question, so that a wand KeepBusy
         // deliberately started after its hold ran out is left alone. Asking HasManaWorthCastingWith
         // directly here cancelled exactly the shots the other rule had just decided to take.
-        if (!me->GetVictim() ||
+        Spell const* pRepeat = me->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL);
+        uint32 const repeatId = pRepeat && pRepeat->m_spellInfo ? pRepeat->m_spellInfo->Id : 0;
+        bool const stopRepeat = !me->GetVictim() ||
             (me->GetClass() == CLASS_HUNTER && me->GetCombatDistance(me->GetVictim()) < 8.0f) ||
-            IsWandHeldBackByMana())
+            IsWandHeldBackByMana() ||
+            (IsWeaponRangedShootSpell(repeatId) &&
+             (m_role == ROLE_MELEE_DPS || m_role == ROLE_TANK) && !IsPulling());
+
+        if (stopRepeat)
             me->InterruptSpell(CURRENT_AUTOREPEAT_SPELL, true);
     }
 
@@ -9867,6 +13953,39 @@ void PartyBotAI::UpdateAI(uint32 const diff)
             }
         }
     }
+
+    // A ritual joined for the leader is held for as long as the leader holds it, and no longer.
+    //
+    // PartyBotsCopyGameObjectUse puts the bot on the channel when the player clicks a summoning
+    // ritual, and the channel is a visual with no end of its own: the Blackrock Altar's lasts as
+    // long as nobody moves. A player lets go by walking off or by being hit, and the casting gate
+    // below would otherwise keep this bot standing at the altar through the fight it started.
+    if (Spell* pChannel = me->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+    {
+        ObjectGuid const ritualGuid = pChannel->m_targets.getGOTargetGuid();
+        if (pChannel->IsChannelingVisual() && !ritualGuid.IsEmpty())
+        {
+            Spell const* pLeaderChannel = pLeader->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            bool const leaderHolds = pLeaderChannel &&
+                                     pLeaderChannel->m_targets.getGOTargetGuid() == ritualGuid;
+
+            if (!leaderHolds || me->IsInCombat() || IsGroupInCombat())
+            {
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                         "[BotCombat] ritualdrop bot='%s' left the ritual channel (spell %u): "
+                         "leaderholds=%u combat=%u groupcombat=%u leaderchannel=%u",
+                         me->GetName(), pChannel->m_spellInfo->Id, leaderHolds ? 1 : 0,
+                         me->IsInCombat() ? 1 : 0, IsGroupInCombat() ? 1 : 0,
+                         pLeaderChannel ? pLeaderChannel->m_spellInfo->Id : 0);
+                me->InterruptSpell(CURRENT_CHANNELED_SPELL, true);
+            }
+        }
+    }
+
+    // Ahead of the casting gate below, which would otherwise hold the bot inside its own Hellfire
+    // until the channel or the warlock ran out.
+    if (me->GetClass() == CLASS_WARLOCK)
+        StopUnsafeHellfire();
 
     if (me->IsNonMeleeSpellCasted(false, false, true))
     {
@@ -9933,6 +14052,9 @@ void PartyBotAI::UpdateAI(uint32 const diff)
             UpdateVisualHonorRankBasedOnItems();
         }
 
+        if (TryResurrectGroupMember())
+            return;
+
         if (DrinkAndEat())
         {
             if (me->IsMounted())
@@ -9947,6 +14069,7 @@ void PartyBotAI::UpdateAI(uint32 const diff)
     if (me->GetSheath() == SHEATH_STATE_UNARMED && !me->IsMounted())
         me->SetSheath(SHEATH_STATE_MELEE);
 
+    m_spareStaging = false;
     if (!me->IsInCombat() && !me->IsMounted())
     {
         UpdateOutOfCombatAI();
@@ -9987,6 +14110,8 @@ void PartyBotAI::UpdateAI(uint32 const diff)
         }
     }
 
+    ResupplyForSwarm();
+
     // Ahead of the target pick below, so an order it writes is the one the pick reads this tick.
     InterceptOnSight();
 
@@ -10008,6 +14133,34 @@ void PartyBotAI::UpdateAI(uint32 const diff)
         if (focusFires)
             pDesired = SelectGroupFocusTarget();
 
+        // Except for a caster the focus is immune to. Every spell it has is refused on the target,
+        // and it stands there wanding at nothing: Scholomance's Risen Aberrations take only
+        // physical and holy, and a warlock spent over three minutes of one evening's fights with
+        // one as its victim. It works on something else in the same fight instead, while the
+        // melee carry the focus.
+        if (pDesired && GetRole() == ROLE_RANGE_DPS && IsImmuneToMyDamage(pDesired))
+        {
+            if (pVictim && pVictim != pDesired && IsValidHostileTarget(pVictim) &&
+                IsEngagedWithGroup(pVictim) && !IsImmuneToMyDamage(pVictim) &&
+                !IsProtectedByCrowdControl(pVictim))
+            {
+                pDesired = pVictim;
+            }
+            else if (Unit* pOther = SelectDamageableFocusAlternative(pDesired))
+            {
+                if (IsCombatLogged())
+                {
+                    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                             "[BotCombat] immunefocus bot='%s' left '%s' (guid=%u), immune to its schools, "
+                             "for '%s' (guid=%u hp=%.0f)",
+                             me->GetName(), pDesired->GetName(), pDesired->GetObjectGuid().GetCounter(),
+                             pOther->GetName(), pOther->GetObjectGuid().GetCounter(),
+                             pOther->GetHealthPercent());
+                }
+                pDesired = pOther;
+            }
+        }
+
         // The off-tank's target is the creature it holds, whatever the rest of the group is on.
         float holdFloor = 0.0f;
         if (Creature* pHeld = GetOffTankHold(holdFloor))
@@ -10022,15 +14175,50 @@ void PartyBotAI::UpdateAI(uint32 const diff)
             pVictim->GetObjectGuid() == m_gatherPeelTarget)
             pDesired = nullptr;
 
+        // Ahead of the focus and the hold both, because nobody else is coming for it.
+        if (Unit* pOwn = SelectSelfDefenceAttacker())
+            pDesired = pOwn;
+
+        // In the Lyceum stack the target is whatever has reached the stack, not the group focus.
+        // A target outside it is let go rather than held, because holding it is what made the
+        // melee walk out to it.
+        bool swarmPick = false;
+        bool swarmDropsVictim = false;
+        if (Player* pAnchor = GetSwarmStackAnchor())
+        {
+            if (me->IsInCombat() || pLeader->IsInCombat())
+            {
+                swarmPick = true;
+                pDesired = SelectSwarmTarget(pAnchor, pVictim);
+                swarmDropsVictim = !pDesired && pVictim;
+            }
+        }
+
         // Unlike the rule this replaced, a live target is not a reason to stop looking: the whole
         // point of a focus is that it can move the group onto something else mid-fight, which is
         // what marking a skull is for and what nothing here previously honoured.
-        bool const needsTarget = !pVictim || !IsValidHostileTarget(pVictim);
+        //
+        // Phase 2 melee kill whelps. The raid order stays on her, and honouring it
+        // here yanks them off the pile every tick: AttackStart chases a body the
+        // hold line will not walk to, the next tick points them at another whelp,
+        // and they cross the room without swinging. UpdateOnyxiaFight owns the pile.
+        auto const dropAirborneOnyxia = [&](Unit* unit) -> Unit*
+        {
+            if (!unit || m_role != ROLE_MELEE_DPS || unit->GetEntry() != PB_ONYXIA_ENTRY)
+                return unit;
+            Creature const* ony = unit->ToCreature();
+            if (ony && OnyxiaIsAirborne(ony))
+                return nullptr;
+            return unit;
+        };
+        pDesired = dropAirborneOnyxia(pDesired);
+
+        bool const needsTarget = !pVictim || !IsValidHostileTarget(pVictim) || swarmDropsVictim;
 
         if (needsTarget || (pDesired && pDesired != pVictim))
         {
-            if (!pDesired)
-                pDesired = SelectAttackTarget(pLeader);
+            if (!pDesired && !swarmPick)
+                pDesired = dropAirborneOnyxia(SelectAttackTarget(pLeader));
 
             if (pDesired && pDesired != pVictim)
             {
@@ -10041,7 +14229,7 @@ void PartyBotAI::UpdateAI(uint32 const diff)
                 // target: acquiring one costs nothing while the bot stays put, and it lets a held
                 // caster or hunter work on the mob as it comes in rather than waiting for it to
                 // finish arriving. A held melee bot simply cannot reach yet, which is the wait.
-                if (m_holdPosition)
+                if (IsMovementPinned())
                 {
                     me->Attack(pDesired, true);
                 }
@@ -10090,7 +14278,18 @@ void PartyBotAI::UpdateAI(uint32 const diff)
     // neighbour step, the chase, the follow -- is about where to stand within the fight, and this
     // is about being in the right fight at all. A bot feared down the pyramid stairs has no
     // business choosing a firing position at the bottom of them.
+    RecordLeaderTrail(pLeader);
+
     if (ReturnToHeldGround())
+        return;
+
+    // The out of combat half of the same thing, for a held spot that has to have everybody in it.
+    if (GatherStragglerToHoldLine(pLeader))
+        return;
+
+    // The same reasoning for the Lyceum stack, and ahead of the sight steps below as well: every
+    // member is inside ten yards of every other there, so nobody needs to walk anywhere to see.
+    if (KeepSwarmStack())
         return;
 
     // Ahead of the hold, and deliberately not subject to it. A hold means do not close on the mob
@@ -10130,10 +14329,21 @@ void PartyBotAI::UpdateAI(uint32 const diff)
     if (AvoidUnpulledNeighbours())
         return;
 
+    // Across a trap field the follow below is replaced rather than merely refused. See
+    // FollowLeaderTrail.
+    // Onyxia in combat owns the feet. A melee bot whose whelp just died followed
+    // the leader across the platform into the north whelp pit and died there
+    // with no target.
+    Creature* onyxiaNow = FindOnyxia();
+    bool const onyxiaFight = onyxiaNow && onyxiaNow->IsAlive() && onyxiaNow->IsInCombat() &&
+        onyxiaNow->GetMapId() == me->GetMapId();
+    if (!pVictim && !onyxiaFight && FollowLeaderTrail(pLeader))
+        return;
+
     // Both branches below exist to close a distance, by chasing a target or by trailing the leader,
     // and closing distances is the one thing a held bot must not do. Skipping the pair of them is
     // the whole of what the hold enforces; the combat rotation underneath carries on as normal.
-    if (!me->IsMoving() && !m_holdPosition)
+    if (!me->IsMoving() && !IsMovementPinned() && !m_spareStaging)
     {
         if (!pVictim)
         {
@@ -10143,7 +14353,8 @@ void PartyBotAI::UpdateAI(uint32 const diff)
             // the same place, and nothing here ever connected being unable to reach a heal
             // target to doing something about it. A tank that charges ahead pulls that gap open
             // by itself, and the healer used to just stand still and watch.
-            Unit* pOutOfReach = (m_role == ROLE_HEALER) ? SelectHealTargetOutOfReach() : nullptr;
+            Unit* pOutOfReach = (m_role == ROLE_HEALER && !GetSwarmStackAnchor())
+                                ? SelectHealTargetOutOfReach() : nullptr;
             Unit const* pFollowing = GetCurrentFollowTarget();
 
             if (pOutOfReach)
@@ -10189,7 +14400,7 @@ void PartyBotAI::UpdateAI(uint32 const diff)
             // Testing the target and not merely the generator type, because a healer coming back
             // from a reposition is still following, just following the wrong unit, and a bare
             // type check leaves it trailing whoever it went to help for the rest of the fight.
-            else if (pFollowing != pLeader)
+            else if (!onyxiaFight && pFollowing != pLeader)
             {
                 float slotDistance, slotAngle;
                 GetSafeFormationSlot(pLeader, slotDistance, slotAngle);
@@ -10211,7 +14422,23 @@ void PartyBotAI::UpdateAI(uint32 const diff)
                 AttackStart(pVictim))
                 return;
 
-            switch (me->GetMotionMaster()->GetCurrentMovementGeneratorType())
+            // Her flank is a point recomputed every tick, not a chase that settles on her rear
+            // (the tail) or her front (the breath). On the ground the main tank does not chase:
+            // OnyxiaStepTankNorth strafes him along her hitbox to the north side.
+            // A phase 3 whelp is the same: DPS stay on the flank and AoE the pile, they do not
+            // chase one whelp across the room. The offtank chases until he is standing on it.
+            if (HoldForWarderNova())
+            {
+                // Stepped outside the nova, or held still until it has gone off.
+            }
+            else if (OnyxiaOwnsFeet(pVictim))
+            {
+                // A chase already in progress would walk them off the flank the slot
+                // is about to put them on. Idle it; UpdateOnyxiaFight issues the point.
+                if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE)
+                    me->GetMotionMaster()->MoveIdle();
+            }
+            else switch (me->GetMotionMaster()->GetCurrentMovementGeneratorType())
             {
                 case IDLE_MOTION_TYPE:
                 case FOLLOW_MOTION_TYPE:
@@ -10220,6 +14447,10 @@ void PartyBotAI::UpdateAI(uint32 const diff)
             }
         }
     }
+
+    // Before the pet and before the rotation. A pet sent at her while the gate is closed is
+    // the pull, and the flag has to exist before UpdatePetCombat reads it.
+    RefreshOnyxiaDamageHold();
 
     // Before the rotation, and outside the in-combat branch, because a pet is the one thing a bot
     // owns that keeps working while the bot itself is busy casting.
@@ -10296,6 +14527,9 @@ void PartyBotAI::UpdateOutOfCombatAI()
     // rule that only ran in combat would never be asked.
     PB_BAIL_IF(StepOutOfGroundHazard(), "groundhazard");
 
+    // Out of combat is when an assassin is still waiting in stealth, so this is where it is found.
+    PB_BAIL_IF(RevealStealthedEnemy(), "flare");
+
     // A feigned hunter is out of combat by definition, so this is where the second half of the
     // trap sequence lands. It has to come before everything below, all of which would read the
     // hunter as idle and send it off to buff, drink or walk back to the group while the fight it
@@ -10304,21 +14538,24 @@ void PartyBotAI::UpdateOutOfCombatAI()
 
     if (!IsInDuel())
     {
-        if (m_resurrectionSpell)
-            if (Player* pTarget = SelectResurrectionTarget(m_resurrectionSpell))
-                if (CanTryToCastSpell(pTarget, m_resurrectionSpell))
-                    if (DoCastSpell(pTarget, m_resurrectionSpell) == SPELL_CAST_OK)
-                        return;
+        if (TryResurrectGroupMember())
+            return;
 
         PB_BAIL_IF(m_role != ROLE_TANK && me->GetVictim() && CrowdControlMarkedTargets(), "ccmarked");
     }
 
     PB_BAIL_IF(CheckForDispelTargets(), "dispel");
 
+    // Ahead of the consumables: Drakkisath's warlock spent the pull's first four ticks at an elixir.
+    PB_BAIL_IF(!IsInDuel() && IsGroupInCombat() && HoldSpareUnderControl(), "sparecontrol");
+    PB_BAIL_IF(StageForSpareControl(), "sparestage");
+
     // Elixirs, scrolls and weapon stones, below the class rotations because those hold the buffs
     // the rest of the group depends on and above nothing that matters: a bot with a full set of
     // consumables already up falls straight through this.
-    PB_BAIL_IF(UseProvisionConsumables(), "consumables");
+    // Never while the group fights. A use that fails still reads as used, so an elixir the bot
+    // could not drink held every healer here, out of combat and silent, while both tanks died.
+    PB_BAIL_IF(!IsGroupInCombat() && UseProvisionConsumables(), "consumables");
 
     // Somebody hurt outranks somebody unbuffed. The shaman rotation already learned this against
     // totems; nothing had taught it to the buff chain, and the priest was logged casting Power
@@ -10520,7 +14757,7 @@ void PartyBotAI::LogCombatTick() const
                  "[BotCombat] tick bot='%s' role=%s class=%u lvl=%u hp=%.0f pw=%u victim='%s' "
                  "vguid=%u vhp=%.0f vdist=%.1f melee=%u autorepeat=%u casting=%u moving=%u moved=%.1f "
                  "pos=%.1f %.1f mgen=%u buffing=%u gate=%s "
-                 "holding=%u cp=%u cpmine=%u front=%u stealth=%u gcd=%u ttl=%.1f dmg=%u",
+                 "holding=%u cp=%u cpmine=%u front=%u behind=%u stance=%u stealth=%u gcd=%u ttl=%.1f dmg=%u",
                  me->GetName(), GetRoleName(m_role), uint32(me->GetClass()), me->GetLevel(),
                  me->GetHealthPercent(), power,
                  pVictim ? pVictim->GetName() : "none",
@@ -10550,6 +14787,8 @@ void PartyBotAI::LogCombatTick() const
                  uint32(m_holdPosition ? 1 : 0),
                  comboPoints, uint32(comboOnVictim ? 1 : 0),
                  uint32(m_chasingInFront ? 1 : 0),
+                 uint32(pVictim && me->IsBehindTarget(pVictim) ? 1 : 0),
+                 uint32(me->GetShapeshiftForm()),
                  uint32(me->HasAuraType(SPELL_AURA_MOD_STEALTH) ? 1 : 0),
                  gcd, EstimateSecondsToLive(pVictim), me->TakeDamageTally());
         return;
@@ -10669,10 +14908,47 @@ void PartyBotAI::LogCombatTick() const
              me->TakeHealingTally(), me->TakeDamageTally());
 }
 
+void PartyBotAI::RunClassRotation()
+{
+    switch (me->GetClass())
+    {
+        case CLASS_PALADIN:
+            UpdateInCombatAI_Paladin();
+            break;
+        case CLASS_SHAMAN:
+            UpdateInCombatAI_Shaman();
+            break;
+        case CLASS_HUNTER:
+            UpdateInCombatAI_Hunter();
+            break;
+        case CLASS_MAGE:
+            UpdateInCombatAI_Mage();
+            break;
+        case CLASS_PRIEST:
+            UpdateInCombatAI_Priest();
+            break;
+        case CLASS_WARLOCK:
+            UpdateInCombatAI_Warlock();
+            break;
+        case CLASS_WARRIOR:
+            UpdateInCombatAI_Warrior();
+            break;
+        case CLASS_ROGUE:
+            UpdateInCombatAI_Rogue();
+            break;
+        case CLASS_DRUID:
+            UpdateInCombatAI_Druid();
+            break;
+    }
+}
+
 void PartyBotAI::UpdateInCombatAI()
 {
     if (IsCombatLogged())
         LogCombatTick();
+
+    // Otherwise the tick line reports whichever gate last bailed, however many ticks ago.
+    m_lastBailGate = "none";
 
     // Before every branch below, and deliberately not inside any of them. The estimate is built
     // from a difference between consecutive looks at the target, so it is only as good as the
@@ -10684,6 +14960,12 @@ void PartyBotAI::UpdateInCombatAI()
     // this tick is still swinging.
     if (Unit* pVictim = me->GetVictim())
         HoldOpeningSwings(pVictim);
+
+    // Onyxia places the whole raid from one plan, and her deep breath and her cones outrank
+    // everything below: a heal kept in flight while standing in the lane is a dead healer. True
+    // only while this bot is walking somewhere the plan sent it; standing on its spot it falls
+    // through to the rest of the tick and fights. See PartyBotOnyxia.cpp.
+    PB_BAIL_IF(UpdateOnyxiaFight(), "onyxia");
 
     // Before the interrupt, because both want to take the cast away from this bot and this one has
     // a deadline: a speculative heal has to be kept or dropped in the last half second before it
@@ -10698,6 +14980,10 @@ void PartyBotAI::UpdateInCombatAI()
     // no attacker attached to it is neither, and the bot is taking it while every other rule
     // reports that nothing is wrong.
     PB_BAIL_IF(StepOutOfGroundHazard(), "groundhazard");
+
+    // The same answer to a circle round an ally rather than a patch of floor. See
+    // SpreadFromMarkedAlly.
+    PB_BAIL_IF(SpreadFromMarkedAlly(), "spread");
 
     // Before the rotation, because standing in the swing radius of something that has been frozen
     // in place specifically to get it off this bot is free damage taken, and every tick spent
@@ -10727,13 +15013,64 @@ void PartyBotAI::UpdateInCombatAI()
     // half thousand health that lands because nobody looked costs the attempt.
     PB_BAIL_IF(InterruptHostileCasters(), "interrupt");
 
+    // The tank's own answer to the breath, ahead of everybody else's: point it away and nobody has
+    // to walk out of it.
+    PB_BAIL_IF(TurnConeAwayFromGroup(), "coneturn");
+
+    PB_BAIL_IF(HoldForWarderNova(), "wardernova");
+    PB_BAIL_IF(PullWarderClearOfGroup(), "wardertank");
+
+    // A spare control that can go out from where the bot stands goes ahead of the cone walk. Behind
+    // it, Drakkisath's warlock spent six seconds stepping round the breath with a guard on the
+    // healers, and the walk left it at thirty eight yards from the guard.
+    m_spareCastOnly = true;
+    bool const spareCastNow = HoldSpareUnderControl();
+    m_spareCastOnly = false;
+    PB_BAIL_IF(spareCastNow, "sparecontrol");
+
+    // Under the interrupt for the reason the cover step is: taking the cast away beats dodging
+    // it. Ahead of everything else, because a breath lands on whoever is in front however good
+    // the rest of the tick was going to be.
+    PB_BAIL_IF(StayOutOfFrontalCone(), "frontalcone");
+
+    // A spare the instance wants held, by whoever's class it names. Ahead of the rotations, because
+    // a guard loose on the healers for one global cooldown is a Mortal Strike on one of them.
+    PB_BAIL_IF(HoldSpareUnderControl(), "sparecontrol");
+
+    // A stealthed assassin found by the hunter, and a runner stopped by whoever can snare it.
+    // Both cost one global cooldown and both save a second pack.
+    PB_BAIL_IF(RevealStealthedEnemy(), "flare");
+    PB_BAIL_IF(StopFleeingEnemy(), "runner");
+
+    // Into reach of a healer whose next heal this bot is covering, before it is due.
+    PB_BAIL_IF(UpdateHealGuard(), "healguard");
+
     // Below the interrupt, which is half of the off-tank's job and spends the same tick.
     PB_BAIL_IF(UpdateOffTankHold(), "offtank");
 
     // Then the potion, below the interrupt because a Healing Wave landing is worse than a tick of
     // drinking, and above the rotations because by the time a healer is empty the casts the potion
-    // was going to buy have already been missed.
-    PB_BAIL_IF(TryUseRestorePotion(), "potion");
+    // was going to buy have already been missed. Fire protection goes first on the two Onyxia
+    // phases the guide names, and yields when health is already in health-potion range.
+    PB_BAIL_IF(TryOnyxiaFireProtection(), "firepot");
+    // Greater Fire Protection shares the two minute potion cooldown. Phase 2
+    // mana pots at 30 percent mana were drunk through the hover, and the
+    // breath found the cooldown spent. Health under 25 percent still drinks.
+    // The fire pot is the one that has to be ready.
+    Creature* onyxiaForPot = FindOnyxia();
+    bool const saveFirePot = onyxiaForPot && onyxiaForPot->IsInCombat() &&
+        OnyxiaIsAirborne(onyxiaForPot) && !me->HasAura(BOT_SPELL_GREATER_FIRE_PROTECTION);
+    PB_BAIL_IF(saveFirePot
+                   ? (me->GetHealthPercent() < 25.0f && TryUseRestorePotion(25.0f, 0.0f))
+                   : (IsInSwarmArea() ? TryUseRestorePotion(PB_SWARM_POTION_HEALTH_PERCENT,
+                                                            PB_SWARM_POTION_MANA_PERCENT)
+                                      : TryUseRestorePotion()),
+               "potion");
+
+    // A healthstone, mana gem or rune, on the separate three minute cooldown. Below the potion so a
+    // bot in real trouble spends the faster potion first, but still ahead of the rotation so the
+    // recovery lands before the casts it was meant to pay for are missed.
+    PB_BAIL_IF(TryUseRecoveryStone(), "stone");
 
     // The tank's taunt, ahead of the collecting below rather than after it.
     //
@@ -10777,6 +15114,111 @@ void PartyBotAI::UpdateInCombatAI()
             // attacker and switched to it, dropping whatever it had - including a skull the group
             // was told to kill. A loose add is a reason to taunt, which costs nothing and keeps the
             // current target; it is not a reason to abandon the mob already being held.
+            // A boss whose tactics want a second tank on its threat list, for the moment its victim
+            // is taken out of the fight. Drakkisath's Conflagration confuses the tank it lands on,
+            // and the boss then turns on whoever is next: a healer, unless another tank is there.
+            //
+            // So a spare tank stands on the boss rather than idling, and when the holder carries
+            // the spread aura it takes the boss outright. The taunt rule below refuses to take a
+            // mob off another tank, which is right every other time and wrong this once.
+            //
+            // Not the tank holding a guard: its guard is its whole job while it lives. Covering the
+            // boss from it left the guard loose on the casters.
+            if (m_tactics && !GetLooseSpareHold())
+            {
+                std::list<Unit*> enemies;
+                me->GetEnemyListInRadiusAround(me, PB_FLEEING_SCAN, enemies);
+                for (Unit* pEnemy : enemies)
+                {
+                    Creature* pWanted = pEnemy ? pEnemy->ToCreature() : nullptr;
+                    if (!pWanted || !pWanted->IsAlive() || !pWanted->IsInCombat() ||
+                        !m_tactics->IsSecondOnThreatWanted(pWanted->GetEntry()))
+                        continue;
+
+                    Unit* pHolder = pWanted->GetVictim();
+
+                    // Holding it means hitting it. A tank that has the boss on it while it swings
+                    // at a guard tanks both and gains nothing on the boss: the opening of one
+                    // Drakkisath attempt had the tank at thirty percent in fifteen seconds that
+                    // way. The guard goes to the other tank, whose collecting picks it up loose.
+                    if (pHolder == me)
+                    {
+                        if (pVictim != pWanted)
+                        {
+                            if (IsCombatLogged())
+                                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                                         "[BotCombat] bosstank bot='%s' turned onto '%s' (hp=%.0f), "
+                                         "which is on it, from '%s'",
+                                         me->GetName(), pWanted->GetName(),
+                                         pWanted->GetHealthPercent(),
+                                         pVictim ? pVictim->GetName() : "nothing");
+                            me->AttackStop(true);
+                            AttackStart(pWanted);
+                            pVictim = pWanted;
+                        }
+                        break;
+                    }
+
+                    bool const holderOut = pHolder && SpreadRadiusCarriedBy(pHolder) > 0.0f;
+
+                    // On somebody who is not a tank, or a tank that has gone, and nobody is
+                    // deciding to fix it: the tank with the most threat on it takes it, whatever
+                    // it is holding. A tank holding a guard is not a reason to leave the general
+                    // on the healers.
+                    Player const* pHolderPlayer = pHolder ? pHolder->ToPlayer() : nullptr;
+                    // The guard's tank covered the boss through a Conflagration and is still
+                    // holding both: the main tank, back on its feet, takes the boss home.
+                    bool const holderCovering = pHolderPlayer && !holderOut &&
+                                                pHolderPlayer == GetSpareOffTank() &&
+                                                GetGroupMainTank() == me &&
+                                                SpreadRadiusCarriedBy(me) <= 0.0f;
+                    bool const holderIsTank = pHolderPlayer && !holderOut && !holderCovering &&
+                                              GetEffectiveRole(pHolderPlayer) == ROLE_TANK;
+                    bool const loose = holderCovering || (!holderIsTank && IsBossTankFor(pWanted));
+
+                    if (pVictim && !holderOut && !loose)
+                        break;
+
+                    if (pVictim != pWanted)
+                    {
+                        if (IsCombatLogged())
+                            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                                     "[BotCombat] bosstank bot='%s' took '%s' (hp=%.0f) off '%s' "
+                                     "from '%s': holderout=%u holdertank=%u",
+                                     me->GetName(), pWanted->GetName(),
+                                     pWanted->GetHealthPercent(),
+                                     pHolder ? pHolder->GetName() : "nobody",
+                                     pVictim ? pVictim->GetName() : "nothing",
+                                     holderOut ? 1 : 0, holderIsTank ? 1 : 0);
+                        me->AttackStop(true);
+                        AttackStart(pWanted);
+                        pVictim = pWanted;
+                    }
+
+                    if (holderOut || !holderIsTank)
+                    {
+                        for (const auto& pSpellEntry : m_spellListTaunt)
+                        {
+                            if (CanTryToCastSpell(pWanted, pSpellEntry) &&
+                                DoCastSpell(pWanted, pSpellEntry) == SPELL_CAST_OK)
+                            {
+                                if (IsCombatLogged())
+                                    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                                             "[BotCombat] secondtank bot='%s' taunted '%s' off "
+                                             "'%s', who %s",
+                                             me->GetName(), pWanted->GetName(),
+                                             pHolder ? pHolder->GetName() : "nobody",
+                                             holderOut ? "carries a spread aura" :
+                                             holderCovering ? "was covering from its guard"
+                                                            : "is not a tank");
+                                return;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+
             if (!pVictim)
             {
                 if (pVictim = SelectPartyAttackTarget())
@@ -10831,6 +15273,10 @@ void PartyBotAI::UpdateInCombatAI()
     // other role keeps it here: they have no healing for it to displace.
     PB_BAIL_IF(m_role != ROLE_HEALER && CheckForDispelTargets(), "dispel");
 
+    // Except a charmed member, which outranks a heal for every role: until it is freed it is a
+    // member short and an enemy extra, and the healer is usually the one it is hitting.
+    PB_BAIL_IF(FreeDominatedMember(), "freecharm");
+
     // Behind the interrupt, which is the better answer to the same cast, and ahead of everything
     // that would rather stand still. See TakeCoverFromCast.
     PB_BAIL_IF(TakeCoverFromCast(), "takecover");
@@ -10849,42 +15295,14 @@ void PartyBotAI::UpdateInCombatAI()
     // backout because something already swinging at this bot is the more urgent of the two, and
     // ahead of every rotation for the same reason that one is: a cast made from inside a twenty
     // yard area effect is a cast paid for twice.
+    PB_BAIL_IF(HoldHealerSpot(), "healerspot");
     PB_BAIL_IF(HoldTacticalStandoff(), "standoff");
 
     // Past every gate, so whatever the rotation decides from here is a decision rather than a
     // tick somebody else took. The stall report at the end of UpdateAI reads this.
     m_rotationRan = true;
 
-    switch (me->GetClass())
-    {
-        case CLASS_PALADIN:
-            UpdateInCombatAI_Paladin();
-            break;
-        case CLASS_SHAMAN:
-            UpdateInCombatAI_Shaman();
-            break;
-        case CLASS_HUNTER:
-            UpdateInCombatAI_Hunter();
-            break;
-        case CLASS_MAGE:
-            UpdateInCombatAI_Mage();
-            break;
-        case CLASS_PRIEST:
-            UpdateInCombatAI_Priest();
-            break;
-        case CLASS_WARLOCK:
-            UpdateInCombatAI_Warlock();
-            break;
-        case CLASS_WARRIOR:
-            UpdateInCombatAI_Warrior();
-            break;
-        case CLASS_ROGUE:
-            UpdateInCombatAI_Rogue();
-            break;
-        case CLASS_DRUID:
-            UpdateInCombatAI_Druid();
-            break;
-    }
+    RunClassRotation();
 
     if (me->GetVictim())
         UseTrinketEffects();
@@ -10989,13 +15407,17 @@ bool PartyBotAI::CheckForDispelTargets()
                     }
                 }
             }
-            if (m_spells.priest.pAbolishDisease)
+            SpellEntry const* pDiseaseSpell = m_spells.priest.pAbolishDisease ?
+                m_spells.priest.pAbolishDisease :
+                m_spells.priest.pCureDisease;
+
+            if (pDiseaseSpell)
             {
-                if (Unit* pFriend = SelectDispelTarget(m_spells.priest.pAbolishDisease))
+                if (Unit* pFriend = SelectDispelTarget(pDiseaseSpell))
                 {
-                    if (CanTryToCastSpell(pFriend, m_spells.priest.pAbolishDisease))
+                    if (CanTryToCastSpell(pFriend, pDiseaseSpell))
                     {
-                        if (DoCastSpell(pFriend, m_spells.priest.pAbolishDisease) == SPELL_CAST_OK)
+                        if (DoCastSpell(pFriend, pDiseaseSpell) == SPELL_CAST_OK)
                             return true;
                     }
                 }
@@ -11036,6 +15458,25 @@ bool PartyBotAI::CheckForDispelTargets()
     }
 
     return false;
+}
+
+bool PartyBotAI::FreeDominatedMember()
+{
+    if (me->GetShapeshiftForm() != FORM_NONE)
+        return false;
+
+    SpellEntry const* pSpellEntry = nullptr;
+    if (me->GetClass() == CLASS_PRIEST)
+        pSpellEntry = m_spells.priest.pDispelMagic;
+    else if (me->GetClass() == CLASS_SHAMAN)
+        pSpellEntry = m_spells.shaman.pPurge;
+
+    if (!pSpellEntry)
+        return false;
+
+    Player* pDominated = SelectDominatedMember(pSpellEntry);
+    return pDominated && CanTryToCastSpell(pDominated, pSpellEntry) &&
+           DoCastSpell(pDominated, pSpellEntry) == SPELL_CAST_OK;
 }
 
 void PartyBotAI::UpdateOutOfCombatAI_Paladin()
@@ -11094,15 +15535,28 @@ void PartyBotAI::UpdateInCombatAI_Paladin()
 
     if (Unit* pFriend = me->FindLowestHpFriendlyUnit(30.0f, 70, true, me))
     {
+        // Protection and Sacrifice are both answers to somebody being hit who should not be, and
+        // neither is an answer for the tank: Protection stops it attacking and drops the boss,
+        // Sacrifice hands the paladin a share of the boss's swings. At seventy percent on
+        // anybody, Protection went out on casters who were in no danger and spent the Forbearance
+        // the next real emergency needed.
+        bool const beingHit = !pFriend->GetAttackers().empty();
+        bool const friendIsTank = pFriend->IsPlayer() &&
+           (GetEffectiveRole(static_cast<Player const*>(pFriend)) == ROLE_TANK || pFriend == GetGroupMainTank());
+
         if (m_spells.paladin.pBlessingOfProtection &&
-           !IsPhysicalDamageClass(pFriend->GetClass()) &&
+            beingHit && !friendIsTank &&
+            pFriend->GetHealthPercent() < PB_PALADIN_PROTECTION_HEALTH &&
             CanTryToCastSpell(pFriend, m_spells.paladin.pBlessingOfProtection))
         {
             if (DoCastSpell(pFriend, m_spells.paladin.pBlessingOfProtection) == SPELL_CAST_OK)
                 return;
         }
         if (m_spells.paladin.pBlessingOfSacrifice &&
+            beingHit && !friendIsTank &&
+            m_role != ROLE_TANK &&
            (me->GetHealthPercent() > 80.0f) &&
+            pFriend->GetHealthPercent() < 50.0f &&
             CanTryToCastSpell(pFriend, m_spells.paladin.pBlessingOfSacrifice))
         {
             if (DoCastSpell(pFriend, m_spells.paladin.pBlessingOfSacrifice) == SPELL_CAST_OK)
@@ -11141,9 +15595,10 @@ void PartyBotAI::UpdateInCombatAI_Paladin()
 
     if (GetRole() == ROLE_HEALER)
     {
-        if (m_spells.paladin.pHolyShock &&
-            me->GetHealthPercent() < 50.0f &&
-            CanTryToCastSpell(me, m_spells.paladin.pHolyShock))
+        // Holy Shock is the paladin's only instant heal, and it was only ever cast on the paladin.
+        // Divine Favor goes with whatever answers the emergency, so the heal that has to land
+        // also lands big.
+        if (Unit* pEmergency = SelectHealTarget(CB_HEAL_EMERGENCY_PERCENT, CB_HEAL_EMERGENCY_PERCENT))
         {
             if (m_spells.paladin.pDivineFavor &&
                 CanTryToCastSpell(me, m_spells.paladin.pDivineFavor))
@@ -11151,11 +15606,21 @@ void PartyBotAI::UpdateInCombatAI_Paladin()
                 DoCastSpell(me, m_spells.paladin.pDivineFavor);
             }
 
-            if (DoCastSpell(me, m_spells.paladin.pHolyShock) == SPELL_CAST_OK)
+            if (m_spells.paladin.pHolyShock &&
+                CanTryToCastSpell(pEmergency, m_spells.paladin.pHolyShock))
+            {
+                if (DoCastSpell(pEmergency, m_spells.paladin.pHolyShock) == SPELL_CAST_OK)
+                    return;
+            }
+
+            if (HealInjuredTargetDirect(pEmergency))
                 return;
         }
 
         if (FindAndHealInjuredAlly(80.0f, 90.0f))
+            return;
+
+        if (TryBlessingOfFreedom())
             return;
 
         if (FindAndPreHealTarget())
@@ -11171,19 +15636,28 @@ void PartyBotAI::UpdateInCombatAI_Paladin()
                 return;
         }
 
-        bool const hasSeal = m_spells.paladin.pSeal && me->HasAura(m_spells.paladin.pSeal->Id);
+        // The seal to be standing in: a debuff seal while its Judgement is due, the damage seal
+        // the rest of the time. Seals replace one another, so putting up the one wanted is all
+        // the switching there is.
+        Unit* const pSealVictim = me->GetVictim();
+        SpellEntry const* const pDebuffSeal = SelectJudgementDebuffSeal(pSealVictim);
+        SpellEntry const* const pWantedSeal = pDebuffSeal ? pDebuffSeal : m_spells.paladin.pSeal;
+        bool const hasSeal = pWantedSeal && me->HasAura(pWantedSeal->Id);
 
         if (!hasSeal &&
-            m_spells.paladin.pSeal &&
-            CanTryToCastSpell(me, m_spells.paladin.pSeal))
+            pWantedSeal &&
+            CanTryToCastSpell(me, pWantedSeal))
         {
-            me->CastSpell(me, m_spells.paladin.pSeal, false);
+            if (DoCastSpell(me, pWantedSeal) == SPELL_CAST_OK && pDebuffSeal)
+                return;
         }
 
         if (Unit* pVictim = me->GetVictim())
         {
+            // A debuff seal is judged whatever the mana, because leaving the debuff off is the
+            // whole cost of having put the seal up.
             if (hasSeal && m_spells.paladin.pJudgement &&
-               (me->GetPowerPercent(POWER_MANA) > 30.0f) &&
+               (pDebuffSeal || me->GetPowerPercent(POWER_MANA) > 30.0f) &&
                 CanTryToCastSpell(pVictim, m_spells.paladin.pJudgement))
             {
                 if (DoCastSpell(pVictim, m_spells.paladin.pJudgement) == SPELL_CAST_OK)
@@ -11204,9 +15678,14 @@ void PartyBotAI::UpdateInCombatAI_Paladin()
                 if (DoCastSpell(pVictim, m_spells.paladin.pHammerOfWrath) == SPELL_CAST_OK)
                     return;
             }
+            // A tank's best tool for holding a pack, and it was held back until three mobs were
+            // already beating on the paladin -- which for a tank is the pack it had failed to hold.
+            // Counted as engaged enemies in reach rather than as attackers, since what matters is
+            // what Consecration hits, not what is currently swinging.
             if (m_spells.paladin.pConsecration &&
                 !IsBreakableCrowdControlInRange(PB_AOE_CC_SAFETY_RADIUS) &&
-               (GetAttackersInRangeCount(10.0f) > 2) &&
+                CountEngagedEnemiesNear(me, 8.0f) >= (m_role == ROLE_TANK ? 2u : 3u) &&
+                me->GetPowerPercent(POWER_MANA) > (m_role == ROLE_TANK ? 20.0f : 40.0f) &&
                 CanTryToCastSpell(me, m_spells.paladin.pConsecration))
             {
                 if (DoCastSpell(me, m_spells.paladin.pConsecration) == SPELL_CAST_OK)
@@ -11249,13 +15728,8 @@ void PartyBotAI::UpdateInCombatAI_Paladin()
         }
     }
 
-    if (m_spells.paladin.pBlessingOfFreedom &&
-       (me->HasUnitState(UNIT_STATE_ROOT) || me->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)) &&
-        CanTryToCastSpell(me, m_spells.paladin.pBlessingOfFreedom))
-    {
-        if (DoCastSpell(me, m_spells.paladin.pBlessingOfFreedom) == SPELL_CAST_OK)
-            return;
-    }
+    if (TryBlessingOfFreedom())
+        return;
 
     if (GetRole() != ROLE_HEALER &&
         me->GetHealthPercent() < 30.0f)
@@ -11289,30 +15763,95 @@ void PartyBotAI::UpdateOutOfCombatAI_Shaman()
 
         UpdateInCombatAI_Shaman();
     }
+    // The long utility totems, laid where the group has stopped for a pull so that the fight
+    // opens with them already standing instead of four globals into it. Last in this function,
+    // so buffs and heals still come first, and only ever reached at the bar DrinkAndEat has
+    // already topped up.
+    else if (IsSettledBeforePull() && SummonShamanTotems(true))
+        return;
+}
+
+// There is no "about to pull" signal from a human leader, so this asks for the nearest two
+// things to one, and both: stillness, and intent. The leader has stood still close by for a few
+// seconds, and either the group has been told to hold, or the leader, inside an instance, has a
+// live hostile creature selected that is not fighting anybody yet. Conservative on purpose: a
+// group stood around between pulls with nothing selected lays nothing.
+bool PartyBotAI::IsSettledBeforePull()
+{
+    Player* pLeader = GetPartyLeader();
+    if (!pLeader || pLeader == me || !pLeader->IsAlive() || pLeader->IsInCombat() ||
+        pLeader->IsMoving() || me->IsMoving() || !me->IsWithinDistInMap(pLeader, PB_PREPULL_LEADER_RANGE))
+    {
+        m_leaderStillSince = 0;
+        return false;
+    }
+
+    uint32 const now = WorldTimer::getMSTime();
+    if (!m_leaderStillSince)
+        m_leaderStillSince = now;
+
+    if (WorldTimer::getMSTimeDiff(m_leaderStillSince, now) < PB_PREPULL_SETTLE_MS)
+        return false;
+
+    if (m_holdPosition)
+        return true;
+
+    if (!me->GetMap()->IsDungeon())
+        return false;
+
+    Creature const* pSelected = pLeader->GetSelectedCreature();
+    return pSelected && pSelected->IsAlive() && !pSelected->IsInCombat() &&
+           pSelected->IsHostileTo(me) && me->IsValidAttackTarget(pSelected) &&
+           pLeader->IsWithinDist(pSelected, PB_PREPULL_TARGET_RANGE);
 }
 
 void PartyBotAI::UpdateInCombatAI_Shaman()
 {
     AbandonFillerForHealing();
 
+    // The party's bar as well as the shaman's own, because the totem refills everyone in reach and
+    // a shaman whose casters are all at a third has as good a reason as one at a third itself.
+    // Averaged over at least two, so a lone priest at the edge of a long fight is not the whole
+    // case. The water slot it takes is filled again by SummonShamanTotems once the twelve seconds
+    // are up, which is Mana Spring back wherever anyone in reach still uses mana.
+    uint32 partyManaUsers = 0;
+    float const partyMana = m_spells.shaman.pManaTideTotem ? GetPartyManaPercent(&partyManaUsers) : 100.0f;
     if (m_spells.shaman.pManaTideTotem &&
-       (me->GetPowerPercent(POWER_MANA) < 50.0f) &&
+       (me->GetPowerPercent(POWER_MANA) < PB_SHAMAN_MANA_TIDE_SELF ||
+        (partyManaUsers >= 2 && partyMana < PB_SHAMAN_MANA_TIDE_PARTY)) &&
         CanTryToCastSpell(me, m_spells.shaman.pManaTideTotem))
     {
         if (DoCastSpell(me, m_spells.shaman.pManaTideTotem) == SPELL_CAST_OK)
+        {
+            m_totemSwappedIn[TOTEM_SLOT_WATER] = false;
+            m_totemDroppedAt[TOTEM_SLOT_WATER] = WorldTimer::getMSTime();
+
+            if (IsCombatLogged())
+            {
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                         "[BotCombat] totem bot='%s' manatide self=%.0f party=%.0f over %u",
+                         me->GetName(), me->GetPowerPercent(POWER_MANA), partyMana, partyManaUsers);
+            }
             return;
+        }
     }
 
     if (GetRole() != ROLE_HEALER)
     {
         if (Unit* pVictim = me->GetVictim())
         {
+            // A melee shaman casting anything with a cast time stops swinging for it, and the
+            // swing with Windfury behind it is most of an enhancement shaman's damage. So the cast
+            // spells below are for a ranged shaman or one that cannot reach.
+            bool const casting = GetRole() == ROLE_RANGE_DPS || !me->CanReachWithMeleeAutoAttack(pVictim);
+            float const mana = me->GetPowerPercent(POWER_MANA);
+
             if (m_spells.shaman.pElementalMastery &&
+                casting &&
                 me->GetAttackers().empty() &&
                 CanTryToCastSpell(me, m_spells.shaman.pElementalMastery))
             {
-                if (DoCastSpell(me, m_spells.shaman.pElementalMastery) == SPELL_CAST_OK)
-                    return;
+                DoCastSpell(me, m_spells.shaman.pElementalMastery);
             }
 
             if (m_spells.shaman.pEarthShock &&
@@ -11338,7 +15877,19 @@ void PartyBotAI::UpdateInCombatAI_Shaman()
                     return;
             }
 
+            // Ahead of the filler. Every cast below succeeds for as long as there is mana and each
+            // returned on success, so the totems at the bottom of this function were reached only
+            // by a shaman with nothing to cast: an elemental shaman with a full bar laid none all
+            // fight. A tick with every slot already right casts nothing and falls through.
+            if (SummonShamanTotems())
+                return;
+
+            // Chain Lightning is the best damage per cast second the shaman has and among the worst
+            // per point of mana, so it goes out where its extra jumps land or the bar can pay.
             if (m_spells.shaman.pChainLightning &&
+                casting &&
+               (mana > PB_SHAMAN_CHAIN_LIGHTNING_MANA || CountEngagedEnemiesNear(pVictim, 10.0f) >= 2) &&
+               !IsBreakableCrowdControlInRange(PB_AOE_CC_SAFETY_RADIUS, pVictim) &&
                 CanTryToCastSpell(pVictim, m_spells.shaman.pChainLightning))
             {
                 if (DoCastSpell(pVictim, m_spells.shaman.pChainLightning) == SPELL_CAST_OK)
@@ -11354,9 +15905,21 @@ void PartyBotAI::UpdateInCombatAI_Shaman()
             }
 
             if (m_spells.shaman.pFlameShock &&
+                IsWorthDotting(pVictim, m_spells.shaman.pFlameShock) &&
                 CanTryToCastSpell(pVictim, m_spells.shaman.pFlameShock))
             {
                 if (DoCastSpell(pVictim, m_spells.shaman.pFlameShock) == SPELL_CAST_OK)
+                    return;
+            }
+
+            // In melee the shock cooldown is the instant damage between swings: Earth Shock once
+            // Flame Shock is ticking, for as long as the bar is healthy.
+            if (m_spells.shaman.pEarthShock &&
+               !casting &&
+                mana > PB_SHAMAN_MELEE_SHOCK_MANA &&
+                CanTryToCastSpell(pVictim, m_spells.shaman.pEarthShock))
+            {
+                if (DoCastSpell(pVictim, m_spells.shaman.pEarthShock) == SPELL_CAST_OK)
                     return;
             }
 
@@ -11377,8 +15940,17 @@ void PartyBotAI::UpdateInCombatAI_Shaman()
     // while the tank fell past forty percent on the same second.
     //
     // Pre-healing stays underneath totems, because that is a luxury and a totem is not.
-    if (GetRole() == ROLE_HEALER && FindAndHealInjuredAlly(50.0f, 90.0f))
-        return;
+    if (GetRole() == ROLE_HEALER)
+    {
+        if (TryNaturesSwiftnessHeal(m_spells.shaman.pNaturesSwiftness))
+            return;
+
+        if (TryGroupHeal())
+            return;
+
+        if (FindAndHealInjuredAlly(50.0f, 90.0f))
+            return;
+    }
 
     if (SummonShamanTotems())
         return;
@@ -11402,6 +15974,19 @@ void PartyBotAI::UpdateInCombatAI_Shaman()
 
 void PartyBotAI::UpdateOutOfCombatAI_Hunter()
 {
+    // Trueshot Aura is a group-wide attack power buff that costs nothing to keep up, so it belongs
+    // on before the pull like any other aura. CanTryToCastSpell holds it once it is running.
+    if (m_spells.hunter.pTrueshotAura &&
+        CanTryToCastSpell(me, m_spells.hunter.pTrueshotAura))
+    {
+        if (DoCastSpell(me, m_spells.hunter.pTrueshotAura) == SPELL_CAST_OK)
+        {
+            m_isBuffing = true;
+            me->ClearTarget();
+            return;
+        }
+    }
+
     if (m_spells.hunter.pAspectOfTheHawk &&
         CanTryToCastSpell(me, m_spells.hunter.pAspectOfTheHawk))
     {
@@ -11470,9 +16055,59 @@ void PartyBotAI::UpdateInCombatAI_Hunter()
 
     if (Unit* pVictim = me->GetVictim())
     {
-        if (ShouldCloseOn(pVictim, 30.0f))
+        // Her combat reach is most of the platform. Closing to 30 yards and
+        // backing up from "melee" fight OnyxiaPlaceHunter, and the hunter
+        // walks in place instead of shooting. Placement owns the range.
+        if (pVictim->GetEntry() != PB_ONYXIA_ENTRY && ShouldCloseOn(pVictim, 30.0f))
         {
             BeginChasing(pVictim);
+        }
+
+        // Hunter's Mark in the fight, not only before the pull. The target the group opened on is
+        // rarely the one still being killed a minute later, and the mark is a flat ranged attack
+        // power gift to every physical attacker on it. The aura-refresh rule in CanTryToCastSpell
+        // holds it where it is already up, so once any hunter marks the target the rest skip it and
+        // there is no need to nominate a single hunter by hand.
+        if (m_spells.hunter.pHuntersMark &&
+            CanTryToCastSpell(pVictim, m_spells.hunter.pHuntersMark))
+        {
+            if (DoCastSpell(pVictim, m_spells.hunter.pHuntersMark) == SPELL_CAST_OK)
+                return;
+        }
+
+        // Tranquilizing Shot removes an enrage, which on several bosses is a large and growing
+        // damage buff the group otherwise just has to survive. Fired whenever the target is
+        // carrying an aura of the enrage dispel type, which is the only thing this shot can take.
+        if (m_spells.hunter.pTranquilizingShot)
+        {
+            bool enraged = false;
+            for (auto const& itr : pVictim->GetSpellAuraHolderMap())
+            {
+                SpellEntry const* pHeld = itr.second ? itr.second->GetSpellProto() : nullptr;
+                if (pHeld && pHeld->Dispel == DISPEL_ENRAGE)
+                {
+                    enraged = true;
+                    break;
+                }
+            }
+
+            if (enraged && CanTryToCastSpell(pVictim, m_spells.hunter.pTranquilizingShot))
+            {
+                if (DoCastSpell(pVictim, m_spells.hunter.pTranquilizingShot) == SPELL_CAST_OK)
+                    return;
+            }
+        }
+
+        // Rapid Fire doubles ranged attack speed for fifteen seconds on a five minute cooldown, so
+        // it is spent only on a fight long enough to earn it back, an elite or a boss. On trash it
+        // would be gone before the next pull that could use it.
+        if (m_spells.hunter.pRapidFire &&
+            IsFightWorthCooldowns(pVictim) &&
+            !OnyxiaSavesDamageCooldowns() &&
+            CanTryToCastSpell(me, m_spells.hunter.pRapidFire))
+        {
+            if (DoCastSpell(me, m_spells.hunter.pRapidFire) == SPELL_CAST_OK)
+                return;
         }
 
         if (m_spells.hunter.pVolley &&
@@ -11484,9 +16119,12 @@ void PartyBotAI::UpdateInCombatAI_Hunter()
                 return;
         }
 
+        // Combat distance already takes off her 23 yards of reach, so the 8 yard minimum is
+        // read the same way on her as on anything else, hovering or not.
+        bool const onyxiaBow = me->GetCombatDistance(pVictim) > 8.0f;
         if (me->HasSpell(PB_SPELL_AUTO_SHOT) &&
             !me->IsMoving() &&
-            (me->GetCombatDistance(pVictim) > 8.0f) &&
+            onyxiaBow &&
             !me->IsNonMeleeSpellCasted())
         {
             // An empty quiver is allowed to mean something. A fresh stack used to be handed
@@ -11512,39 +16150,43 @@ void PartyBotAI::UpdateInCombatAI_Hunter()
                 return;
         }
 
-        if (m_spells.hunter.pArcaneShot &&
-            CanTryToCastSpell(pVictim, m_spells.hunter.pArcaneShot))
-        {
-            if (DoCastSpell(pVictim, m_spells.hunter.pArcaneShot) == SPELL_CAST_OK)
-                return;
-        }
-
+        // Serpent Sting only where it will run long enough to earn the shot that applies it, the
+        // same worth-dotting test the warlock's dots use. On trash the mob dies inside a couple of
+        // shots and the sting is a wasted global; on anything that lives, it is free damage over
+        // the fight.
         if (m_spells.hunter.pSerpentSting &&
+            IsWorthDotting(pVictim, m_spells.hunter.pSerpentSting) &&
             CanTryToCastSpell(pVictim, m_spells.hunter.pSerpentSting))
         {
             if (DoCastSpell(pVictim, m_spells.hunter.pSerpentSting) == SPELL_CAST_OK)
                 return;
         }
 
-        // Multi-Shot picks its extra targets itself, out of whatever is standing near the one it
-        // is aimed at, so it is the group's most reliable way of waking its own crowd control.
-        // One Antu'sul attempt has the rogue landing Blind on the Servant at 20:00:37 and the
-        // hunter firing Multi-Shot in the same second: the Servant was loose again two seconds
-        // later, went back to the healer, and the healer was dead inside a minute. That is the
-        // whole value of the CC, thrown away by a shot worth one extra target's damage.
-        // And not as a single target filler either. Multi-Shot costs roughly half again what
-        // Arcane Shot does and only pays that back when it has extra targets to hit; fired at a
-        // lone boss it is the most expensive way the hunter owns to deal one shot of damage.
-        // The hunter's whole bar is eighteen hundred and sixty mana and one Antu'sul attempt had
-        // it empty fifty eight seconds in, after which it could do nothing but auto shot for the
-        // rest of the fight -- so what the early mana is spent on decides the hunter's damage far
-        // more than the order the shots come in.
+        // Multi-Shot ahead of Arcane Shot, and not only on a crowd. It picks its own extra targets
+        // out of whatever stands near the one it is aimed at, so on a pack it is both the group's
+        // most reliable way of waking its own crowd control -- one Antu'sul attempt had a Servant
+        // freed from Blind by a Multi-Shot in the same second it was landed -- and the hunter's
+        // best raw damage. On a lone target it still hits for more than Arcane for its cost, so it
+        // stays as the main shot while there is mana to run it; below a third of the bar it steps
+        // aside for the cheaper Arcane so the hunter is not left auto shooting a boss on empty.
+        // The crowd-control safety and pull checks live inside CanTryToCastSpell either way.
         if (m_spells.hunter.pMultiShot &&
-            me->GetEnemyCountInRadiusAround(pVictim, 8.0f) > 1 &&
+           (me->GetEnemyCountInRadiusAround(pVictim, 8.0f) > 1 || me->GetPowerPercent(POWER_MANA) > 30.0f) &&
             !IsBreakableCrowdControlInRange(PB_AOE_CC_SAFETY_RADIUS, pVictim) &&
             CanTryToCastSpell(pVictim, m_spells.hunter.pMultiShot))
         {
             if (DoCastSpell(pVictim, m_spells.hunter.pMultiShot) == SPELL_CAST_OK)
+                return;
+        }
+
+        // Arcane Shot below Multi-Shot now. It is the cheaper instant, so it is what the hunter
+        // falls to when mana is short or it is on the move and the cast-time shots are barred;
+        // above a comfortable mana level it also fills the gaps Multi-Shot's cooldown leaves.
+        if (m_spells.hunter.pArcaneShot &&
+           (me->GetPowerPercent(POWER_MANA) > 60.0f || me->IsMoving()) &&
+            CanTryToCastSpell(pVictim, m_spells.hunter.pArcaneShot))
+        {
+            if (DoCastSpell(pVictim, m_spells.hunter.pArcaneShot) == SPELL_CAST_OK)
                 return;
         }
 
@@ -11588,6 +16230,7 @@ void PartyBotAI::UpdateInCombatAI_Hunter()
 
             if (m_spells.hunter.pFeignDeath &&
                (me->GetHealthPercent() < 20.0f) &&
+                !IsThreatDropUnsafe() &&
                 CanTryToCastSpell(me, m_spells.hunter.pFeignDeath))
             {
                 if (DoCastSpell(me, m_spells.hunter.pFeignDeath) == SPELL_CAST_OK)
@@ -11610,6 +16253,7 @@ void PartyBotAI::UpdateInCombatAI_Hunter()
         // group's best damage in the attempt that stalled at twenty nine percent.
         if (m_spells.hunter.pFeignDeath &&
             ShouldDumpThreatWithFeignDeath(pVictim) &&
+            !IsThreatDropUnsafe() &&
             CanTryToCastSpell(me, m_spells.hunter.pFeignDeath))
         {
             if (DoCastSpell(me, m_spells.hunter.pFeignDeath) == SPELL_CAST_OK)
@@ -11633,7 +16277,8 @@ void PartyBotAI::UpdateInCombatAI_Hunter()
             }
         }
 
-        if (pVictim->CanReachWithMeleeAutoAttack(me))
+        if (pVictim->CanReachWithMeleeAutoAttack(me) &&
+            pVictim->GetEntry() != PB_ONYXIA_ENTRY)
         {
             // Not into a snare immunity. Wing Clip's whole effect is the slow, so against
             // anything carrying MECHANIC_SNARE in its immunity mask -- which includes Antu'sul
@@ -11668,7 +16313,8 @@ void PartyBotAI::UpdateInCombatAI_Hunter()
             }
         }
 
-        if (!me->HasUnitState(UNIT_STATE_ROOT) &&
+        if (pVictim->GetEntry() != PB_ONYXIA_ENTRY &&
+            !me->HasUnitState(UNIT_STATE_ROOT) &&
             (me->GetCombatDistance(pVictim) < 8.0f) &&
             (GetRole() != ROLE_MELEE_DPS) &&
              me->GetMotionMaster()->GetCurrentMovementGeneratorType() != DISTANCING_MOTION_TYPE)
@@ -11692,25 +16338,20 @@ void PartyBotAI::UpdateInCombatAI_Hunter()
         // ended up in melee anyway stood and watched. Only claimed at a range where a swing can
         // land, so a hunter shooting from thirty yards is not marked as meleeing something it
         // cannot reach.
-        if (pVictim->CanReachWithMeleeAutoAttack(me) && !me->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
+        if (pVictim->CanReachWithMeleeAutoAttack(me) &&
+            pVictim->GetEntry() != PB_ONYXIA_ENTRY &&
+            !me->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
             me->Attack(pVictim, true);
     }
 }
 
 void PartyBotAI::UpdateOutOfCombatAI_Mage()
 {
-    SpellEntry const* pBuffSpell = nullptr;
-    if (Player* pTarget = SelectBuffTarget(m_spells.mage.pArcaneIntellect, m_spells.mage.pArcaneBrilliance, pBuffSpell))
+    if (TryCastPartyBuff(m_spells.mage.pArcaneIntellect, m_spells.mage.pArcaneBrilliance))
     {
-        if (CanTryToCastSpell(pTarget, pBuffSpell))
-        {
-            if (DoCastSpell(pTarget, pBuffSpell) == SPELL_CAST_OK)
-            {
-                m_isBuffing = true;
-                me->ClearTarget();
-                return;
-            }
-        }
+        m_isBuffing = true;
+        me->ClearTarget();
+        return;
     }
 
     if (m_spells.mage.pIceArmor &&
@@ -11728,6 +16369,21 @@ void PartyBotAI::UpdateOutOfCombatAI_Mage()
         CanTryToCastSpell(me, m_spells.mage.pIceBarrier))
     {
         if (DoCastSpell(me, m_spells.mage.pIceBarrier) == SPELL_CAST_OK)
+        {
+            m_isBuffing = true;
+            me->ClearTarget();
+            return;
+        }
+    }
+
+    // Conjure a mana gem when none is carried. The gem is the mage's own in-fight mana recovery on
+    // the healthstone cooldown, and TryUseRecoveryStone spends it, so it has to exist before the
+    // pull. Only when empty: the gem has charges and conjuring a fresh one on top wastes the mana.
+    if (m_spells.mage.pConjureManaGem && m_spells.mage.pConjureManaGem->EffectItemType[0] &&
+       !me->HasItemCount(m_spells.mage.pConjureManaGem->EffectItemType[0], 1) &&
+        CanTryToCastSpell(me, m_spells.mage.pConjureManaGem))
+    {
+        if (DoCastSpell(me, m_spells.mage.pConjureManaGem) == SPELL_CAST_OK)
         {
             m_isBuffing = true;
             me->ClearTarget();
@@ -11836,19 +16492,228 @@ bool PartyBotAI::IsSwarmFodder(Unit const* pEnemy)
 
 // Swarm handling is for the Lyceum in Blackrock Depths and nowhere else: two hundred and forty
 // Anvilrage Reservists on a thirty second respawn, until both braziers are lit. Everywhere else the
-// ordinary pull, threat and crowd control rules stand. The box is the room's spawn footprint with a
-// margin, on the room's own floor, so the Summoner's Tomb next door and Magmus beyond it are outside.
+// ordinary pull, threat and crowd control rules stand.
 bool PartyBotAI::IsInSwarmArea() const
 {
-    if (me->GetMapId() != PB_SWARM_MAP_ID)
+    return IsInLyceum(me);
+}
+
+// The leader, when the bot should be standing on them: both inside the room, the leader alive and
+// near enough that the stack is the fight rather than a walk across it. Null everywhere else, which
+// is what turns every rule built on this off outside the Lyceum.
+Player* PartyBotAI::GetSwarmStackAnchor() const
+{
+    if (IsInDuel() || !me->IsAlive() || !IsInSwarmArea())
+        return nullptr;
+
+    Player* const pLeader = GetPartyLeader();
+    if (!pLeader || pLeader == me || !pLeader->IsInWorld() || pLeader->IsBeingTeleported() ||
+        pLeader->GetMap() != me->GetMap() || !pLeader->IsAlive())
+        return nullptr;
+
+    if (!IsInLyceum(pLeader) || !me->IsWithinDist(pLeader, PB_SWARM_STACK_MAX_REACH))
+        return nullptr;
+
+    return pLeader;
+}
+
+float PartyBotAI::GetSwarmLeash() const
+{
+    return (m_role == ROLE_TANK || m_role == ROLE_MELEE_DPS) ? PB_SWARM_MELEE_LEASH
+                                                              : PB_SWARM_STACK_RADIUS;
+}
+
+// Whether a chase to this victim would take the bot out of the stack. Moving towards the leader is
+// never refused, so a bot already outside is not stopped from closing on something on its way back.
+bool PartyBotAI::RefusesChaseFromStack(Unit const* pVictim) const
+{
+    Player const* pAnchor = pVictim ? GetSwarmStackAnchor() : nullptr;
+    if (!pAnchor)
         return false;
 
-    float const x = me->GetPositionX();
-    float const y = me->GetPositionY();
-    float const z = me->GetPositionZ();
-    return x >= 1270.0f && x <= 1490.0f &&
-           y >= -570.0f && y <= -290.0f &&
-           z >= -100.0f && z <= -70.0f;
+    float const there = StackDistance(pAnchor, pVictim);
+    return there > GetSwarmLeash() && there > StackDistance(pAnchor, me);
+}
+
+static bool IsTankBot(Unit const* pUnit)
+{
+    Player const* pPlayer = pUnit ? pUnit->ToPlayer() : nullptr;
+    PlayerBotEntry const* pEntry = (pPlayer && pPlayer->GetSession()) ? pPlayer->GetSession()->GetBot()
+                                                                     : nullptr;
+    PartyBotAI const* pAI = pEntry ? dynamic_cast<PartyBotAI const*>(pEntry->ai.get()) : nullptr;
+    return pAI && pAI->GetRole() == ROLE_TANK;
+}
+
+// What to hit from the stack. The group focus is the wrong question here: one target picked across
+// the room drags every melee bot out to it, and in a stream of three tenths health Reservists the
+// thing worth hitting is whatever has already arrived.
+//
+//   Tank: anything in reach hitting somebody who is not a tank, an elite first, nearest the leader
+//   first. Otherwise what it already has.
+//   Melee: what it already has while that is in reach, else the nearest thing in reach.
+//   Ranged: an elite in reach first, because it is the one thing area damage does not finish, then
+//   the healthiest. Not the weakest: a Reservist at a quarter health is predicted to die before a
+//   cast lands, so the rotation withholds every cast-time spell and every damage over time on it,
+//   and one warlock stood fourteen seconds choosing nothing against a target that only the tank
+//   was hitting. The area spells finish the weak ones.
+Unit* PartyBotAI::SelectSwarmTarget(Player const* pAnchor, Unit* pCurrent) const
+{
+    bool const melee = (m_role == ROLE_TANK || m_role == ROLE_MELEE_DPS);
+    float const reach = melee ? PB_SWARM_MELEE_LEASH : PB_SWARM_RANGED_TARGET_REACH;
+
+    auto usable = [&](Unit const* pUnit)
+    {
+        return pUnit && pUnit->IsAlive() && IsValidHostileTarget(pUnit) && IsEngagedWithGroup(pUnit) &&
+               StackDistance(pAnchor, pUnit) <= reach && (melee || me->IsWithinLOSInMap(pUnit));
+    };
+
+    std::list<Unit*> nearby;
+    me->GetEnemyListInRadiusAround(pAnchor, reach, nearby);
+
+    Unit* pBest = nullptr;
+    float bestScore = 0.0f;
+    for (Unit* pUnit : nearby)
+    {
+        if (!usable(pUnit))
+            continue;
+
+        bool const elite = !IsSwarmFodder(pUnit);
+        float score;
+        if (m_role == ROLE_TANK)
+        {
+            // What is already on a tank only wins when nothing is loose.
+            Unit const* pHolder = pUnit->GetVictim();
+            bool const held = !pHolder || pHolder == me || IsTankBot(pHolder);
+            score = StackDistance(pAnchor, pUnit) - (elite ? 100.0f : 0.0f) + (held ? 1000.0f : 0.0f);
+        }
+        else if (melee)
+            score = StackDistance(me, pUnit);
+        else
+            score = -pUnit->GetHealthPercent() - (elite ? 200.0f : 0.0f);
+
+        if (!pBest || score < bestScore)
+        {
+            pBest = pUnit;
+            bestScore = score;
+        }
+    }
+
+    if (pBest)
+    {
+        // A ranged bot keeps working what it has unless an elite has arrived or what it has is
+        // nearly dead, so it is not swapping between Reservists whose health percentages cross
+        // over every tick. A tank keeps its target unless something is loose.
+        if (m_role == ROLE_RANGE_DPS && usable(pCurrent) && IsSwarmFodder(pBest) &&
+            pCurrent->GetHealthPercent() >= PB_SWARM_RANGED_DROP_HEALTH)
+            return pCurrent;
+        if (m_role == ROLE_MELEE_DPS && usable(pCurrent))
+            return pCurrent;
+        if (m_role == ROLE_TANK && usable(pCurrent) && bestScore >= 500.0f)
+            return pCurrent;
+        return pBest;
+    }
+
+    return usable(pCurrent) ? pCurrent : nullptr;
+}
+
+// Walk back to the leader, having ended up outside the stack: a chase that ran on, a knockback, a
+// target that died at the edge. Ahead of the chase and the follow, because both would otherwise
+// carry on with whatever took the bot out there.
+bool PartyBotAI::KeepSwarmStack()
+{
+    if (!me->IsInCombat() || IsMovementPinned())
+        return false;
+
+    Player* const pAnchor = GetSwarmStackAnchor();
+    if (!pAnchor)
+        return false;
+
+    if (me->IsMounted() ||
+        me->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_STUNNED | UNIT_STATE_FLEEING | UNIT_STATE_CONFUSED))
+        return false;
+
+    float const leash = GetSwarmLeash();
+    float const away = StackDistance(pAnchor, me);
+    MotionMaster* const pMotion = me->GetMotionMaster();
+
+    // A chase already running towards something outside the stack is stopped where it stands, so
+    // the bot does not have to reach the edge before anything notices.
+    if (pMotion->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE &&
+        RefusesChaseFromStack(me->GetVictim()))
+    {
+        pMotion->Clear(false, true);
+        pMotion->MoveIdle();
+    }
+
+    if (away <= leash + PB_SWARM_STACK_SLACK)
+        return false;
+
+    // Already walking back to a slot that is still next to the leader.
+    if (me->IsMoving() && pMotion->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE &&
+        StackDistance(pAnchor, m_swarmStackX, m_swarmStackY) <= PB_SWARM_STACK_RADIUS)
+        return true;
+
+    // Eight slots around the leader from the guid, so the group stands as a ring on them and not
+    // one on top of another.
+    float const angle = float(me->GetGUIDLow() % 8) * (M_PI_F / 4.0f);
+    m_swarmStackX = pAnchor->GetPositionX() + PB_SWARM_STACK_SLOT * std::cos(angle);
+    m_swarmStackY = pAnchor->GetPositionY() + PB_SWARM_STACK_SLOT * std::sin(angle);
+    float const z = pAnchor->GetPositionZ();
+
+    pMotion->Clear(false, true);
+    pMotion->MoveIdle();
+    pMotion->MovePoint(0, m_swarmStackX, m_swarmStackY, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+    NoteCombatMovement();
+
+    time_t const now = time(nullptr);
+    if (IsCombatLogged() && (now - m_lastSwarmStackLog) >= 3)
+    {
+        m_lastSwarmStackLog = now;
+        Unit const* pVictim = me->GetVictim();
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] swarmstack bot='%s' role=%s walked back from %.1fy off the leader "
+                 "(limit %.1f) victim='%s' victimoff=%.1f",
+                 me->GetName(), GetRoleName(m_role), away, leash,
+                 pVictim ? pVictim->GetName() : "", pVictim ? StackDistance(pAnchor, pVictim) : 0.0f);
+    }
+
+    return true;
+}
+
+// A few extra mana potions on walking into the room, because the stock carried everywhere else is
+// sized for one potion per fight and this is one fight with a potion every two minutes.
+void PartyBotAI::ResupplyForSwarm()
+{
+    bool const inside = IsInSwarmArea();
+    bool const entered = inside && !m_wasInSwarmArea;
+    m_wasInSwarmArea = inside;
+    if (!entered)
+        return;
+
+    time_t const now = time(nullptr);
+    if (m_lastSwarmResupply && (now - m_lastSwarmResupply) < PB_SWARM_RESUPPLY_SECONDS)
+        return;
+    m_lastSwarmResupply = now;
+
+    uint32 const level = me->GetLevel();
+    uint32 mana = 0;
+    uint32 health = 0;
+
+    if (me->GetPowerType() == POWER_MANA)
+        if (uint32 const potion = GetBotManaPotion(level))
+            if (AddItemToInventory(potion, PB_SWARM_EXTRA_MANA_POTIONS))
+                mana = me->GetItemCount(potion);
+
+    if (uint32 const potion = GetBotHealthPotion(level))
+        if (AddItemToInventory(potion, PB_SWARM_EXTRA_HEALTH_POTIONS))
+            health = me->GetItemCount(potion);
+
+    if (IsCombatLogged())
+    {
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] swarmsupply bot='%s' role=%s now carries %u mana and %u health potions",
+                 me->GetName(), GetRoleName(m_role), mana, health);
+    }
 }
 
 bool PartyBotAI::IsSwarmFight() const
@@ -11916,11 +16781,88 @@ void PartyBotAI::LogSwarmMageCast(SpellEntry const* pSpell, uint32 fodder, uint3
              me->GetPowerPercent(POWER_MANA));
 }
 
+// Cone of Cold hits only what is in front of the mage, so the count has to be of the cone and not
+// of the circle around it. Measured the way Spell.cpp fills PUSH_IN_CONE: from the caster, inside
+// the radius with no size allowance, and inside the arc from spell_cone (sixty degrees when the
+// table has no row). Every engaged enemy in reach is tried as the direction to face, and the mage
+// turns to the best one before casting, because DoCastSpell only turns for a target outside the
+// front half and that is far wider than the cone.
+//
+// The gates ask about the mage rather than the aim: the cone starts at the caster, so the pull and
+// threat checks in CanTryToCastSpell belong centred there, as they are for Arcane Explosion.
+bool PartyBotAI::TryConeOfCold(uint32 minInCone, bool fodderOnly)
+{
+    SpellEntry const* pCone = m_spells.mage.pConeofCold;
+    if (!pCone || me->IsMoving() || !CanTryToCastSpell(me, pCone))
+        return false;
+
+    float radius = 0.0f;
+    for (uint32 radiusIndex : pCone->EffectRadiusIndex)
+        if (radiusIndex)
+            radius = std::max(radius, Spells::GetSpellRadius(sSpellRadiusStore.LookupEntry(radiusIndex)));
+
+    if (radius <= 0.0f)
+        radius = PB_FROST_NOVA_REACH;
+
+    float const arc = sSpellMgr.GetSpellCone(pCone->Id);
+
+    std::list<Unit*> nearby;
+    me->GetEnemyListInRadiusAround(me, radius, nearby);
+
+    std::vector<Unit*> engaged;
+    for (Unit* pUnit : nearby)
+    {
+        if (pUnit->IsAlive() && IsValidHostileTarget(pUnit) && IsEngagedWithGroup(pUnit) &&
+            (!fodderOnly || IsSwarmFodder(pUnit)) &&
+            me->IsWithinDist(pUnit, radius, true, SizeFactor::None) &&
+            me->IsWithinLOSInMap(pUnit))
+            engaged.push_back(pUnit);
+    }
+
+    Unit* pAim = nullptr;
+    uint32 inCone = 0;
+    for (Unit* pCandidate : engaged)
+    {
+        float const offset = me->GetAngle(pCandidate) - me->GetOrientation();
+
+        uint32 count = 0;
+        for (Unit* pOther : engaged)
+            if (me->HasInArc(pOther, arc, offset))
+                ++count;
+
+        if (count > inCone)
+        {
+            inCone = count;
+            pAim = pCandidate;
+        }
+    }
+
+    if (!pAim || inCone < minInCone || IsBreakableCrowdControlInRange(radius))
+        return false;
+
+    me->SetOrientation(me->GetAngle(pAim));
+    me->SendHeartBeat();
+
+    if (DoCastSpell(pAim, pCone) != SPELL_CAST_OK)
+        return false;
+
+    if (IsCombatLogged())
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] coneofcold bot='%s' cast at '%s' with %u of %u in reach inside the cone "
+                 "swarm=%u mana=%.0f%%",
+                 me->GetName(), pAim->GetName(), inCone, uint32(engaged.size()),
+                 uint32(fodderOnly), me->GetPowerPercent(POWER_MANA));
+
+    return true;
+}
+
 void PartyBotAI::UpdateInCombatAI_Mage()
 {
     if (Unit* pVictim = me->GetVictim())
     {
         if (m_spells.mage.pCombustion &&
+            IsFightWorthCooldowns(pVictim) &&
+            !OnyxiaSavesDamageCooldowns() &&
             CanTryToCastSpell(me, m_spells.mage.pCombustion))
         {
             if (DoCastSpell(me, m_spells.mage.pCombustion) == SPELL_CAST_OK)
@@ -11936,11 +16878,35 @@ void PartyBotAI::UpdateInCombatAI_Mage()
                 return;
         }
 
+        // Cold Snap resets the frost cooldowns, Ice Block among them. Worth a global only when the
+        // mage is low enough to need the block it cannot otherwise reach, so the reset is spent
+        // buying a second Ice Block in the same fight rather than on a cosmetic cooldown clear.
+        if (m_spells.mage.pColdSnap && m_spells.mage.pIceBlock &&
+            me->GetHealthPercent() < 15.0f &&
+            !me->IsSpellReady(m_spells.mage.pIceBlock) &&
+            CanTryToCastSpell(me, m_spells.mage.pColdSnap))
+        {
+            if (DoCastSpell(me, m_spells.mage.pColdSnap) == SPELL_CAST_OK)
+                return;
+        }
+
         if (m_spells.mage.pIceBlock &&
            (me->GetHealthPercent() < 10.0f) &&
             CanTryToCastSpell(me, m_spells.mage.pIceBlock))
         {
             if (DoCastSpell(me, m_spells.mage.pIceBlock) == SPELL_CAST_OK)
+                return;
+        }
+
+        // Ice Barrier in the fight, not only as a pre-pull buff. The aura-refresh rule in
+        // CanTryToCastSpell keeps this from clipping a barrier that is still up, so it recasts only
+        // once the shield is gone. Worth a global whenever something is on the mage, or when there
+        // is mana to spare and the fight is a long one.
+        if (m_spells.mage.pIceBarrier &&
+           (GetAttackersInRangeCount(10.0f) > 0 || me->GetPowerPercent(POWER_MANA) > 40.0f) &&
+            CanTryToCastSpell(me, m_spells.mage.pIceBarrier))
+        {
+            if (DoCastSpell(me, m_spells.mage.pIceBarrier) == SPELL_CAST_OK)
                 return;
         }
 
@@ -11975,6 +16941,11 @@ void PartyBotAI::UpdateInCombatAI_Mage()
                     LogSwarmMageCast(m_spells.mage.pFrostNova, fodder, loose);
                     return;
                 }
+
+                // Ahead of Arcane Explosion: for about the same mana it hits harder and slows, and
+                // its cooldown is short enough to come round several times per wave.
+                if (TryConeOfCold(PB_SWARM_MAGE_MIN_REACH, true))
+                    return;
 
                 if (m_spells.mage.pArcaneExplosion &&
                     !IsBreakableCrowdControlInRange(PB_AOE_CC_SAFETY_RADIUS) &&
@@ -12024,6 +16995,7 @@ void PartyBotAI::UpdateInCombatAI_Mage()
                        !pVictim->HasUnitState(UNIT_STATE_ROOT) &&
                        !pVictim->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL) &&
                         IsFrostNovaPileInReach() &&
+                       !IsBreakableCrowdControlInRange(PB_AOE_CC_SAFETY_RADIUS) &&
                         CanTryToCastSpell(me, m_spells.mage.pFrostNova))
                     {
                         DoCastSpell(me, m_spells.mage.pFrostNova);
@@ -12055,15 +17027,10 @@ void PartyBotAI::UpdateInCombatAI_Mage()
                     return;
             }
 
-            // Guarded against the victim, which is what the cast below actually targets. Asking
-            // about the mage instead checked range and immunity on the wrong unit, so the guard
-            // was not guarding anything.
-            if (m_spells.mage.pConeofCold && !me->IsMoving() &&
-                CanTryToCastSpell(pVictim, m_spells.mage.pConeofCold))
-            {
-                if (DoCastSpell(pVictim, m_spells.mage.pConeofCold) == SPELL_CAST_OK)
-                    return;
-            }
+            // Two enemies inside the cone itself, not merely two somewhere around the mage: one
+            // victim in reach and a second behind the mage used to spend the cooldown on one mob.
+            if (TryConeOfCold(2, false))
+                return;
 
             if (m_spells.mage.pBlastWave &&
                 CanTryToCastSpell(me, m_spells.mage.pBlastWave))
@@ -12079,6 +17046,18 @@ void PartyBotAI::UpdateInCombatAI_Mage()
                 if (DoCastSpell(me, m_spells.mage.pArcaneExplosion) == SPELL_CAST_OK)
                     return;
             }
+        }
+
+        // Fire Blast is instant, so a fire mage kiting or repositioning can still land it
+        // when every cast-time nuke below is barred by the movement. Frost and arcane
+        // stay on Frostbolt. Fired here, ahead of the distancing bail, it turns the
+        // seconds walked backwards from a pile into damage instead of a dead channel.
+        if (IsFireSpecMage() && m_spells.mage.pFireBlast &&
+            me->GetMotionMaster()->GetCurrentMovementGeneratorType() == DISTANCING_MOTION_TYPE &&
+            CanTryToCastSpell(pVictim, m_spells.mage.pFireBlast))
+        {
+            if (DoCastSpell(pVictim, m_spells.mage.pFireBlast) == SPELL_CAST_OK)
+                return;
         }
 
         if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == DISTANCING_MOTION_TYPE)
@@ -12116,11 +17095,14 @@ void PartyBotAI::UpdateInCombatAI_Mage()
                 SpellEntry const* const choices[2] =
                 {
                     fire ? m_spells.mage.pFlamestrike : m_spells.mage.pBlizzard,
-                    fire ? m_spells.mage.pBlizzard : m_spells.mage.pFlamestrike,
+                    fire ? m_spells.mage.pBlizzard : nullptr,
                 };
 
                 for (SpellEntry const* pSpell : choices)
                 {
+                    if (pSpell && pCenter->GetEntry() == PB_ONYXIA_ENTRY &&
+                        pCenter->IsImmuneToSpell(pSpell, false))
+                        continue;
                     if (pSpell && CanTryToCastSpell(pCenter, pSpell) &&
                         DoCastSpell(pCenter, pSpell) == SPELL_CAST_OK)
                     {
@@ -12153,6 +17135,8 @@ void PartyBotAI::UpdateInCombatAI_Mage()
 
         if (m_spells.mage.pArcanePower &&
             (me->GetPowerPercent(POWER_MANA) > 50.0f) &&
+            IsFightWorthCooldowns(pVictim) &&
+            !OnyxiaSavesDamageCooldowns() &&
             CanTryToCastSpell(me, m_spells.mage.pArcanePower))
         {
             if (DoCastSpell(me, m_spells.mage.pArcanePower) == SPELL_CAST_OK)
@@ -12161,10 +17145,43 @@ void PartyBotAI::UpdateInCombatAI_Mage()
 
         if (m_spells.mage.pPresenceOfMind &&
            (me->GetPowerPercent(POWER_MANA) > 50.0f) &&
+            IsFightWorthCooldowns(pVictim) &&
+            !OnyxiaSavesDamageCooldowns() &&
             CanTryToCastSpell(me, m_spells.mage.pPresenceOfMind))
         {
             if (DoCastSpell(me, m_spells.mage.pPresenceOfMind) == SPELL_CAST_OK)
                 return;
+        }
+
+        // Evocation before the nukes, not after them. Below the chain it was dead code: a nuke
+        // almost always succeeds and returns, so the mage never reached it and drank itself dry
+        // instead. Here it runs the moment mana is low and nothing is in melee, turning a few
+        // seconds of channel into a full bar rather than emptying out mid fight.
+        if (m_spells.mage.pEvocation &&
+           (me->GetPowerPercent(POWER_MANA) < 20.0f) &&
+           (GetAttackersInRangeCount(10.0f) == 0) &&
+            CanTryToCastSpell(me, m_spells.mage.pEvocation))
+        {
+            if (DoCastSpell(me, m_spells.mage.pEvocation) == SPELL_CAST_OK)
+                return;
+        }
+
+        // Improved Scorch upkeep. The talent lets Scorch stack Fire Vulnerability on the target,
+        // +3% fire damage taken per stack to five, which every fire spell in the group then rides.
+        // Only a fire mage that actually has the talent does this, and only on a fight long enough
+        // to spend the ramp, and only while the debuff is short of five stacks, so once it is
+        // capped the mage drops back to its harder-hitting Fireball.
+        if (IsFireSpecMage() && m_spells.mage.pScorch && IsFightWorthCooldowns(pVictim) &&
+           !pVictim->IsImmuneToSpell(m_spells.mage.pScorch, false) &&
+           (me->HasSpell(11095) || me->HasSpell(12872) || me->HasSpell(12873)))
+        {
+            SpellAuraHolder const* pVuln = pVictim->GetSpellAuraHolder(22959);
+            if ((!pVuln || pVuln->GetStackAmount() < 5) &&
+                CanTryToCastSpell(pVictim, m_spells.mage.pScorch))
+            {
+                if (DoCastSpell(pVictim, m_spells.mage.pScorch) == SPELL_CAST_OK)
+                    return;
+            }
         }
 
         // The nuke, chosen by the tree the mage actually spent its points in.
@@ -12178,10 +17195,10 @@ void PartyBotAI::UpdateInCombatAI_Mage()
         // spent on the spell they do not touch, and the Frostbolts were landing without a single
         // point of frost damage talent behind them either.
         //
-        // The two chains are otherwise the same shape: the school's main nuke, then its instant,
-        // then the cheap fast one. The off-school spell stays at the bottom of each as a last
-        // resort rather than being removed, because a mage that cannot cast its own nuke -- silenced
-        // school, immune target -- is better off casting the wrong one than standing there.
+        // Fire keeps the fire chain, with Frostbolt only if the target is immune to fire.
+        // Frost and arcane do not. Fireball reaches 35 yards and Frostbolt 30, so the old
+        // fallback made every opener outside 30 yards a Fireball, including on warders.
+        // Those specs cast Frostbolt and nothing else. Out of its range they walk in.
         SpellEntry const* nukes[4] = {};
         if (IsFireSpecMage())
         {
@@ -12191,15 +17208,16 @@ void PartyBotAI::UpdateInCombatAI_Mage()
             nukes[3] = m_spells.mage.pFrostbolt;
         }
         else
-        {
             nukes[0] = m_spells.mage.pFrostbolt;
-            nukes[1] = m_spells.mage.pFireBlast;
-            nukes[2] = m_spells.mage.pFireball;
-            nukes[3] = m_spells.mage.pScorch;
-        }
 
         for (SpellEntry const* pNuke : nukes)
         {
+            // Onyxia is immune to fire. Selecting Fireball, Fire Blast, or Scorch
+            // spends the check and Frostbolt is the spell that lands. Phase 1 nuke
+            // stays Frostbolt. This is not a second fire rotation.
+            if (pNuke && pVictim->GetEntry() == PB_ONYXIA_ENTRY &&
+                pVictim->IsImmuneToSpell(pNuke, false))
+                continue;
             if (pNuke && CanTryToCastSpell(pVictim, pNuke))
             {
                 if (DoCastSpell(pVictim, pNuke) == SPELL_CAST_OK)
@@ -12261,15 +17279,6 @@ void PartyBotAI::UpdateInCombatAI_Mage()
             }
         }
 
-        if (m_spells.mage.pEvocation &&
-           (me->GetPowerPercent(POWER_MANA) < 30.0f) &&
-           (GetAttackersInRangeCount(10.0f) == 0) &&
-            CanTryToCastSpell(me, m_spells.mage.pEvocation))
-        {
-            if (DoCastSpell(me, m_spells.mage.pEvocation) == SPELL_CAST_OK)
-                return;
-        }
-
         // Wanding is handled by KeepBusy at the end of the tick, for every class at once and only
         // when there is a wand to fire.
     }
@@ -12277,31 +17286,18 @@ void PartyBotAI::UpdateInCombatAI_Mage()
 
 void PartyBotAI::UpdateOutOfCombatAI_Priest()
 {
-    SpellEntry const* pBuffSpell = nullptr;
-    if (Player* pTarget = SelectBuffTarget(m_spells.priest.pPowerWordFortitude, m_spells.priest.pPrayerofFortitude, pBuffSpell))
+    if (TryCastPartyBuff(m_spells.priest.pPowerWordFortitude, m_spells.priest.pPrayerofFortitude))
     {
-        if (CanTryToCastSpell(pTarget, pBuffSpell))
-        {
-            if (DoCastSpell(pTarget, pBuffSpell) == SPELL_CAST_OK)
-            {
-                m_isBuffing = true;
-                me->ClearTarget();
-                return;
-            }
-        }
+        m_isBuffing = true;
+        me->ClearTarget();
+        return;
     }
 
-    if (Player* pTarget = SelectBuffTarget(m_spells.priest.pDivineSpirit, m_spells.priest.pPrayerofSpirit, pBuffSpell))
+    if (TryCastPartyBuff(m_spells.priest.pDivineSpirit, m_spells.priest.pPrayerofSpirit))
     {
-        if (CanTryToCastSpell(pTarget, pBuffSpell))
-        {
-            if (DoCastSpell(pTarget, pBuffSpell) == SPELL_CAST_OK)
-            {
-                m_isBuffing = true;
-                me->ClearTarget();
-                return;
-            }
-        }
+        m_isBuffing = true;
+        me->ClearTarget();
+        return;
     }
 
     // No Shadow Protection here, deliberately.
@@ -12328,6 +17324,13 @@ void PartyBotAI::UpdateOutOfCombatAI_Priest()
             me->ClearTarget();
             return;
         }
+    }
+
+    if (TryFearWardTank())
+    {
+        m_isBuffing = true;
+        me->ClearTarget();
+        return;
     }
 
     if (m_isBuffing &&
@@ -12486,9 +17489,272 @@ void PartyBotAI::AbandonFillerForHealing()
     me->InterruptNonMeleeSpells(false);
 }
 
+// Elite or a player, and going to last long enough for a fifteen second buff to be spent on it
+// rather than on the corpse.
+bool PartyBotAI::IsFightWorthCooldowns(Unit const* pEnemy) const
+{
+    if (!pEnemy || !pEnemy->IsAlive())
+        return false;
+
+    if (pEnemy->IsCreature() && !pEnemy->IsCharmerOrOwnerPlayerOrPlayerItself())
+    {
+        Creature const* pCreature = static_cast<Creature const*>(pEnemy);
+        if (!pCreature->IsElite() && !pCreature->IsWorldBoss())
+            return false;
+    }
+
+    return EstimateSecondsToLive(pEnemy) >= PB_COOLDOWN_MIN_FIGHT_SECONDS;
+}
+
+// Off the global cooldown, so the caller carries on with its tick whatever this returns.
+bool PartyBotAI::TryPowerInfusion(Unit const* pEnemy)
+{
+    SpellEntry const* pInfusion = m_spells.priest.pPowerInfusion;
+    if (!pInfusion || !me->IsSpellReady(pInfusion) || !IsFightWorthCooldowns(pEnemy) ||
+        OnyxiaSavesDamageCooldowns())
+        return false;
+
+    // The caster who turns twenty percent into the most damage: a mage, then a warlock, then any
+    // other caster dealing damage. The priest itself when there is nobody better, which for a
+    // healer is twenty percent more healing on a fight that wanted a cooldown.
+    Player* pBest = me;
+    uint32 bestScore = 0;
+
+    if (Group* pGroup = me->GetGroup())
+    {
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player* pMember = itr->getSource();
+            if (!pMember || pMember == me || !pMember->IsAlive() ||
+                pMember->GetPowerType() != POWER_MANA ||
+                !me->IsWithinDist(pMember, 30.0f) || !me->IsWithinLOSInMap(pMember))
+                continue;
+
+            // Arcane Power and Power Infusion do not stack.
+            if (pMember->HasAura(pInfusion->Id) || pMember->HasAura(PB_SPELL_ARCANE_POWER))
+                continue;
+
+            uint32 score = 0;
+            if (pMember->GetClass() == CLASS_MAGE)
+                score = 3;
+            else if (pMember->GetClass() == CLASS_WARLOCK)
+                score = 2;
+            else if (GetEffectiveRole(pMember) == ROLE_RANGE_DPS)
+                score = 1;
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                pBest = pMember;
+            }
+        }
+    }
+
+    if (!CanTryToCastSpell(pBest, pInfusion))
+        return false;
+
+    return DoCastSpell(pBest, pInfusion) == SPELL_CAST_OK;
+}
+
+// Ten minutes and a single charge, so it is kept on whoever the fear would cost the group most:
+// the tank, whose feared run takes the boss with it.
+bool PartyBotAI::TryFearWardTank()
+{
+    SpellEntry const* pWard = m_spells.priest.pFearWard;
+    if (!pWard)
+        return false;
+
+    Player* pTank = GetGroupMainTank();
+    if (!pTank || !pTank->IsAlive() ||
+        !me->IsWithinDist(pTank, 30.0f) || !me->IsWithinLOSInMap(pTank) ||
+        !CanTryToCastSpell(pTank, pWard))
+        return false;
+
+    return DoCastSpell(pTank, pWard) == SPELL_CAST_OK;
+}
+
+// Innervate is worth most on whoever has the most spirit to multiply and the least mana left, and
+// that is almost never the druid casting it. The lowest healer under the threshold, a priest
+// weighted ahead for its spirit, and the druid itself only when nobody else needs it.
+bool PartyBotAI::TryInnervate()
+{
+    SpellEntry const* pInnervate = m_spells.druid.pInnervate;
+    if (!pInnervate || !me->IsSpellReady(pInnervate))
+        return false;
+
+    Player* pBest = nullptr;
+    float bestScore = PB_INNERVATE_MANA_PERCENT;
+
+    auto const consider = [&](Player* pMember)
+    {
+        if (!pMember || !pMember->IsAlive() || pMember->GetPowerType() != POWER_MANA ||
+            pMember->HasAura(pInnervate->Id))
+            return;
+
+        if (pMember != me &&
+           (GetEffectiveRole(pMember) != ROLE_HEALER ||
+            !me->IsWithinDist(pMember, 30.0f) || !me->IsWithinLOSInMap(pMember)))
+            return;
+
+        float score = pMember->GetPowerPercent(POWER_MANA);
+        if (pMember->GetClass() == CLASS_PRIEST)
+            score -= PB_INNERVATE_PRIEST_BIAS;
+
+        if (score < bestScore)
+        {
+            bestScore = score;
+            pBest = pMember;
+        }
+    };
+
+    if (Group* pGroup = me->GetGroup())
+    {
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+            consider(itr->getSource());
+    }
+    else
+        consider(me);
+
+    if (!pBest || !CanTryToCastSpell(pBest, pInnervate))
+        return false;
+
+    return DoCastSpell(pBest, pInnervate) == SPELL_CAST_OK;
+}
+
+// Nature's Swiftness is the healer's answer to somebody who will be dead before any heal with a
+// cast time lands. It is held for that, and spent on the heal that fits the hole: with every cast
+// time at zero the emergency path picks on size alone.
+bool PartyBotAI::TryNaturesSwiftnessHeal(SpellEntry const* pSwiftness)
+{
+    if (!pSwiftness || !me->IsSpellReady(pSwiftness) || GetRole() != ROLE_HEALER)
+        return false;
+
+    Unit* pTarget = SelectHealTarget(PB_SWIFTNESS_HEALTH_PERCENT, PB_SWIFTNESS_HEALTH_PERCENT);
+    if (!pTarget || pTarget->GetHealthPercent() > PB_SWIFTNESS_HEALTH_PERCENT)
+        return false;
+
+    if (!me->HasAura(pSwiftness->Id))
+    {
+        if (!CanTryToCastSpell(me, pSwiftness) || DoCastSpell(me, pSwiftness) != SPELL_CAST_OK)
+            return false;
+    }
+
+    return HealInjuredTargetDirect(pTarget);
+}
+
+// Every rank of the debuff each seal leaves when judged. The debuff from any paladin counts: two
+// of the same kind do not stack, and the group needs one of each rather than two of one.
+static uint32 const PB_JUDGEMENT_OF_THE_CRUSADER[] = { 21183, 20188, 20300, 20301, 20302, 20303 };
+static uint32 const PB_JUDGEMENT_OF_WISDOM[] = { 20186, 20354, 20355 };
+static uint32 const PB_JUDGEMENT_OF_LIGHT[] = { 20185, 20344, 20345, 20346 };
+
+template <size_t N>
+static bool HasAnyAuraOf(Unit const* pUnit, uint32 const (&ids)[N])
+{
+    for (uint32 id : ids)
+        if (pUnit->HasAura(id))
+            return true;
+    return false;
+}
+
+// The seal to put up for the next Judgement, when that Judgement should leave a debuff rather
+// than deal damage. Judgement was only ever cast with Righteousness or Command up, so no paladin
+// bot ever put the Crusader's holy damage, Wisdom's mana or Light's healing on a target.
+//
+// Asked only with Judgement ready: sitting in a debuff seal while Judgement cools down costs the
+// swing damage of the real one for nothing.
+SpellEntry const* PartyBotAI::SelectJudgementDebuffSeal(Unit const* pVictim) const
+{
+    if (!pVictim || !m_spells.paladin.pJudgement || !me->IsSpellReady(m_spells.paladin.pJudgement))
+        return nullptr;
+
+    if (!IsWorthDotting(pVictim))
+        return nullptr;
+
+    bool const crusader = HasAnyAuraOf(pVictim, PB_JUDGEMENT_OF_THE_CRUSADER);
+    bool const wisdom = HasAnyAuraOf(pVictim, PB_JUDGEMENT_OF_WISDOM);
+    bool const light = HasAnyAuraOf(pVictim, PB_JUDGEMENT_OF_LIGHT);
+
+    // A tank's own bar is what runs out first on a long pull, and Wisdom refills it off its own
+    // swings. Light keeps the tank's health up off the same swings once Wisdom is there.
+    if (m_role == ROLE_TANK)
+    {
+        if (!wisdom && m_spells.paladin.pSealOfWisdom)
+            return m_spells.paladin.pSealOfWisdom;
+        if (!light && m_spells.paladin.pSealOfLight && IsFightWorthCooldowns(pVictim))
+            return m_spells.paladin.pSealOfLight;
+        return nullptr;
+    }
+
+    // The Crusader's holy damage taken is damage for every holy spell and every seal in the group.
+    if (!crusader && m_spells.paladin.pSealOfTheCrusader)
+        return m_spells.paladin.pSealOfTheCrusader;
+
+    if (!wisdom && m_spells.paladin.pSealOfWisdom && IsFightWorthCooldowns(pVictim))
+        return m_spells.paladin.pSealOfWisdom;
+
+    return nullptr;
+}
+
+// Freedom on whoever a root or a snare is costing the most: a melee member who cannot reach the
+// target, then the paladin itself.
+bool PartyBotAI::TryBlessingOfFreedom()
+{
+    SpellEntry const* pFreedom = m_spells.paladin.pBlessingOfFreedom;
+    if (!pFreedom || !me->IsSpellReady(pFreedom))
+        return false;
+
+    auto const hindered = [](Unit const* pUnit)
+    {
+        return pUnit->HasUnitState(UNIT_STATE_ROOT) || pUnit->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
+    };
+
+    Player* pTarget = nullptr;
+    if (Group* pGroup = me->GetGroup())
+    {
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player* pMember = itr->getSource();
+            if (!pMember || pMember == me || !pMember->IsAlive() || !pMember->IsInCombat() ||
+                !me->IsWithinDist(pMember, 30.0f) || !me->IsWithinLOSInMap(pMember))
+                continue;
+
+            CombatBotRoles const role = GetEffectiveRole(pMember);
+            if (role != ROLE_TANK && role != ROLE_MELEE_DPS)
+                continue;
+
+            Unit const* pTheirVictim = pMember->GetVictim();
+            if (!hindered(pMember) || !pTheirVictim || pMember->CanReachWithMeleeAutoAttack(pTheirVictim))
+                continue;
+
+            pTarget = pMember;
+            if (role == ROLE_TANK)
+                break;
+        }
+    }
+
+    if (!pTarget && hindered(me))
+        pTarget = me;
+
+    if (!pTarget || !CanTryToCastSpell(pTarget, pFreedom))
+        return false;
+
+    return DoCastSpell(pTarget, pFreedom) == SPELL_CAST_OK;
+}
+
 void PartyBotAI::UpdateInCombatAI_Priest()
 {
     AbandonFillerForHealing();
+
+    // Instant, free and a large heal, on a ten minute cooldown: the priest's own emergency button,
+    // and it does not wait for the group's.
+    if (m_spells.priest.pDesperatePrayer &&
+        me->GetHealthPercent() < PB_DESPERATE_PRAYER_HEALTH &&
+        CanTryToCastSpell(me, m_spells.priest.pDesperatePrayer))
+    {
+        if (DoCastSpell(me, m_spells.priest.pDesperatePrayer) == SPELL_CAST_OK)
+            return;
+    }
 
     // Shielding itself was the first thing this function did, on no condition beyond owning the
     // spell, and it returned, so the tick was spent. A priest standing safely at the back at full
@@ -12548,15 +17814,30 @@ void PartyBotAI::UpdateInCombatAI_Priest()
         }
     }
 
-    if (m_spells.priest.pInnerFocus &&
-       (me->GetPowerPercent(POWER_MANA) < 50.0f) &&
-        CanTryToCastSpell(me, m_spells.priest.pInnerFocus))
+    // Inner Focus makes the next spell free and adds a quarter to its critical chance, so it is
+    // spent where both pay: on the heal about to go out to somebody badly hurt, or the Mind Blast
+    // about to go out. Cast on nothing but a mana threshold it was spent on whatever came next,
+    // which for a healer was as often a shield or a wand as a heal.
+    auto const focus = [this]()
     {
-        DoCastSpell(me, m_spells.priest.pInnerFocus);
-    }
+        if (m_spells.priest.pInnerFocus &&
+           !me->HasAura(m_spells.priest.pInnerFocus->Id) &&
+            CanTryToCastSpell(me, m_spells.priest.pInnerFocus))
+            DoCastSpell(me, m_spells.priest.pInnerFocus);
+    };
 
     if (GetRole() == ROLE_HEALER || (!me->GetVictim() && me->GetShapeshiftForm() == FORM_NONE))
     {
+        Unit* const pEmergency = SelectHealTarget(CB_HEAL_EMERGENCY_PERCENT, CB_HEAL_EMERGENCY_PERCENT);
+
+        // Somebody about to die outranks everything else a healer could do with the cast.
+        if (pEmergency)
+        {
+            focus();
+            if (HealInjuredTargetDirect(pEmergency))
+                return;
+        }
+
         // Shield allies being attacked.
         if (m_spells.priest.pPowerWordShield && HasManaToSpendOnAbsorbs())
         {
@@ -12570,15 +17851,34 @@ void PartyBotAI::UpdateInCombatAI_Priest()
             }
         }
 
+        if (!pEmergency && TryGroupHeal())
+            return;
+
         // Direct heal more seriously injured.
         if (Unit* pTarget = SelectHealTarget(60.0f, 80.0f))
+        {
+            if (pTarget->GetHealthPercent() < 50.0f)
+                focus();
             if (HealInjuredTargetDirect(pTarget))
                 return;
+        }
 
         // Apply HoT aura for small injuries.
         if (Unit* pTarget = SelectPeriodicHealTarget(80.0f, 90.0f))
             if (HealInjuredTargetPeriodic(pTarget))
                 return;
+
+        if (GetRole() == ROLE_HEALER)
+        {
+            // Nothing needs healing this tick, which is the moment for the buffs a healer would
+            // otherwise never find a free global cooldown for.
+            Player* pLeader = GetPartyLeader();
+            if (pLeader)
+                TryPowerInfusion(SelectAttackTarget(pLeader));
+
+            if (TryFearWardTank())
+                return;
+        }
 
         if (GetRole() == ROLE_HEALER && FindAndPreHealTarget())
             return;
@@ -12613,28 +17913,37 @@ void PartyBotAI::UpdateInCombatAI_Priest()
                 return;
         }
 
+        TryPowerInfusion(pVictim);
+
         if (m_spells.priest.pVampiricEmbrace &&
+            IsWorthDotting(pVictim, m_spells.priest.pVampiricEmbrace) &&
             CanTryToCastSpell(pVictim, m_spells.priest.pVampiricEmbrace))
         {
             if (DoCastSpell(pVictim, m_spells.priest.pVampiricEmbrace) == SPELL_CAST_OK)
                 return;
         }
 
-        if (m_spells.priest.pMindBlast &&
-            CanTryToCastSpell(pVictim, m_spells.priest.pMindBlast))
-        {
-            if (DoCastSpell(pVictim, m_spells.priest.pMindBlast) == SPELL_CAST_OK)
-                return;
-        }
-
+        // The dot first: it is the cheapest damage the priest owns, and every second it is up
+        // before the Mind Blast is a tick the blast would otherwise have delayed.
         if (m_spells.priest.pShadowWordPain &&
+            IsWorthDotting(pVictim, m_spells.priest.pShadowWordPain) &&
             CanTryToCastSpell(pVictim, m_spells.priest.pShadowWordPain))
         {
             if (DoCastSpell(pVictim, m_spells.priest.pShadowWordPain) == SPELL_CAST_OK)
                 return;
         }
 
+        if (m_spells.priest.pMindBlast &&
+            CanTryToCastSpell(pVictim, m_spells.priest.pMindBlast))
+        {
+            if (me->GetPowerPercent(POWER_MANA) < 60.0f)
+                focus();
+            if (DoCastSpell(pVictim, m_spells.priest.pMindBlast) == SPELL_CAST_OK)
+                return;
+        }
+
         if (m_spells.priest.pDevouringPlague &&
+            IsWorthDotting(pVictim, m_spells.priest.pDevouringPlague) &&
             CanTryToCastSpell(pVictim, m_spells.priest.pDevouringPlague))
         {
             if (DoCastSpell(pVictim, m_spells.priest.pDevouringPlague) == SPELL_CAST_OK)
@@ -12654,8 +17963,13 @@ void PartyBotAI::UpdateInCombatAI_Priest()
                 return;
         }
 
+        // Against a creature Mana Burn is a worse Mind Flay at twice the price: the damage is half
+        // the mana burned and the mob's mana was never what was killing the group. A player
+        // healer's bar is the exception.
         if (m_spells.priest.pManaBurn &&
+            pVictim->IsPlayer() &&
            (pVictim->GetPowerType() == POWER_MANA) &&
+            pVictim->GetPowerPercent(POWER_MANA) > 10.0f &&
             CanTryToCastSpell(pVictim, m_spells.priest.pManaBurn))
         {
             if (DoCastSpell(pVictim, m_spells.priest.pManaBurn) == SPELL_CAST_OK)
@@ -12691,6 +18005,14 @@ void PartyBotAI::UpdateInCombatAI_Priest()
                 CanTryToCastSpell(me, m_spells.priest.pHolyNova))
             {
                 if (DoCastSpell(me, m_spells.priest.pHolyNova) == SPELL_CAST_OK)
+                    return;
+            }
+
+            // More damage per cast than Smite and a dot behind it, on a ten second cooldown.
+            if (m_spells.priest.pHolyFire &&
+                CanTryToCastSpell(pVictim, m_spells.priest.pHolyFire))
+            {
+                if (DoCastSpell(pVictim, m_spells.priest.pHolyFire) == SPELL_CAST_OK)
                     return;
             }
 
@@ -12736,6 +18058,70 @@ void PartyBotAI::UpdateOutOfCombatAI_Warlock()
             m_isBuffing = true;
             me->ClearTarget();
             return;
+        }
+    }
+
+    // Conjure a Healthstone when the warlock is not already holding one. It costs a shard and the
+    // stone is unique, so one is the whole of it; TryUseRecoveryStone is what spends it in a fight.
+    if (m_spells.warlock.pCreateHealthstone && m_spells.warlock.pCreateHealthstone->EffectItemType[0] &&
+       !me->HasItemCount(m_spells.warlock.pCreateHealthstone->EffectItemType[0], 1) &&
+        CanTryToCastSpell(me, m_spells.warlock.pCreateHealthstone))
+    {
+        if (DoCastSpell(me, m_spells.warlock.pCreateHealthstone) == SPELL_CAST_OK)
+        {
+            m_isBuffing = true;
+            me->ClearTarget();
+            return;
+        }
+    }
+
+    // Soulstone a healer so a wipe can be undone. First make the stone if none is carried, then
+    // click it on a resurrection-capable healer that is not already carrying the buff. The buff
+    // lasts fifteen minutes on a thirty minute cooldown, so the HasAura check keeps the warlock
+    // from spending a fresh stone on a healer that is already covered.
+    if (m_spells.warlock.pCreateSoulstone && m_spells.warlock.pCreateSoulstone->EffectItemType[0])
+    {
+        uint32 const soulstoneItemId = m_spells.warlock.pCreateSoulstone->EffectItemType[0];
+        if (!me->HasItemCount(soulstoneItemId, 1))
+        {
+            if (CanTryToCastSpell(me, m_spells.warlock.pCreateSoulstone) &&
+                DoCastSpell(me, m_spells.warlock.pCreateSoulstone) == SPELL_CAST_OK)
+            {
+                m_isBuffing = true;
+                me->ClearTarget();
+                return;
+            }
+        }
+        else if (ItemPrototype const* pProto = sObjectMgr.GetItemPrototype(soulstoneItemId))
+        {
+            uint32 useSpell = 0;
+            for (auto const& itr : pProto->Spells)
+                if (itr.SpellId && itr.SpellTrigger == ITEM_SPELLTRIGGER_ON_USE)
+                {
+                    useSpell = itr.SpellId;
+                    break;
+                }
+
+            if (Group* pGroup = me->GetGroup())
+            {
+                for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+                {
+                    Player* pMember = itr->getSource();
+                    if (!pMember || !pMember->IsAlive() || pMember->GetMap() != me->GetMap() ||
+                        !IsHealerClass(pMember->GetClass()))
+                        continue;
+
+                    if (useSpell && pMember->HasAura(useSpell))
+                        continue;
+
+                    if (UseCarriedItemOn(soulstoneItemId, pMember))
+                    {
+                        m_isBuffing = true;
+                        me->ClearTarget();
+                        return;
+                    }
+                }
+            }
         }
     }
 
@@ -12918,6 +18304,314 @@ bool PartyBotAI::IsWorthDotting(Unit const* pVictim, SpellEntry const* pSpellEnt
     return healthPool > uint64(me->GetMaxHealth() * PB_DOT_WORTH_HEALTH_MULTIPLE);
 }
 
+bool PartyBotAI::GroupHasLivingHealer() const
+{
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return false;
+
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (pMember && pMember != me && pMember->IsAlive() &&
+            pMember->GetMap() == me->GetMap() && IsHealerClass(pMember->GetClass()))
+            return true;
+    }
+
+    return false;
+}
+
+uint32 PartyBotAI::CountAreaDamageTargets(Unit const* pAround, float radius, SpellEntry const* pDamage,
+                                          bool& wakes) const
+{
+    wakes = false;
+    if (!pAround)
+        return 0;
+
+    std::list<Unit*> nearby;
+    me->GetEnemyListInRadiusAround(pAround, radius, nearby);
+
+    uint32 count = 0;
+    for (Unit* pEnemy : nearby)
+    {
+        if (!pEnemy || !pEnemy->IsAlive())
+            continue;
+
+        if (!IsEngagedWithGroup(pEnemy))
+        {
+            Creature const* pCreature = pEnemy->ToCreature();
+            if (pCreature && !pCreature->IsInCombat() &&
+                pCreature->GetCreatureType() != CREATURE_TYPE_CRITTER)
+                wakes = true;
+            continue;
+        }
+
+        // Scholomance's Risen Aberrations carry school_immune_mask 124, everything but physical
+        // and holy, and are the most numerous thing in the rooms where a crowd forms.
+        if (pDamage && pEnemy->IsImmuneToSpell(pDamage, false))
+            continue;
+
+        ++count;
+    }
+
+    return count;
+}
+
+static constexpr float PB_HELLFIRE_FALLBACK_RADIUS = 10.0f;
+
+SpellEntry const* PartyBotAI::GetHellfireBurst(float& radius) const
+{
+    radius = PB_HELLFIRE_FALLBACK_RADIUS;
+
+    SpellEntry const* pHellfire = m_spells.warlock.pHellfire;
+    if (!pHellfire)
+        return nullptr;
+
+    // Hellfire's own effects are two auras on the caster; the radius and the damage to enemies
+    // belong to the spell its periodic trigger casts. So the area rules in CanTryToCastSpell,
+    // which read the radius off the spell being cast, see nothing to check and wave it through.
+    for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+    {
+        if (pHellfire->EffectApplyAuraName[i] != SPELL_AURA_PERIODIC_TRIGGER_SPELL)
+            continue;
+
+        SpellEntry const* pBurst = sSpellMgr.GetSpellEntry(pHellfire->EffectTriggerSpell[i]);
+        if (!pBurst)
+            continue;
+
+        float widest = 0.0f;
+        for (uint32 radiusIndex : pBurst->EffectRadiusIndex)
+            if (radiusIndex)
+                widest = std::max(widest, Spells::GetSpellRadius(sSpellRadiusStore.LookupEntry(radiusIndex)));
+
+        if (widest > 0.0f)
+            radius = widest;
+
+        return pBurst;
+    }
+
+    return nullptr;
+}
+
+uint32 PartyBotAI::GetHellfireSelfDamagePerTick() const
+{
+    SpellEntry const* pHellfire = m_spells.warlock.pHellfire;
+    if (!pHellfire)
+        return 0;
+
+    for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        if (pHellfire->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_DAMAGE)
+            return uint32(std::max(0, pHellfire->EffectBasePoints[i] + 1));
+
+    return 0;
+}
+
+// Rank 3 burns the warlock for 208 a second over a fifteen second channel, 3,120 in all. Sixty
+// percent of a 1,900 health warlock is five of those ticks, so a percentage alone let the channel
+// start on a bar that could not survive a third of it. Start with this many ticks in hand...
+static constexpr uint32 PB_HELLFIRE_START_TICKS_OF_HEALTH = 10;
+static constexpr float PB_HELLFIRE_START_HEALTH_PERCENT = 60.0f;
+static constexpr uint32 PB_HELLFIRE_MIN_TARGETS = 3;
+// ...and let go of it at either of these, or once fewer than two enemies it can hurt remain.
+static constexpr uint32 PB_HELLFIRE_STOP_TICKS_OF_HEALTH = 4;
+static constexpr float PB_HELLFIRE_STOP_HEALTH_PERCENT = 45.0f;
+static constexpr uint32 PB_HELLFIRE_KEEP_TARGETS = 2;
+// A shackle or sheep this close to the edge of the burst is close enough to break.
+static constexpr float PB_HELLFIRE_CC_MARGIN = 2.0f;
+
+// The least health a Life Tap may leave behind, with a healer in the group and without one.
+static constexpr float PB_LIFE_TAP_HEALED_FLOOR = 60.0f;
+static constexpr float PB_LIFE_TAP_ALONE_FLOOR = 50.0f;
+
+bool PartyBotAI::StopUnsafeHellfire()
+{
+    SpellEntry const* pHellfire = m_spells.warlock.pHellfire;
+    if (!pHellfire)
+        return false;
+
+    Spell const* pChannel = me->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+    if (!pChannel || !pChannel->m_spellInfo ||
+        pChannel->m_spellInfo->SpellName[0] != pHellfire->SpellName[0])
+        return false;
+
+    float radius = 0.0f;
+    SpellEntry const* pBurst = GetHellfireBurst(radius);
+    bool wakes = false;
+    uint32 const targets = CountAreaDamageTargets(me, radius, pBurst ? pBurst : pHellfire, wakes);
+    uint32 const tick = GetHellfireSelfDamagePerTick();
+    bool const low = me->GetHealthPercent() < PB_HELLFIRE_STOP_HEALTH_PERCENT ||
+                     me->GetHealth() <= tick * PB_HELLFIRE_STOP_TICKS_OF_HEALTH;
+    bool const cc = IsBreakableCrowdControlInRange(radius + PB_HELLFIRE_CC_MARGIN);
+
+    if (!low && !wakes && !cc && targets >= PB_HELLFIRE_KEEP_TARGETS)
+        return false;
+
+    me->InterruptSpell(CURRENT_CHANNELED_SPELL, true);
+
+    if (IsCombatLogged())
+    {
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] hellfirestop bot='%s' hp=%.0f health=%u tick=%u targets=%u wakes=%u cc=%u",
+                 me->GetName(), me->GetHealthPercent(), me->GetHealth(), tick, targets,
+                 wakes ? 1 : 0, cc ? 1 : 0);
+    }
+
+    return true;
+}
+
+bool PartyBotAI::IsImmuneToMyDamage(Unit const* pTarget) const
+{
+    Creature const* pCreature = pTarget ? pTarget->ToCreature() : nullptr;
+    if (!pCreature)
+        return false;
+
+    // The schools a caster's whole rotation is written in. Priests are left out because Smite and
+    // Holy Fire are holy, which nothing in the database is immune to on its own.
+    uint32 schools = 0;
+    switch (me->GetClass())
+    {
+        case CLASS_WARLOCK:
+            schools = SPELL_SCHOOL_MASK_SHADOW | SPELL_SCHOOL_MASK_FIRE;
+            break;
+        case CLASS_MAGE:
+            schools = SPELL_SCHOOL_MASK_FROST | SPELL_SCHOOL_MASK_FIRE | SPELL_SCHOOL_MASK_ARCANE;
+            break;
+        case CLASS_SHAMAN:
+            schools = SPELL_SCHOOL_MASK_NATURE | SPELL_SCHOOL_MASK_FIRE | SPELL_SCHOOL_MASK_FROST;
+            break;
+        case CLASS_DRUID:
+            schools = SPELL_SCHOOL_MASK_NATURE | SPELL_SCHOOL_MASK_ARCANE;
+            break;
+        default:
+            return false;
+    }
+
+    uint32 const immune = pCreature->GetCreatureInfo()->school_immune_mask;
+    for (uint32 mask = 1; mask <= schools; mask <<= 1)
+    {
+        if ((schools & mask) && !(immune & mask) && !pTarget->IsImmuneToSchoolMask(mask))
+            return false;
+    }
+
+    return true;
+}
+
+Unit* PartyBotAI::SelectDamageableFocusAlternative(Unit const* pFocus) const
+{
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return nullptr;
+
+    Unit* pBest = nullptr;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || pMember->GetMap() != me->GetMap())
+            continue;
+
+        for (const auto pAttacker : pMember->GetAttackers())
+        {
+            if (pAttacker == pFocus || !IsValidHostileTarget(pAttacker) ||
+                !me->IsWithinDist(pAttacker, 50.0f) || IsIgnoredByParty(pAttacker) ||
+                IsProtectedByCrowdControl(pAttacker) || IsImmuneToMyDamage(pAttacker))
+                continue;
+
+            if (!pBest || pAttacker->GetHealthPercent() < pBest->GetHealthPercent())
+                pBest = pAttacker;
+        }
+    }
+
+    return pBest;
+}
+
+SpellEntry const* PartyBotAI::SelectWarlockCurse(Unit* pVictim) const
+{
+    if (!pVictim)
+        return nullptr;
+
+    // Phase 2 wants Curse of Agony ticking, not the utility curse this warlock
+    // was assigned for the group. Elements and Recklessness do not fill her
+    // debuff bar, and Doom waits a minute for one hit. The hover is the only
+    // place this overrides the assignment.
+    if (pVictim->GetEntry() == PB_ONYXIA_ENTRY && m_spells.warlock.pCurseofAgony)
+    {
+        Creature const* ony = pVictim->ToCreature();
+        if (ony && OnyxiaIsAirborne(ony))
+            return m_spells.warlock.pCurseofAgony;
+    }
+
+    // Group makeup and this warlock's rank among the others, lowest guid first. Hunters count as
+    // physical because Curse of Recklessness is attack power, which their shots scale from too.
+    uint32 casters = (me->GetClass() == CLASS_MAGE || me->GetClass() == CLASS_WARLOCK) ? 1 : 0;
+    uint32 physical = (me->GetClass() == CLASS_ROGUE || me->GetClass() == CLASS_HUNTER ||
+                       me->GetClass() == CLASS_WARRIOR) ? 1 : 0;
+    uint32 index = 0;
+
+    if (Group* pGroup = me->GetGroup())
+    {
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player* pMember = itr->getSource();
+            if (!pMember || pMember == me || !pMember->IsAlive() || pMember->GetMap() != me->GetMap())
+                continue;
+
+            switch (pMember->GetClass())
+            {
+                case CLASS_MAGE:
+                    ++casters;
+                    break;
+                case CLASS_ROGUE:
+                case CLASS_HUNTER:
+                case CLASS_WARRIOR:
+                    ++physical;
+                    break;
+                case CLASS_WARLOCK:
+                    ++casters;
+                    if (pMember->GetGUIDLow() < me->GetGUIDLow())
+                        ++index;
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+    // Utility curses, ordered by which the group gains the most from: Recklessness leads a party
+    // that is mostly swinging weapons, the spell-damage curses lead one that is mostly casting.
+    // Each distinct warlock takes the next one down, so a second warlock amps a different school
+    // rather than reapplying the first's curse.
+    SpellEntry const* utility[3] = {};
+    uint32 count = 0;
+    bool const meleeLead = physical > casters;
+
+    // Never on a mob the instance wants feared: its fleeing immunity outlasts every Fear in reach.
+    Creature const* pCreature = pVictim->ToCreature();
+    SpellEntry const* pReckless = m_tactics && pCreature &&
+                                  m_tactics->GetSpareControlClass(pCreature->GetEntry())
+                                ? nullptr : m_spells.warlock.pCurseofRecklessness;
+
+    if (meleeLead && pReckless)
+        utility[count++] = pReckless;
+    if (m_spells.warlock.pCurseoftheElements)
+        utility[count++] = m_spells.warlock.pCurseoftheElements;
+    if (m_spells.warlock.pCurseofShadow)
+        utility[count++] = m_spells.warlock.pCurseofShadow;
+    if (!meleeLead && count < 3 && pReckless)
+        utility[count++] = pReckless;
+
+    if (index < count && utility[index])
+        return utility[index];
+
+    // Past the utility curses, this warlock does damage. Doom hits once for a great deal and only
+    // pays off on a boss that will outlive its one minute timer; everything else takes Agony.
+    if (m_spells.warlock.pCurseofDoom && IsFightWorthCooldowns(pVictim) &&
+        !OnyxiaSavesDamageCooldowns() &&
+        EstimateSecondsToLive(pVictim) >= 60.0f)
+        return m_spells.warlock.pCurseofDoom;
+
+    return m_spells.warlock.pCurseofAgony;
+}
+
 void PartyBotAI::UpdateInCombatAI_Warlock()
 {
     if (Unit* pVictim = me->GetVictim())
@@ -12980,25 +18674,62 @@ void PartyBotAI::UpdateInCombatAI_Warlock()
                 return;
         }
 
-        // Curse of Agony with the other damage over time effects rather than below Fear and
-        // Drain Life, which is where it was and which meant it landed last or not at all. It is
-        // the warlock's cheapest damage per point of mana and it runs for twenty four seconds, so
-        // on anything that lives long enough to be worth a curse it wants to be up in the first
-        // few seconds alongside Immolate and Corruption, not after the fight has turned.
-        if (m_spells.warlock.pCurseofAgony &&
-            IsWorthDotting(pVictim, m_spells.warlock.pCurseofAgony) &&
-            CanTryToCastSpell(pVictim, m_spells.warlock.pCurseofAgony))
+        // The warlock's one curse, assigned rather than always Curse of Agony. A lone warlock in a
+        // caster group takes Elements, a melee group takes Recklessness, and a second warlock amps
+        // a different school; whoever is left over does damage with Doom or Agony. Agony and Doom
+        // still pass the worth-dotting gate so a curse is not spent on a mob that dies first, but
+        // the utility curves are kept up on anything worth a curse at all because the group reads
+        // the amp, not just this warlock. See SelectWarlockCurse.
+        if (SpellEntry const* pCurse = SelectWarlockCurse(pVictim))
         {
-            if (DoCastSpell(pVictim, m_spells.warlock.pCurseofAgony) == SPELL_CAST_OK)
-                return;
+            bool const isDamageCurse = pCurse == m_spells.warlock.pCurseofAgony ||
+                                       pCurse == m_spells.warlock.pCurseofDoom;
+            if ((!isDamageCurse || IsWorthDotting(pVictim, pCurse)) &&
+                CanTryToCastSpell(pVictim, pCurse))
+            {
+                if (DoCastSpell(pVictim, pCurse) == SPELL_CAST_OK)
+                    return;
+            }
         }
 
+        // Below 80 percent it is a heal. On Onyxia's hover it is also a damage
+        // over time that belongs on her with Corruption and Agony, including
+        // while the warlock is healthy. Immolate is tried above and refused
+        // when she is immune to fire.
+        bool const onyxiaHover = pVictim->GetEntry() == PB_ONYXIA_ENTRY &&
+                                 OnyxiaIsAirborne(pVictim->ToCreature());
         if (m_spells.warlock.pSiphonLife &&
-           (me->GetHealthPercent() < 80.0f) &&
+           (me->GetHealthPercent() < 80.0f || onyxiaHover) &&
             IsWorthDotting(pVictim, m_spells.warlock.pSiphonLife) &&
             CanTryToCastSpell(pVictim, m_spells.warlock.pSiphonLife))
         {
             if (DoCastSpell(pVictim, m_spells.warlock.pSiphonLife) == SPELL_CAST_OK)
+                return;
+        }
+
+        // Hellfire for a warlock buried in a swarm. It is a self-centered channel that burns the
+        // warlock as hard as everything around it, so it is only ever the right answer with a
+        // healer behind the bar, plenty of health to spend, and enough mobs on top of the warlock
+        // that the area damage outruns the self damage. The aura-refresh rule lets the channel run
+        // rather than reclipping it each tick.
+        //
+        // Only what the burst can hurt is counted, and only what the group is already fighting:
+        // the pull rules never see Hellfire, so it would otherwise wake whatever stands within
+        // ten yards. StopUnsafeHellfire lets go of the channel once any of this stops holding.
+        if (m_spells.warlock.pHellfire &&
+            me->GetHealthPercent() > PB_HELLFIRE_START_HEALTH_PERCENT &&
+            me->GetHealth() > GetHellfireSelfDamagePerTick() * PB_HELLFIRE_START_TICKS_OF_HEALTH &&
+            GroupHasLivingHealer() &&
+           !IsBreakableCrowdControlInRange(PB_AOE_CC_SAFETY_RADIUS) &&
+            CanTryToCastSpell(me, m_spells.warlock.pHellfire))
+        {
+            float radius = 0.0f;
+            SpellEntry const* pBurst = GetHellfireBurst(radius);
+            bool wakes = false;
+            uint32 const targets = CountAreaDamageTargets(me, radius,
+                                                          pBurst ? pBurst : m_spells.warlock.pHellfire, wakes);
+            if (!wakes && targets >= PB_HELLFIRE_MIN_TARGETS &&
+                DoCastSpell(me, m_spells.warlock.pHellfire) == SPELL_CAST_OK)
                 return;
         }
 
@@ -13010,8 +18741,14 @@ void PartyBotAI::UpdateInCombatAI_Warlock()
         // 22:51:22 and not get Immolate onto Antu'sul until 22:51:31, nine seconds of the boss
         // fight spent on trash the tank was already holding. The dots go on first now; if there
         // is still a crowd worth the channel afterwards, it is still here.
-        if (m_spells.warlock.pRainOfFire &&
-           (me->GetEnemyCountInRadiusAround(pVictim, 10.0f) > 2) &&
+        bool rainWakes = false;
+        // A channel on the ground under a hovering Onyxia misses her and spends
+        // the eight seconds Shadow Bolt should have used. Whelps are the melee's.
+        bool const rainOnHoveringOnyxia = pVictim->GetEntry() == PB_ONYXIA_ENTRY &&
+                                          OnyxiaIsAirborne(pVictim->ToCreature());
+        if (m_spells.warlock.pRainOfFire && !rainOnHoveringOnyxia &&
+            CountAreaDamageTargets(pVictim, 10.0f, m_spells.warlock.pRainOfFire, rainWakes) > 2 &&
+           !IsBreakableCrowdControlInRange(PB_AOE_CC_SAFETY_RADIUS, pVictim) &&
             CanTryToCastSpell(pVictim, m_spells.warlock.pRainOfFire))
         {
             if (DoCastSpell(pVictim, m_spells.warlock.pRainOfFire) == SPELL_CAST_OK)
@@ -13029,6 +18766,7 @@ void PartyBotAI::UpdateInCombatAI_Warlock()
         if (m_spells.warlock.pFear &&
             pVictim->GetVictim() == me &&
            !WouldFearPullExtraEnemies() &&
+           !IsSpareControlFight() &&
             CanTryToCastSpell(pVictim, m_spells.warlock.pFear))
         {
             if (DoCastSpell(pVictim, m_spells.warlock.pFear) == SPELL_CAST_OK)
@@ -13044,6 +18782,7 @@ void PartyBotAI::UpdateInCombatAI_Warlock()
         if (m_spells.warlock.pHowlofTerror &&
             GetAttackersInRangeCount(10.0f) > 1 &&
            !WouldFearPullExtraEnemies() &&
+           !IsSpareControlFight() &&
             CanTryToCastSpell(me, m_spells.warlock.pHowlofTerror))
         {
             if (DoCastSpell(me, m_spells.warlock.pHowlofTerror) == SPELL_CAST_OK)
@@ -13069,17 +18808,49 @@ void PartyBotAI::UpdateInCombatAI_Warlock()
                 return;
         }
 
-        // Tapped at thirty percent rather than ten. Life Tap is how a warlock funds the rest of
-        // the fight, and at ten percent the mana is already gone: the bot spent the intervening
-        // seconds unable to afford a Shadow Bolt, which is precisely the stretch the tap exists to
-        // prevent. The health floor is what keeps this from being a way to die.
-        if (m_spells.warlock.pLifeTap &&
-           (me->GetPowerPercent(POWER_MANA) < 30.0f) &&
-           (me->GetHealthPercent() > 70.0f) &&
-            CanTryToCastSpell(me, m_spells.warlock.pLifeTap))
+        // Dark Pact ahead of Life Tap where the pet can pay for it. It pulls mana from the demon
+        // instead of the warlock's own health, so it is free of the health cost that caps how often
+        // Life Tap can be used, and a Felhunter in particular sits on a mana pool the fight rarely
+        // spends. Only when the pet actually has mana to give, or the spell does nothing.
+        if (m_spells.warlock.pDarkPact &&
+           (me->GetPowerPercent(POWER_MANA) < 40.0f))
         {
-            if (DoCastSpell(me, m_spells.warlock.pLifeTap) == SPELL_CAST_OK)
-                return;
+            Pet* pPet = me->GetPet();
+            if (pPet && pPet->IsAlive() && pPet->GetPowerType() == POWER_MANA &&
+                pPet->GetPower(POWER_MANA) > 0 &&
+                CanTryToCastSpell(me, m_spells.warlock.pDarkPact))
+            {
+                if (DoCastSpell(me, m_spells.warlock.pDarkPact) == SPELL_CAST_OK)
+                    return;
+            }
+        }
+
+        // Life Tap trades health for mana, so how low the mana has to fall before it is worth a
+        // hit depends on whether anyone will heal the hit back. With a healer the warlock taps
+        // early and often, keeping the bar full enough to always afford a Shadow Bolt; alone it
+        // waits until the mana is genuinely scarce and only taps while well clear of danger.
+        //
+        // The percentages alone assumed a tap is a small slice of the bar. Rank 6 is 420 health,
+        // which is twenty two percent of a 1,900 health warlock, so the health left after the tap
+        // is what is checked as well.
+        if (m_spells.warlock.pLifeTap)
+        {
+            bool const healer = GroupHasLivingHealer();
+            int32 cost = 0;
+            for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                cost = std::max(cost, m_spells.warlock.pLifeTap->EffectBasePoints[i] + 1);
+            float const afterPercent = me->GetMaxHealth()
+                ? 100.0f * float(std::max(0, int32(me->GetHealth()) - cost)) / float(me->GetMaxHealth())
+                : 0.0f;
+            bool const tap = healer ? (me->GetPowerPercent(POWER_MANA) < 50.0f && me->GetHealthPercent() > 75.0f &&
+                                       afterPercent >= PB_LIFE_TAP_HEALED_FLOOR)
+                                    : (me->GetPowerPercent(POWER_MANA) < 25.0f && me->GetHealthPercent() > 50.0f &&
+                                       afterPercent >= PB_LIFE_TAP_ALONE_FLOOR);
+            if (tap && CanTryToCastSpell(me, m_spells.warlock.pLifeTap))
+            {
+                if (DoCastSpell(me, m_spells.warlock.pLifeTap) == SPELL_CAST_OK)
+                    return;
+            }
         }
 
         // The wand tail that used to sit here is gone. KeepBusy fires one at the end of every
@@ -13157,6 +18928,18 @@ void PartyBotAI::UpdateOutOfCombatAI_Warrior()
                 return;
         }
     }
+    // Berserker Stance once it is trained, because that is where the damage rotation fights and
+    // swaps to on its first tick. Waiting in Battle Stance for a Charge cost a stance change at the
+    // start of every pull -- thirteen of each in one run, against a single Charge.
+    else if (m_spells.warrior.pBerserkerStance)
+    {
+        if (me->GetShapeshiftForm() != FORM_BERSERKERSTANCE &&
+            CanTryToCastSpell(me, m_spells.warrior.pBerserkerStance))
+        {
+            if (DoCastSpell(me, m_spells.warrior.pBerserkerStance) == SPELL_CAST_OK)
+                return;
+        }
+    }
     else if (m_spells.warrior.pBattleStance &&
         CanTryToCastSpell(me, m_spells.warrior.pBattleStance))
     {
@@ -13165,7 +18948,7 @@ void PartyBotAI::UpdateOutOfCombatAI_Warrior()
     }
 
     if (m_spells.warrior.pBattleShout &&
-       !me->HasAura(m_spells.warrior.pBattleShout->Id))
+        IsValidBuffTarget(me, m_spells.warrior.pBattleShout))
     {
         if (CanTryToCastSpell(me, m_spells.warrior.pBattleShout))
             DoCastSpell(me, m_spells.warrior.pBattleShout);
@@ -13309,6 +19092,16 @@ bool PartyBotAI::ShouldReserveGlobalCooldownForInterrupt(Unit const* pVictim) co
     {
         if (GetWorstKnownCastPriority(pHealer) < minWorstKnown)
             return false;
+
+        // One that heals at any health would hold the global for the whole fight. Her timer is
+        // known once the first heal has been seen, so only the moments before the next one.
+        if (IsHealerToInterrupt(pHealer))
+        {
+            SharedStateGuard guard(s_sharedStateLock);
+            auto itr = g_watchedHeals.find(pHealer->GetObjectGuid().GetRawValue());
+            if (itr != g_watchedHeals.end() && !IsWatchedHealDueWithin(itr->second, PB_HEAL_GUARD_GCD_LEAD_MS))
+                return false;
+        }
 
         // Already casting, in which case InterruptHostileCasters is about to spend the ability
         // this very tick and there is nothing to reserve it for.
@@ -13695,6 +19488,11 @@ static constexpr uint32 PB_SWARM_STANCE_MIN_HOLD_MS = 6000;
 static constexpr uint32 PB_SWARM_STANCE_GRACE_MS = 3000;
 static constexpr float PB_SWARM_STANCE_ENTER_HEALTH = 50.0f;
 static constexpr float PB_SWARM_STANCE_LEAVE_HEALTH = 40.0f;
+// Challenging Shout is a ten minute cooldown, so it waits for a real loss of the pile rather than
+// one Reservist on a priest. Demoralizing Shout is threat on every mob it lands on, so three fresh
+// ones are worth the rage.
+static constexpr uint32 PB_SWARM_CHALLENGE_MIN_LOOSE = 4;
+static constexpr uint32 PB_SWARM_DEMO_MIN_TARGETS = 3;
 
 uint32 PartyBotAI::CountEngagedSwarmFodder(bool& eliteEngaged) const
 {
@@ -13792,6 +19590,13 @@ void PartyBotAI::UpdateInCombatAI_WarriorTank(Unit* pVictim)
             return;
     }
 
+    // Offtank on Onyxia. The damage hold already refuses spells, and the casts
+    // still went out: Heroic Strike, Sunder, Shield Slam, Revenge. Nothing in
+    // this rotation is allowed to touch her. Whelps and warders are not her.
+    if (m_onyxiaHoldDamage && pVictim && pVictim->GetEntry() == PB_ONYXIA_ENTRY &&
+        GetGroupMainTank() != me)
+        return;
+
     // Shield Bash is worth more than a Sunder. Below the stance swap, which has to happen first
     // because Shield Bash cannot be cast outside Defensive, and below nothing else: the tank's
     // own survival cooldowns are further down and a dead tank interrupts nothing, but those are
@@ -13857,10 +19662,12 @@ void PartyBotAI::UpdateInCombatAI_WarriorTank(Unit* pVictim)
 
     // Mitigation, and also the supply of Revenge below, which only unlocks off a block, dodge or
     // parry: a guaranteed block is the only one of those a tank can arrange for itself. Held
-    // above a rage floor so that the ten it costs is never the ten Shield Slam needed.
+    // above a rage floor so that the ten it costs is never the ten Shield Slam needed, except under
+    // pressure, where the ten is better spent on not dying.
     if (m_spells.warrior.pShieldBlock && IsWearingShield(me) &&
        !me->GetAttackers().empty() &&
-        me->GetPower(POWER_RAGE) >= ScaleTankRage(PB_TANK_RAGE_BLOCK) &&
+       (me->GetHealthPercent() < PB_TANK_BLOCK_PRESSURE_HEALTH ||
+        me->GetPower(POWER_RAGE) >= ScaleTankRage(PB_TANK_RAGE_BLOCK)) &&
         CanTryToCastSpell(me, m_spells.warrior.pShieldBlock))
     {
         if (DoCastSpell(me, m_spells.warrior.pShieldBlock) == SPELL_CAST_OK)
@@ -13873,9 +19680,64 @@ void PartyBotAI::UpdateInCombatAI_WarriorTank(Unit* pVictim)
     //
     // In a swarm Thunder Clap leads instead: threat on everything around the tank at once, against
     // mobs that each die too fast for single target threat to matter.
-    if (swarmStance && me->GetShapeshiftForm() == FORM_BATTLESTANCE &&
+    // In the Lyceum stack the shouts are counted across the pile rather than read off one target,
+    // because they are centred on the warrior and the pile is what they are for.
+    if (GetSwarmStackAnchor())
+    {
+        std::list<Unit*> pile;
+        me->GetEnemyListInRadiusAround(me, 10.0f, pile);
+
+        uint32 onOthers = 0;
+        uint32 undemoralized = 0;
+        for (Unit* pUnit : pile)
+        {
+            if (!pUnit->IsAlive() || !IsValidHostileTarget(pUnit) || !IsEngagedWithGroup(pUnit))
+                continue;
+
+            Unit const* pHolder = pUnit->GetVictim();
+            if (pHolder && pHolder != me && !IsTankBot(pHolder))
+                ++onOthers;
+
+            if (m_spells.warrior.pDemoralizingShout &&
+               !pUnit->HasAura(m_spells.warrior.pDemoralizingShout->Id))
+                ++undemoralized;
+        }
+
+        // Everything in reach of the shout taken off the casters at once: the one thing that
+        // saves a stack whose healers have pulled the stream off the tank.
+        if (m_spells.warrior.pChallengingShout && onOthers >= PB_SWARM_CHALLENGE_MIN_LOOSE &&
+            CanTryToCastSpell(me, m_spells.warrior.pChallengingShout))
+        {
+            if (DoCastSpell(me, m_spells.warrior.pChallengingShout) == SPELL_CAST_OK)
+            {
+                if (IsCombatLogged())
+                    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                             "[BotCombat] swarmtank bot='%s' cast 'Challenging Shout' with %u on "
+                             "others in reach", me->GetName(), onOthers);
+                return;
+            }
+        }
+
+        if (swarmStance && me->GetShapeshiftForm() == FORM_BATTLESTANCE &&
+            me->GetEnemyCountInRadiusAround(me, 8.0f) > 1 &&
+            CanTryToCastSpell(pVictim, m_spells.warrior.pThunderClap) &&
+            !IsBreakableCrowdControlInRange(8.0f))
+        {
+            if (DoCastSpell(pVictim, m_spells.warrior.pThunderClap) == SPELL_CAST_OK)
+                return;
+        }
+
+        if (m_spells.warrior.pDemoralizingShout && undemoralized >= PB_SWARM_DEMO_MIN_TARGETS &&
+            CanTryToCastSpell(me, m_spells.warrior.pDemoralizingShout))
+        {
+            if (DoCastSpell(me, m_spells.warrior.pDemoralizingShout) == SPELL_CAST_OK)
+                return;
+        }
+    }
+    else if (swarmStance && me->GetShapeshiftForm() == FORM_BATTLESTANCE &&
         me->GetEnemyCountInRadiusAround(me, 8.0f) > 1 &&
-        CanTryToCastSpell(pVictim, m_spells.warrior.pThunderClap))
+        CanTryToCastSpell(pVictim, m_spells.warrior.pThunderClap) &&
+            !IsBreakableCrowdControlInRange(8.0f))
     {
         if (DoCastSpell(pVictim, m_spells.warrior.pThunderClap) == SPELL_CAST_OK)
             return;
@@ -13927,7 +19789,7 @@ void PartyBotAI::UpdateInCombatAI_WarriorTank(Unit* pVictim)
         }
 
         if (m_spells.warrior.pBattleShout &&
-           !me->HasAura(m_spells.warrior.pBattleShout->Id) &&
+            IsValidBuffTarget(me, m_spells.warrior.pBattleShout) &&
             CanTryToCastSpell(me, m_spells.warrior.pBattleShout))
         {
             if (DoCastSpell(me, m_spells.warrior.pBattleShout) == SPELL_CAST_OK)
@@ -13935,10 +19797,15 @@ void PartyBotAI::UpdateInCombatAI_WarriorTank(Unit* pVictim)
         }
     }
 
+    // In the Lyceum stack with a pile on the tank, rage is for Thunder Clap and nothing single
+    // target is worth it: one measured tank spent eleven Sunders against four Thunder Claps while
+    // the stream walked past it onto the healer.
+    bool const stackPile = GetSwarmStackAnchor() && me->GetEnemyCountInRadiusAround(me, 8.0f) > 1;
+
     // The filler, and the floor of the list: no cooldown, so it runs whenever the two above are
     // spent. Re-applying it at five stacks still makes its full threat, and it leaves the armor
     // debuff that the rest of the raid's damage is scaling off.
-    if (m_spells.warrior.pSunderArmor &&
+    if (m_spells.warrior.pSunderArmor && !stackPile &&
         CanTryToCastSpell(pVictim, m_spells.warrior.pSunderArmor))
     {
         if (DoCastSpell(pVictim, m_spells.warrior.pSunderArmor) == SPELL_CAST_OK)
@@ -13967,7 +19834,9 @@ void PartyBotAI::UpdateInCombatAI_WarriorTank(Unit* pVictim)
     {
         // A swarm's mobs die before a Sunder is worth stacking, so Cleave is not held back for one.
         uint32 floor = Spell::CalculatePowerCost(pDump, me);
-        if (m_spells.warrior.pSunderArmor && !(swarmStance && pDump == m_spells.warrior.pCleave))
+        if (stackPile && m_spells.warrior.pThunderClap && me->GetShapeshiftForm() == FORM_BATTLESTANCE)
+            floor += Spell::CalculatePowerCost(m_spells.warrior.pThunderClap, me);
+        else if (m_spells.warrior.pSunderArmor && !(swarmStance && pDump == m_spells.warrior.pCleave))
             floor += Spell::CalculatePowerCost(m_spells.warrior.pSunderArmor, me);
 
         if (me->GetPower(POWER_RAGE) >= floor &&
@@ -13981,6 +19850,137 @@ void PartyBotAI::UpdateInCombatAI_WarriorTank(Unit* pVictim)
     if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == IDLE_MOTION_TYPE &&
        !me->CanReachWithMeleeAutoAttack(pVictim))
         BeginChasing(pVictim);
+}
+
+// A damage warrior's area damage is split across two stances: Sweeping Strikes and Retaliation are
+// Battle Stance only, Whirlwind is Berserker only. The rotation lives in Berserker, so on a pile it
+// visits Battle Stance for the first two, and the stance switch further down takes it back for
+// Whirlwind while Sweeping Strikes still has charges to spend on it. A stance change caps rage at
+// the Tactical Mastery allowance, so a visit for Sweeping Strikes alone is skipped when it would
+// throw away more than that; Retaliation costs nothing and is worth a full bar on a pile.
+static constexpr uint32 PB_PILE_MIN_ENEMIES = 3;
+static constexpr float PB_PILE_RADIUS = 8.0f;
+static constexpr uint32 PB_PILE_MAX_RAGE_WASTE = 150;
+static constexpr uint32 PB_PILE_BATTLE_MAX_HOLD_MS = 5000;
+static constexpr uint32 PB_PILE_BATTLE_RETRY_MS = 10000;
+
+// Mirrors the Tactical Mastery class scripts SpellAuras.cpp applies on a stance change.
+static uint32 RageKeptOnStanceChange(Unit const* pUnit)
+{
+    for (Aura const* pAura : pUnit->GetAurasByType(SPELL_AURA_OVERRIDE_CLASS_SCRIPTS))
+    {
+        switch (pAura->GetModifier()->m_miscvalue)
+        {
+            case 831: return 50;
+            case 832: return 100;
+            case 833: return 150;
+            case 834: return 200;
+            case 835: return 250;
+            default: break;
+        }
+    }
+    return 0;
+}
+
+bool PartyBotAI::TryWarriorPileStanceDance(Unit* pVictim)
+{
+    m_pileBattleHold = false;
+
+    SpellEntry const* pSweep = m_spells.warrior.pSweepingStrikes;
+    SpellEntry const* pRetaliation = m_spells.warrior.pRetaliation;
+    uint32 const now = WorldTimer::getMSTime();
+    bool const inBattle = me->GetShapeshiftForm() == FORM_BATTLESTANCE;
+
+    uint32 pile = 0;
+    bool sweepReady = false;
+    bool retaliationReady = false;
+    uint32 attackers = 0;
+    if (m_spells.warrior.pBattleStance && (pSweep || pRetaliation) &&
+        me->GetHealthPercent() >= 20.0f &&
+        !(m_pileBattleGaveUpAt && !inBattle &&
+          WorldTimer::getMSTimeDiff(m_pileBattleGaveUpAt, now) < PB_PILE_BATTLE_RETRY_MS) &&
+        !IsBreakableCrowdControlInRange(PB_AOE_CC_SAFETY_RADIUS))
+    {
+        std::list<Unit*> nearby;
+        me->GetEnemyListInRadiusAround(me, PB_PILE_RADIUS, nearby);
+        for (Unit* pUnit : nearby)
+            if (pUnit->IsAlive() && IsValidHostileTarget(pUnit) && IsEngagedWithGroup(pUnit))
+                ++pile;
+
+        attackers = GetAttackersInRangeCount(10.0f);
+        sweepReady = pSweep && me->IsSpellReady(pSweep) && !me->HasAura(pSweep->Id);
+        retaliationReady = pRetaliation && me->IsSpellReady(pRetaliation) &&
+                           attackers >= PB_PILE_MIN_ENEMIES;
+    }
+
+    if (pile < PB_PILE_MIN_ENEMIES || (!sweepReady && !retaliationReady))
+    {
+        m_pileBattleSince = 0;
+        return false;
+    }
+
+    auto logCast = [&](SpellEntry const* pSpell)
+    {
+        if (IsCombatLogged())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] piledance bot='%s' spell='%s' pile=%u attackers=%u rage=%u",
+                     me->GetName(), pSpell->SpellName[0].c_str(), pile, attackers,
+                     me->GetPower(POWER_RAGE) / 10);
+    };
+
+    if (!inBattle)
+    {
+        uint32 const rage = me->GetPower(POWER_RAGE);
+        uint32 const kept = std::min(rage, RageKeptOnStanceChange(me));
+        uint32 const waste = rage - kept;
+        if (!retaliationReady && waste > PB_PILE_MAX_RAGE_WASTE)
+            return false;
+
+        // Sweeping Strikes has to be affordable out of what the swap leaves, or the visit is a
+        // stance change there and another back with nothing cast in between.
+        if (!retaliationReady && kept < Spell::CalculatePowerCost(pSweep, me))
+            return false;
+
+        if (!CanTryToCastSpell(me, m_spells.warrior.pBattleStance) ||
+            DoCastSpell(me, m_spells.warrior.pBattleStance) != SPELL_CAST_OK)
+            return false;
+
+        m_pileBattleSince = now;
+        m_pileBattleHold = true;
+        return true;
+    }
+
+    if (!m_pileBattleSince)
+        m_pileBattleSince = now;
+
+    if (retaliationReady && CanTryToCastSpell(me, pRetaliation) &&
+        DoCastSpell(me, pRetaliation) == SPELL_CAST_OK)
+    {
+        logCast(pRetaliation);
+        m_pileBattleHold = sweepReady;
+        return true;
+    }
+
+    if (sweepReady && CanTryToCastSpell(me, pSweep) &&
+        DoCastSpell(me, pSweep) == SPELL_CAST_OK)
+    {
+        logCast(pSweep);
+        m_pileBattleSince = 0;
+        return true;
+    }
+
+    // Still short of the rage, or on the global cooldown. The rest of the rotation runs meanwhile
+    // and Overpower is castable here, but the stance is held only so long before Whirlwind is worth
+    // more than the wait.
+    if (WorldTimer::getMSTimeDiff(m_pileBattleSince, now) < PB_PILE_BATTLE_MAX_HOLD_MS)
+    {
+        m_pileBattleHold = true;
+        return false;
+    }
+
+    m_pileBattleGaveUpAt = now;
+    m_pileBattleSince = 0;
+    return false;
 }
 
 void PartyBotAI::UpdateInCombatAI_Warrior()
@@ -14032,12 +20032,36 @@ void PartyBotAI::UpdateInCombatAI_Warrior()
         // Then Battle Shout, which is not this warrior's damage but the whole group's: attack
         // power for every melee in the party, on a two minute duration that nothing was renewing
         // once a fight had started. Out of combat buffing covered the pull and nothing after it.
+        //
+        // Asked by rank rather than by spell id: a warrior who knows only rank six reads the
+        // tank's rank seven as no shout at all, and the shout it casts back is refused by the
+        // stronger one, so the check stays true and every global with ten rage is spent on it.
         if (m_spells.warrior.pBattleShout &&
-           !me->HasAura(m_spells.warrior.pBattleShout->Id) &&
+            IsValidBuffTarget(me, m_spells.warrior.pBattleShout) &&
             CanTryToCastSpell(me, m_spells.warrior.pBattleShout))
         {
             if (DoCastSpell(me, m_spells.warrior.pBattleShout) == SPELL_CAST_OK)
                 return;
+        }
+
+        if (TryWarriorPileStanceDance(pVictim))
+            return;
+
+        // Onyxia's whelps are a pile, not a single target. Whirlwind sits under
+        // Mortal Strike otherwise, and the pack dies to auto attacks. Sweeping
+        // Strikes already had its turn in the stance dance above.
+        if (pVictim->GetEntry() == PB_ONYXIA_WHELP &&
+            me->GetEnemyCountInRadiusAround(me, 8.0f) > 1 &&
+            m_spells.warrior.pWhirlwind &&
+            me->GetShapeshiftForm() == FORM_BERSERKERSTANCE &&
+            !IsBreakableCrowdControlInRange(PB_AOE_CC_SAFETY_RADIUS) &&
+            CanTryToCastSpell(me, m_spells.warrior.pWhirlwind))
+        {
+            if (DoCastSpell(me, m_spells.warrior.pWhirlwind) == SPELL_CAST_OK)
+            {
+                m_lastWhirlwindAt = WorldTimer::getMSTime();
+                return;
+            }
         }
 
         if (m_spells.warrior.pExecute &&
@@ -14113,7 +20137,8 @@ void PartyBotAI::UpdateInCombatAI_Warrior()
 
         if (m_spells.warrior.pThunderClap &&
             m_role == ROLE_TANK &&
-            CanTryToCastSpell(pVictim, m_spells.warrior.pThunderClap))
+            CanTryToCastSpell(pVictim, m_spells.warrior.pThunderClap) &&
+            !IsBreakableCrowdControlInRange(8.0f))
         {
             if (DoCastSpell(pVictim, m_spells.warrior.pThunderClap) == SPELL_CAST_OK)
                 return;
@@ -14134,13 +20159,6 @@ void PartyBotAI::UpdateInCombatAI_Warrior()
             CanTryToCastSpell(pVictim, m_spells.warrior.pHamstring))
         {
             if (DoCastSpell(pVictim, m_spells.warrior.pHamstring) == SPELL_CAST_OK)
-                return;
-        }
-
-        if (m_spells.warrior.pRend &&
-            CanTryToCastSpell(pVictim, m_spells.warrior.pRend))
-        {
-            if (DoCastSpell(pVictim, m_spells.warrior.pRend) == SPELL_CAST_OK)
                 return;
         }
 
@@ -14171,8 +20189,15 @@ void PartyBotAI::UpdateInCombatAI_Warrior()
                 return;
         }
 
+        // Recklessness and Death Wish are the warrior's damage cooldowns, both on long timers, so
+        // they belong on a fight worth spending them: an elite or boss that will outlive the buff.
+        // Recklessness used to fire on any trash mob above forty percent, which on a five minute
+        // cooldown meant it was almost never up for the fight that actually needed it. Death Wish
+        // also opens the warrior to fear, hence the fear-immune and health gates kept here.
         if (m_role != ROLE_TANK &&
            (me->GetHealthPercent() > 60.0f) && (pVictim->GetHealthPercent() > 40.0f) &&
+            IsFightWorthCooldowns(pVictim) &&
+           !OnyxiaSavesDamageCooldowns() &&
            !me->HasUnitState(UNIT_STATE_ROOT) &&
            !me->IsImmuneToMechanic(MECHANIC_FEAR))
         {
@@ -14184,6 +20209,7 @@ void PartyBotAI::UpdateInCombatAI_Warrior()
             }
 
             if (m_spells.warrior.pDeathWish &&
+                OnyxiaDeathWishAllowed() &&
                 CanTryToCastSpell(me, m_spells.warrior.pDeathWish))
             {
                 if (DoCastSpell(me, m_spells.warrior.pDeathWish) == SPELL_CAST_OK)
@@ -14195,13 +20221,33 @@ void PartyBotAI::UpdateInCombatAI_Warrior()
             CanTryToCastSpell(pVictim, m_spells.warrior.pMortalStrike))
         {
             if (DoCastSpell(pVictim, m_spells.warrior.pMortalStrike) == SPELL_CAST_OK)
+            {
+                m_lastWarriorStrikeAt = WorldTimer::getMSTime();
                 return;
+            }
         }
 
         if (m_spells.warrior.pBloodthirst &&
             CanTryToCastSpell(pVictim, m_spells.warrior.pBloodthirst))
         {
             if (DoCastSpell(pVictim, m_spells.warrior.pBloodthirst) == SPELL_CAST_OK)
+            {
+                m_lastWarriorStrikeAt = WorldTimer::getMSTime();
+                return;
+            }
+        }
+
+        // Rend last among the strikes, not first. It is a weak bleed and it used to sit above
+        // Mortal Strike and Bloodthirst, taking the rage those spend far better; a Mortal Strike
+        // also leaves a healing debuff worth more than the whole of Rend. Kept only as a filler on
+        // a target that will live long enough to tick it out, the same worth-dotting test the
+        // other damage over time effects use, so the rage behind it is never taken from a real
+        // strike that was ready.
+        if (m_spells.warrior.pRend &&
+            IsWorthDotting(pVictim, m_spells.warrior.pRend) &&
+            CanTryToCastSpell(pVictim, m_spells.warrior.pRend))
+        {
+            if (DoCastSpell(pVictim, m_spells.warrior.pRend) == SPELL_CAST_OK)
                 return;
         }
 
@@ -14214,7 +20260,7 @@ void PartyBotAI::UpdateInCombatAI_Warrior()
                 DoCastSpell(me, m_spells.warrior.pDefensiveStance);
             }
         }
-        else
+        else if (!m_pileBattleHold)
         {
             if (m_spells.warrior.pBerserkerStance &&
                 CanTryToCastSpell(me, m_spells.warrior.pBerserkerStance))
@@ -14224,7 +20270,7 @@ void PartyBotAI::UpdateInCombatAI_Warrior()
         }
 
         // Another gap closer, so another way out of a hold. See the Charge gate out of combat.
-        if (!m_holdPosition &&
+        if (!IsMovementPinned() &&
             m_spells.warrior.pIntercept &&
             CanTryToCastSpell(pVictim, m_spells.warrior.pIntercept))
         {
@@ -14234,10 +20280,14 @@ void PartyBotAI::UpdateInCombatAI_Warrior()
 
         if (m_spells.warrior.pWhirlwind &&
             !IsBreakableCrowdControlInRange(PB_AOE_CC_SAFETY_RADIUS) &&
+            !(IsInSwarmArea() && WouldSpellPullUnengagedElite(me, m_spells.warrior.pWhirlwind)) &&
             CanTryToCastSpell(me, m_spells.warrior.pWhirlwind))
         {
             if (DoCastSpell(me, m_spells.warrior.pWhirlwind) == SPELL_CAST_OK)
+            {
+                m_lastWhirlwindAt = WorldTimer::getMSTime();
                 return;
+            }
         }
 
         if (m_spells.warrior.pDisarm &&
@@ -14267,12 +20317,35 @@ void PartyBotAI::UpdateInCombatAI_Warrior()
         // 218. Twenty is enough for the fifteen it costs with a little left over, and being at the
         // bottom of the list is correct for a dump: everything above it is either cheaper per
         // point of damage or has a cooldown to respect.
-        if (me->GetPower(POWER_RAGE) > PB_WARRIOR_DPS_RAGE_DUMP)
+        //
+        // Neither may spend the rage a strike coming back inside the window needs. At twenty rage
+        // a Heroic Strike left a Fury warrior short of the thirty Bloodthirst costs when it came back.
+        // A strike never cast this fight, or on a cooldown this bot did not start, counts as due.
+        auto strikeDue = [&](SpellEntry const* pSpell, uint32 lastCastAt)
+        {
+            if (!pSpell)
+                return false;
+            if (me->IsSpellReady(pSpell) || !lastCastAt)
+                return true;
+            return WorldTimer::getMSTimeDiff(lastCastAt, WorldTimer::getMSTime()) + PB_WARRIOR_DPS_STRIKE_WINDOW_MS >=
+                   pSpell->RecoveryTime;
+        };
+        SpellEntry const* pStrike = m_spells.warrior.pMortalStrike ? m_spells.warrior.pMortalStrike
+                                                                   : m_spells.warrior.pBloodthirst;
+        uint32 reserve = 0;
+        if (strikeDue(pStrike, m_lastWarriorStrikeAt))
+            reserve = Spell::CalculatePowerCost(pStrike, me);
+        if (strikeDue(m_spells.warrior.pWhirlwind, m_lastWhirlwindAt))
+            reserve = std::max(reserve, Spell::CalculatePowerCost(m_spells.warrior.pWhirlwind, me));
+
+        uint32 const rage = me->GetPower(POWER_RAGE);
+        if (rage > PB_WARRIOR_DPS_RAGE_DUMP)
         {
             if (m_spells.warrior.pCleave && me->GetEnemyCountInRadiusAround(pVictim, 8.0f) > 1 &&
                 !IsBreakableCrowdControlInRange(PB_AOE_CC_SAFETY_RADIUS, pVictim))
             {
-                if (CanTryToCastSpell(pVictim, m_spells.warrior.pCleave))
+                if (rage >= reserve + Spell::CalculatePowerCost(m_spells.warrior.pCleave, me) &&
+                    CanTryToCastSpell(pVictim, m_spells.warrior.pCleave))
                 {
                     if (DoCastSpell(pVictim, m_spells.warrior.pCleave) == SPELL_CAST_OK)
                         return;
@@ -14281,6 +20354,7 @@ void PartyBotAI::UpdateInCombatAI_Warrior()
             else
             {
                 if (m_spells.warrior.pHeroicStrike &&
+                    rage >= reserve + Spell::CalculatePowerCost(m_spells.warrior.pHeroicStrike, me) &&
                     CanTryToCastSpell(pVictim, m_spells.warrior.pHeroicStrike))
                 {
                     if (DoCastSpell(pVictim, m_spells.warrior.pHeroicStrike) == SPELL_CAST_OK)
@@ -14292,6 +20366,7 @@ void PartyBotAI::UpdateInCombatAI_Warrior()
     else // no victim
     {
         if (m_spells.warrior.pBattleShout &&
+            IsValidBuffTarget(me, m_spells.warrior.pBattleShout) &&
             CanTryToCastSpell(me, m_spells.warrior.pBattleShout))
         {
             if (DoCastSpell(me, m_spells.warrior.pBattleShout) == SPELL_CAST_OK)
@@ -14516,7 +20591,8 @@ void PartyBotAI::UpdateInCombatAI_Rogue()
                 me->Attack(pVictim, true);
 
             if (m_spells.rogue.pVanish &&
-                (me->GetHealthPercent() < 10.0f))
+                (me->GetHealthPercent() < 10.0f) &&
+                !IsThreatDropUnsafe())
             {
                 if (m_spells.rogue.pPreparation &&
                     !me->IsSpellReady(m_spells.rogue.pVanish) &&
@@ -14637,6 +20713,19 @@ void PartyBotAI::UpdateInCombatAI_Rogue()
                 pComboSpell = m_spells.rogue.pEviscerate;
             }
 
+            // Cold Blood guarantees the next ability crits, so it is worth a charge only on a big
+            // Eviscerate, never on a two point one and never on Slice and Dice, which cannot crit.
+            // It is off the global cooldown, so spending it here does not delay the finisher it is
+            // meant to double. This is the only place the rogue casts it; it used to fire on any
+            // tick it was ready, which burned the cooldown on an auto attack.
+            if (pComboSpell == m_spells.rogue.pEviscerate &&
+                comboPoints >= PB_ROGUE_MAX_COMBO - 1 &&
+                m_spells.rogue.pColdBlood &&
+                CanTryToCastSpell(me, m_spells.rogue.pColdBlood))
+            {
+                DoCastSpell(me, m_spells.rogue.pColdBlood);
+            }
+
             if (pComboSpell && CanTryToCastSpell(pVictim, pComboSpell))
             {
                 if (DoCastSpell(pVictim, pComboSpell) == SPELL_CAST_OK)
@@ -14661,11 +20750,31 @@ void PartyBotAI::UpdateInCombatAI_Rogue()
             }
         }
 
+        // Adrenaline Rush doubles energy regeneration for fifteen seconds on a five minute
+        // cooldown, so it is worth spending only on a fight that will still be going to use the
+        // energy. Gated to an elite or boss with a long time to live rather than fired the moment
+        // the bar hit empty, which on trash spent the cooldown on a mob that died inside its first
+        // few seconds.
         if (m_spells.rogue.pAdrenalineRush &&
            !me->GetPower(POWER_ENERGY) &&
+            IsFightWorthCooldowns(pVictim) &&
+            !OnyxiaSavesDamageCooldowns() &&
             CanTryToCastSpell(me, m_spells.rogue.pAdrenalineRush))
         {
             if (DoCastSpell(me, m_spells.rogue.pAdrenalineRush) == SPELL_CAST_OK)
+                return;
+        }
+
+        // Feint sheds threat, and the one time a rogue needs that is when it is about to pull a mob
+        // off the tank. Cast on the rogue itself, gated on actually being over the threat ceiling
+        // so it is not wasted every global; the PickRankForThreat exemption keeps the ceiling from
+        // refusing the very spell that answers it.
+        if (m_spells.rogue.pFeint &&
+           !me->HasAuraType(SPELL_AURA_MOD_STEALTH) &&
+            IsOverThreatCeiling(pVictim) &&
+            CanTryToCastSpell(me, m_spells.rogue.pFeint))
+        {
+            if (DoCastSpell(me, m_spells.rogue.pFeint) == SPELL_CAST_OK)
                 return;
         }
 
@@ -14714,13 +20823,18 @@ void PartyBotAI::UpdateInCombatAI_Rogue()
                     return;
             }
 
-            if (m_spells.rogue.pColdBlood &&
-                CanTryToCastSpell(me, m_spells.rogue.pColdBlood))
-            {
-                DoCastSpell(me, m_spells.rogue.pColdBlood);
-            }
+            // Cold Blood is cast with the Eviscerate it is meant to double, up in the finisher
+            // block, not here where it used to burn on whatever swing came next.
 
+            // Blade Flurry adds a cleave and twenty percent haste for fifteen seconds, so it earns
+            // its two minute cooldown on a cleave target or a fight long enough to spend the haste,
+            // not on a single mob about to die. The haste alone makes it worth keeping on a boss,
+            // hence the cooldown-worthy fallback. Held off any pull with breakable crowd control in
+            // the cleave radius, since the extra swing would break a sap or a sheep next to it.
             if (m_spells.rogue.pBladeFlurry &&
+               (me->GetEnemyCountInRadiusAround(me, 10.0f) > 1 || IsFightWorthCooldowns(pVictim)) &&
+               !OnyxiaSavesDamageCooldowns() &&
+               !IsBreakableCrowdControlInRange(PB_AOE_CC_SAFETY_RADIUS) &&
                 CanTryToCastSpell(me, m_spells.rogue.pBladeFlurry))
             {
                 if (DoCastSpell(me, m_spells.rogue.pBladeFlurry) == SPELL_CAST_OK)
@@ -14754,6 +20868,18 @@ void PartyBotAI::UpdateInCombatAI_Rogue()
                 return;
         }
 
+        // Riposte ahead of Sinister Strike. It becomes usable for a few seconds after the rogue
+        // parries, hits harder than a Sinister Strike for the same energy and disarms on top, so
+        // whenever the window is open it is the better builder. The server refuses it outside the
+        // window and the rogue falls straight through to Sinister Strike, so attempting it costs
+        // nothing on the ticks it is not available.
+        if (m_spells.rogue.pRiposte &&
+            CanTryToCastSpell(pVictim, m_spells.rogue.pRiposte))
+        {
+            if (DoCastSpell(pVictim, m_spells.rogue.pRiposte) == SPELL_CAST_OK)
+                return;
+        }
+
         if (m_spells.rogue.pSinisterStrike &&
             CanTryToCastSpell(pVictim, m_spells.rogue.pSinisterStrike))
         {
@@ -14781,7 +20907,7 @@ void PartyBotAI::UpdateInCombatAI_Rogue()
         if (m_spells.rogue.pSprint &&
            !me->HasUnitState(UNIT_STATE_ROOT) &&
            !me->CanReachWithMeleeAutoAttack(pVictim) &&
-           !m_holdPosition &&
+           !IsMovementPinned() &&
            !IsAheadOfTankOnPull(pVictim) &&
            !me->WasPullRouteRefusedRecently(PB_SPRINT_AFTER_REFUSAL_MS) &&
             CanTryToCastSpell(me, m_spells.rogue.pSprint))
@@ -14831,18 +20957,11 @@ void PartyBotAI::UpdateOutOfCombatAI_Druid()
         return;
     }
 
-    SpellEntry const* pBuffSpell = nullptr;
-    if (Player* pTarget = SelectBuffTarget(m_spells.druid.pMarkoftheWild, m_spells.druid.pGiftoftheWild, pBuffSpell))
+    if (TryCastPartyBuff(m_spells.druid.pMarkoftheWild, m_spells.druid.pGiftoftheWild))
     {
-        if (CanTryToCastSpell(pTarget, pBuffSpell))
-        {
-            if (DoCastSpell(pTarget, pBuffSpell) == SPELL_CAST_OK)
-            {
-                m_isBuffing = true;
-                me->ClearTarget();
-                return;
-            }
-        }
+        m_isBuffing = true;
+        me->ClearTarget();
+        return;
     }
 
     if (m_spells.druid.pThorns)
@@ -14952,6 +21071,20 @@ void PartyBotAI::UpdateInCombatAI_Druid()
             }
         }
 
+        if (TryNaturesSwiftnessHeal(m_spells.druid.pNaturesSwiftness))
+            return;
+
+        // A HoT on somebody about to die is the wrong answer however cheap it is.
+        if (GetRole() == ROLE_HEALER)
+        {
+            if (Unit* pEmergency = SelectHealTarget(CB_HEAL_EMERGENCY_PERCENT, CB_HEAL_EMERGENCY_PERCENT))
+                if (HealInjuredTargetDirect(pEmergency))
+                    return;
+
+            if (TryGroupHeal())
+                return;
+        }
+
         // Prioritize applying HoTs.
         if (Unit* pTarget = SelectPeriodicHealTarget(80.0f, 90.0f))
             if (HealInjuredTargetPeriodic(pTarget))
@@ -14962,14 +21095,8 @@ void PartyBotAI::UpdateInCombatAI_Druid()
             if (HealInjuredTargetDirect(pTarget))
                 return;
 
-        if (m_spells.druid.pInnervate &&
-           (me->GetHealthPercent() > 40.0f) &&
-           (me->GetPowerPercent(POWER_MANA) < 10.0f) &&
-            CanTryToCastSpell(me, m_spells.druid.pInnervate))
-        {
-            if (DoCastSpell(me, m_spells.druid.pInnervate) == SPELL_CAST_OK)
-                return;
-        }
+        if (me->GetHealthPercent() > 40.0f && TryInnervate())
+            return;
 
         if (GetRole() == ROLE_HEALER && FindAndPreHealTarget())
             return;
@@ -15050,6 +21177,17 @@ void PartyBotAI::UpdateInCombatAI_Druid()
 
             if (me->GetComboPoints() > 4)
             {
+                // Rip is the bigger finisher by a distance when all twelve seconds of it land, and
+                // Ferocious Bite is when they do not. Rip goes first only on a target that will
+                // see the whole bleed; anything shorter gets the bite.
+                if (m_spells.druid.pRip &&
+                    EstimateSecondsToLive(pVictim) >= PB_CAT_RIP_MIN_SECONDS &&
+                    CanTryToCastSpell(pVictim, m_spells.druid.pRip))
+                {
+                    if (DoCastSpell(pVictim, m_spells.druid.pRip) == SPELL_CAST_OK)
+                        return;
+                }
+
                 if (m_spells.druid.pFerociousBite &&
                     CanTryToCastSpell(pVictim, m_spells.druid.pFerociousBite))
                 {
@@ -15057,12 +21195,11 @@ void PartyBotAI::UpdateInCombatAI_Druid()
                         return;
                 }
 
-                if (m_spells.druid.pRip &&
-                    CanTryToCastSpell(pVictim, m_spells.druid.pRip))
-                {
-                    if (DoCastSpell(pVictim, m_spells.druid.pRip) == SPELL_CAST_OK)
-                        return;
-                }
+                // Nothing above would take the points, so holding the energy for the next tick
+                // is worth more than a builder that spills the sixth point.
+                if ((m_spells.druid.pFerociousBite || m_spells.druid.pRip) &&
+                    me->CanReachWithMeleeAutoAttack(pVictim))
+                    break;
             }
 
             if (!me->CanReachWithMeleeAutoAttack(pVictim))
@@ -15083,7 +21220,10 @@ void PartyBotAI::UpdateInCombatAI_Druid()
                 }
             }
 
+            // Shred needs the cat behind its target and fails from anywhere else, after the energy
+            // check, so asking first is the difference between a builder and a wasted tick.
             if (m_spells.druid.pShred &&
+                me->IsBehindTarget(pVictim) &&
                 CanTryToCastSpell(pVictim, m_spells.druid.pShred))
             {
                 if (DoCastSpell(pVictim, m_spells.druid.pShred) == SPELL_CAST_OK)
@@ -15091,6 +21231,7 @@ void PartyBotAI::UpdateInCombatAI_Druid()
             }
 
             if (m_spells.druid.pRake &&
+                IsWorthDotting(pVictim, m_spells.druid.pRake) &&
                 CanTryToCastSpell(pVictim, m_spells.druid.pRake))
             {
                 if (DoCastSpell(pVictim, m_spells.druid.pRake) == SPELL_CAST_OK)
@@ -15119,7 +21260,7 @@ void PartyBotAI::UpdateInCombatAI_Druid()
 
             // The third gap closer, and the last way a held bot could cross the room. See the
             // Charge gate in the warrior's out of combat rotation.
-            if (!m_holdPosition &&
+            if (!IsMovementPinned() &&
                 m_spells.druid.pFeralCharge &&
                 CanTryToCastSpell(pVictim, m_spells.druid.pFeralCharge))
             {
@@ -15127,7 +21268,10 @@ void PartyBotAI::UpdateInCombatAI_Druid()
                     return;
             }
 
+            // Bash is the bear's only interrupt and sits on a minute's cooldown, so it is kept for
+            // a cast. Spent on cooldown it was never there when the healer-killing cast came.
             if (m_spells.druid.pBash &&
+                pVictim->IsNonMeleeSpellCasted(false, false, true) &&
                 CanTryToCastSpell(pVictim, m_spells.druid.pBash))
             {
                 if (DoCastSpell(pVictim, m_spells.druid.pBash) == SPELL_CAST_OK)
@@ -15142,6 +21286,50 @@ void PartyBotAI::UpdateInCombatAI_Druid()
                     return;
             }
 
+            // A tank with no rage holds no threat. Enrage trades armour for the rage to open
+            // with, so only while health can afford the armour.
+            if (m_spells.druid.pEnrage &&
+                me->GetPower(POWER_RAGE) < PB_BEAR_ENRAGE_RAGE &&
+                me->GetHealthPercent() > 70.0f &&
+                CanTryToCastSpell(me, m_spells.druid.pEnrage))
+            {
+                if (DoCastSpell(me, m_spells.druid.pEnrage) == SPELL_CAST_OK)
+                    return;
+            }
+
+            uint32 const packed = CountEngagedEnemiesNear(me, 8.0f);
+
+            // Loose mobs on the healers with the bear unable to taunt them all one at a time.
+            if (m_spells.druid.pChallengingRoar && m_role == ROLE_TANK)
+            {
+                uint32 loose = 0;
+                std::list<Unit*> nearby;
+                me->GetEnemyListInRadiusAround(me, 10.0f, nearby);
+                for (Unit const* pEnemy : nearby)
+                {
+                    Unit const* pTheirVictim = pEnemy ? pEnemy->GetVictim() : nullptr;
+                    if (pTheirVictim && pTheirVictim != me && pTheirVictim->IsPlayer() &&
+                        me->IsInSameRaidWith(static_cast<Player const*>(pTheirVictim)) &&
+                        !IsProtectedByCrowdControl(pEnemy))
+                        ++loose;
+                }
+
+                if (loose >= 3 && CanTryToCastSpell(me, m_spells.druid.pChallengingRoar))
+                {
+                    if (DoCastSpell(me, m_spells.druid.pChallengingRoar) == SPELL_CAST_OK)
+                        return;
+                }
+            }
+
+            if (m_spells.druid.pSwipe &&
+                packed >= 2 &&
+               !IsBreakableCrowdControlInRange(8.0f) &&
+                CanTryToCastSpell(pVictim, m_spells.druid.pSwipe))
+            {
+                if (DoCastSpell(pVictim, m_spells.druid.pSwipe) == SPELL_CAST_OK)
+                    return;
+            }
+
             if (m_spells.druid.pFaerieFireFeral &&
                 CanTryToCastSpell(pVictim, m_spells.druid.pFaerieFireFeral))
             {
@@ -15149,22 +21337,24 @@ void PartyBotAI::UpdateInCombatAI_Druid()
                     return;
             }
 
-            if ((me->GetPower(POWER_RAGE) > 800) ||
-                (GetAttackersInRangeCount(10.0f) > 1))
+            // Kept up on anything worth it rather than only when rage overflowed: the attack power
+            // it takes off a boss is damage the healers never have to answer.
+            if (m_spells.druid.pDemoralizingRoar &&
+                m_role == ROLE_TANK &&
+               (packed >= 2 || IsFightWorthCooldowns(pVictim)) &&
+                CanTryToCastSpell(pVictim, m_spells.druid.pDemoralizingRoar))
             {
-                if (m_spells.druid.pDemoralizingRoar &&
-                    CanTryToCastSpell(pVictim, m_spells.druid.pDemoralizingRoar))
-                {
-                    if (DoCastSpell(pVictim, m_spells.druid.pDemoralizingRoar) == SPELL_CAST_OK)
-                        return;
-                }
+                if (DoCastSpell(pVictim, m_spells.druid.pDemoralizingRoar) == SPELL_CAST_OK)
+                    return;
+            }
 
-                if (m_spells.druid.pSwipe &&
-                    CanTryToCastSpell(pVictim, m_spells.druid.pSwipe))
-                {
-                    if (DoCastSpell(pVictim, m_spells.druid.pSwipe) == SPELL_CAST_OK)
-                        return;
-                }
+            if (m_spells.druid.pSwipe &&
+                me->GetPower(POWER_RAGE) > 600 &&
+               !IsBreakableCrowdControlInRange(8.0f) &&
+                CanTryToCastSpell(pVictim, m_spells.druid.pSwipe))
+            {
+                if (DoCastSpell(pVictim, m_spells.druid.pSwipe) == SPELL_CAST_OK)
+                    return;
             }
 
             if (m_spells.druid.pMaul &&
@@ -15203,13 +21393,30 @@ void PartyBotAI::UpdateInCombatAI_Druid()
                 if (m_role == ROLE_TANK || m_role == ROLE_MELEE_DPS)
                     return;
 
-                me->SetCasterChaseDistance(25.0f);
-                if (RunAwayFromTarget(pVictim))
-                    return;
+                // A healing druid hands the mob to the tank rather than kiting it.
+                if (m_role == ROLE_HEALER)
+                {
+                    if (RunToTankFrom(pVictim))
+                        return;
+                }
+                else
+                {
+                    me->SetCasterChaseDistance(25.0f);
+                    if (RunAwayFromTarget(pVictim))
+                        return;
+                }
             }
 
+            if (TryInnervate())
+                return;
+
+            // Faerie Fire is armour off the target for every physical attacker in the group, and
+            // a rogue's stealth was the only thing it was ever cast for. On a creature it is worth
+            // the global cooldown wherever the target lives long enough to be hit through it.
             if (m_spells.druid.pFaerieFire &&
-               (pVictim->GetClass() == CLASS_ROGUE) &&
+               (pVictim->GetClass() == CLASS_ROGUE ||
+                (!pVictim->IsPlayer() && IsWorthDotting(pVictim, m_spells.druid.pFaerieFire))) &&
+               !(m_spells.druid.pFaerieFireFeral && pVictim->HasAura(m_spells.druid.pFaerieFireFeral->Id)) &&
                 CanTryToCastSpell(pVictim, m_spells.druid.pFaerieFire))
             {
                 if (DoCastSpell(pVictim, m_spells.druid.pFaerieFire) == SPELL_CAST_OK)
@@ -15217,6 +21424,7 @@ void PartyBotAI::UpdateInCombatAI_Druid()
             }
 
             if (m_spells.druid.pInsectSwarm &&
+                IsWorthDotting(pVictim, m_spells.druid.pInsectSwarm) &&
                 CanTryToCastSpell(pVictim, m_spells.druid.pInsectSwarm))
             {
                 if (DoCastSpell(pVictim, m_spells.druid.pInsectSwarm) == SPELL_CAST_OK)
@@ -15226,8 +21434,10 @@ void PartyBotAI::UpdateInCombatAI_Druid()
             if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == DISTANCING_MOTION_TYPE)
                 return;
 
+            // Counted as engaged enemies so a sheep or a pack that is not in the fight yet inside
+            // the storm makes the answer no, rather than counting towards a yes.
             if (m_spells.druid.pHurricane &&
-               (me->GetEnemyCountInRadiusAround(pVictim, 10.0f) > 2) &&
+                CountEngagedEnemiesNear(pVictim, 10.0f) > 2 &&
                 CanTryToCastSpell(pVictim, m_spells.druid.pHurricane))
             {
                 if (DoCastSpell(pVictim, m_spells.druid.pHurricane) == SPELL_CAST_OK)
@@ -15235,6 +21445,7 @@ void PartyBotAI::UpdateInCombatAI_Druid()
             }
 
             if (m_spells.druid.pMoonfire &&
+                IsWorthDotting(pVictim, m_spells.druid.pMoonfire) &&
                 CanTryToCastSpell(pVictim, m_spells.druid.pMoonfire))
             {
                 if (DoCastSpell(pVictim, m_spells.druid.pMoonfire) == SPELL_CAST_OK)
@@ -15242,7 +21453,7 @@ void PartyBotAI::UpdateInCombatAI_Druid()
             }
 
             if (m_spells.druid.pStarfire &&
-               (pVictim->GetHealthPercent() > 50.0f) &&
+                EstimateSecondsToLive(pVictim) >= PB_STARFIRE_MIN_SECONDS &&
                 CanTryToCastSpell(pVictim, m_spells.druid.pStarfire))
             {
                 if (DoCastSpell(pVictim, m_spells.druid.pStarfire) == SPELL_CAST_OK)

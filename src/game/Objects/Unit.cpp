@@ -968,6 +968,18 @@ void Unit::Kill(Unit* pVictim, SpellEntry const* spellProto, bool durabilityLoss
     Player* pPlayerVictim = pVictim->ToPlayer();
     Group* pGroupTap = nullptr;
 
+    // Who killed whom and with what. A raid wipe read from the tick log alone is a list of bots
+    // whose ticks stop, with nothing saying whether it was a breath, a whelp or a fall: an
+    // Onyxia attempt lost thirty nine members that way and the cause had to be guessed.
+    if (pPlayerVictim && sWorld.getConfig(CONFIG_BOOL_PARTY_BOT_COMBAT_LOG))
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] death victim='%s' map=%u pos=(%.1f %.1f %.1f) killer='%s' entry=%u "
+                 "kpos=(%.1f %.1f) spell=%u feared=%u",
+                 pPlayerVictim->GetName(), pPlayerVictim->GetMapId(), pPlayerVictim->GetPositionX(),
+                 pPlayerVictim->GetPositionY(), pPlayerVictim->GetPositionZ(), GetName(), GetEntry(),
+                 GetPositionX(), GetPositionY(), spellProto ? spellProto->Id : 0u,
+                 pPlayerVictim->HasAuraType(SPELL_AURA_MOD_FEAR) ? 1u : 0u);
+
     // in creature kill case group/player tap stored for pCreatureVictim
     if (pCreatureVictim)
     {
@@ -7277,8 +7289,18 @@ void Unit::UpdateSpeed(UnitMoveType mtype, bool forced, float ratio)
         // DEAD is the released ghost, which is the only thing here that ever moves. CORPSE is
         // the body lying on the floor before release, so the ghost run speed was being applied
         // to the one state in the game that cannot walk anywhere, and never to the ghost.
+        //
+        // A configured rate is the ghost's speed as a multiple of normal running, in place of what
+        // the ghost aura adds rather than on top of it. That aura is a quarter for most races and
+        // half for a night elf's wisp, so multiplying ran a mixed group's ghosts at different paces
+        // and left bots trailing the player they were meant to be running back with. 1.0 leaves the
+        // aura's own bonus alone, which is the unmodified game.
         if (GetDeathState() == DEAD)
-            speed *= sWorld.getConfig(((Player*)this)->InBattleGround() ? CONFIG_FLOAT_GHOST_RUN_SPEED_BG : CONFIG_FLOAT_GHOST_RUN_SPEED_WORLD);
+        {
+            float const ghostRate = sWorld.getConfig(((Player*)this)->InBattleGround() ? CONFIG_FLOAT_GHOST_RUN_SPEED_BG : CONFIG_FLOAT_GHOST_RUN_SPEED_WORLD);
+            if (ghostRate != 1.0f)
+                speed = ghostRate;
+        }
     }
 
     switch (mtype)

@@ -41,6 +41,7 @@
 #include "MasterPlayer.h"
 #include "PlayerBroadcaster.h"
 #include "PlayerBotMgr.h"
+#include "RaidGuildMgr.h"
 #include "MapManager.h"
 #include "AccountMgr.h"
 
@@ -721,6 +722,9 @@ void WorldSession::HandlePlayerLogin(LoginQueryHolder *holder)
     if (sWorld.getConfig(CONFIG_BOOL_SEND_LOOT_ROLL_UPON_RECONNECT) && alreadyOnline)
         if (Group* pGroup = pCurrChar->GetGroup())
             pGroup->SendLootStartRollsForPlayer(pCurrChar);
+
+    if (!alreadyOnline && !GetBot() && pCurrChar->GetGroup())
+        sRaidGuildMgr.ResummonGroupFor(pCurrChar->GetObjectGuid());
 }
 
 void WorldSession::HandleSetFactionAtWarOpcode(WorldPackets::Misc::SetFactionAtWar const& packet)

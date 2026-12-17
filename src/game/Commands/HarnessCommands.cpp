@@ -29,6 +29,7 @@
 #include "PlayerBotMgr.h"
 #include "PlayerBotAI.h"
 #include "CombatBotBaseAI.h"
+#include "RaidGuildMgr.h"
 #include "Totem.h"
 #include "Bag.h"
 #include "MasterPlayer.h"
@@ -119,6 +120,24 @@ bool ChatHandler::HandleHarnessExecCommand(char* args)
         SendSysMessage("Harness: expected a command to run.");
         SetSentErrorMessage(true);
         return false;
+    }
+
+    // Release Spirit is a client button with no chat command behind it, so a headless leader could
+    // never press it and every wipe a suite staged had the leader lying unreleased on the floor.
+    // This is what the client's repop request does.
+    if (!strcmp(command, "release"))
+    {
+        if (pTarget->GetDeathState() != CORPSE || pTarget->InBattleGround())
+        {
+            PSendSysMessage("Harness: %s is not an unreleased corpse outside a battleground.", pTarget->GetName());
+            SetSentErrorMessage(true);
+            return false;
+        }
+
+        pTarget->BuildPlayerRepop();
+        pTarget->ScheduleRepopAtGraveyard();
+        PSendSysMessage("released name=%s deathstate=%u", pTarget->GetName(), uint32(pTarget->GetDeathState()));
+        return true;
     }
 
     HarnessChatHandler handler(pTarget->GetSession(), this, GetAccessLevel());
@@ -396,6 +415,10 @@ bool ChatHandler::HandleHarnessGObjectCommand(char* args)
     if (!ExtractFloat(&args, range) || range <= 0.0f)
         range = 100.0f;
 
+    // "use" clicks the nearest one, through the same two calls the client's use opcode makes, so
+    // whatever the party bots copy from a player's click is exercised as well.
+    bool const use = ExtractLiteralArg(&args, "use") != nullptr;
+
     std::list<GameObject*> found;
     pTarget->GetGameObjectListWithEntryInGrid(found, entry, range);
 
@@ -403,6 +426,27 @@ bool ChatHandler::HandleHarnessGObjectCommand(char* args)
     {
         PSendSysMessage("gobject none entry=%u range=%.0f", entry, range);
         return true;
+    }
+
+    if (use)
+    {
+        GameObject* pNearest = nullptr;
+        for (GameObject* pGo : found)
+            if (pGo && (!pNearest || pTarget->GetDistance(pGo) < pTarget->GetDistance(pNearest)))
+                pNearest = pGo;
+
+        if (pNearest)
+        {
+            bool const canUse = pNearest->IsAtInteractDistance(pTarget) && pNearest->PlayerCanUse(pTarget);
+            if (canUse)
+            {
+                pNearest->Use(pTarget);
+                PartyBotsCopyGameObjectUse(pTarget, pNearest);
+            }
+            PSendSysMessage("gobjectuse guid=%u entry=%u used=%u dist=%.1f",
+                pNearest->GetGUIDLow(), pNearest->GetEntry(), canUse ? 1 : 0,
+                pTarget->GetDistance(pNearest));
+        }
     }
 
     for (GameObject* pGo : found)
@@ -816,8 +860,8 @@ bool ChatHandler::HandleHarnessRespawnDelayCommand(char* args)
     return true;
 }
 
-// .harness select <character> <entry> [range]
-// Point a character's selection at the nearest live creature of an entry.
+// .harness select <character> <entry> [range] [guid]
+// Point a character's selection at the nearest live creature of an entry, or at that one.
 //
 // This is `.harness despawn`'s problem in the other direction. A command arriving over SOAP has
 // selected nothing, and the commands that matter most for watching a fight begin -- `.partybot
@@ -840,7 +884,7 @@ bool ChatHandler::HandleHarnessSelectCommand(char* args)
     uint32 entry = 0;
     if (!ExtractUInt32(&args, entry))
     {
-        SendSysMessage("Syntax: .harness select <character> <entry> [range]");
+        SendSysMessage("Syntax: .harness select <character> <entry> [range] [guid]");
         SetSentErrorMessage(true);
         return false;
     }
@@ -848,7 +892,21 @@ bool ChatHandler::HandleHarnessSelectCommand(char* args)
     float range = 200.0f;
     ExtractFloat(&args, range);
 
-    Creature* pCreature = pTarget->FindNearestCreature(entry, range, true);
+    // One creature of the entry by guid rather than the nearest, for a kill order that has to
+    // stay on the same one of two identical adds while they move about.
+    uint32 guidLow = 0;
+    ExtractUInt32(&args, guidLow);
+
+    Creature* pCreature = nullptr;
+    if (guidLow)
+    {
+        pCreature = pTarget->GetMap()->GetCreature(ObjectGuid(HIGHGUID_UNIT, entry, guidLow));
+        if (pCreature && (!pCreature->IsAlive() || !pTarget->IsWithinDist(pCreature, range)))
+            pCreature = nullptr;
+    }
+    else
+        pCreature = pTarget->FindNearestCreature(entry, range, true);
+
     if (!pCreature)
     {
         PSendSysMessage("select none entry=%u range=%.0f", entry, range);
@@ -1203,6 +1261,18 @@ bool ChatHandler::HandleHarnessRespawnCommand(char* args)
 
         bool touched = false;
 
+        // The faction a script handed it, which nothing else here puts back. Princess Moira is made
+        // friendly when the Emperor dies, permanently rather than as a temporary faction, so a
+        // respawned Emperor otherwise came back to a Moira who would not fight or heal him.
+        uint32 const templateFaction = pCreature->GetCreatureInfo()->faction;
+        if (pCreature->GetFactionTemplateId() != templateFaction)
+        {
+            pCreature->SetFactionTemplateId(templateFaction);
+            if (pCreature->AI())
+                pCreature->AI()->EnterEvadeMode();
+            touched = true;
+        }
+
         if (pCreature->IsInCombat())
         {
             pCreature->CombatStop(true);
@@ -1463,6 +1533,10 @@ bool ChatHandler::HandleHarnessItemsCommand(char* args)
 // to a bot's current gear when better gear arrives as the only part of this work with no test
 // at all, which is a poor place for a gap: until recently it freed the slot by destroying
 // whatever was in it.
+//
+// .harness equipnew <character> outfit [reset] [top]
+// Dresses any combat bot with the guild manager's Gear Up pass instead, so a `.partybot add` bot
+// can be geared the way a roster member is rather than by PartyBot.AutoEquip's random draw.
 bool ChatHandler::HandleHarnessEquipNewCommand(char* args)
 {
     Player* pTarget = GetHarnessTarget(&args);
@@ -1479,6 +1553,33 @@ bool ChatHandler::HandleHarnessEquipNewCommand(char* args)
         PSendSysMessage("Harness: '%s' is not running a combat bot AI.", pTarget->GetName());
         SetSentErrorMessage(true);
         return false;
+    }
+
+    char* mode = ExtractArg(&args);
+    if (mode && strcmp(mode, "outfit") == 0)
+    {
+        bool reset = false;
+        bool topTier = false;
+        for (char* arg = ExtractArg(&args); arg; arg = ExtractArg(&args))
+        {
+            if (strcmp(arg, "reset") == 0)
+                reset = true;
+            else if (strcmp(arg, "top") == 0)
+                topTier = true;
+        }
+
+        if (pTarget->IsInCombat() || !pAI->GetStatWeights())
+        {
+            PSendSysMessage("Harness: '%s' is in combat or has no stat weights.", pTarget->GetName());
+            SetSentErrorMessage(true);
+            return false;
+        }
+
+        RaidGuildOutfitResult const result = OutfitBotForLevel(pTarget, pAI, reset, topTier);
+        PSendSysMessage("outfit name=%s level=%u cleared=%u filled=%u empty=%u bags=%u",
+            pTarget->GetName(), pTarget->GetLevel(), result.cleared, result.filled, result.empty,
+            result.bags);
+        return true;
     }
 
     pAI->EquipOrUseNewItem();
@@ -2115,8 +2216,10 @@ bool ChatHandler::HandleHarnessInfoCommand(char* args)
     // suspension of the aggro rule that a pull depends on, `avoidaggro` is whether that rule
     // applies to this bot at all, and `spline` says whether any movement was ever launched.
     // Diagnosing one stuck puller without these took an afternoon of reading the generator.
+    // runspeed and swimspeed are rates against normal, as the server holds them, so a ghost reads
+    // as the configured Death.Ghost.RunSpeed and drops back to 1.00 once it has risen.
     PSendSysMessage("movement orders=%u avoidaggro=%u moving=%u stopped=%u spline=%u "
-                    "state=0x%x rooted=%u casterchase=%.1f",
+                    "state=0x%x rooted=%u casterchase=%.1f runspeed=%.2f swimspeed=%.2f",
         pTarget->HasAttackOrders() ? 1 : 0,
         pTarget->AvoidsAggroPulls() ? 1 : 0,
         pTarget->IsMoving() ? 1 : 0,
@@ -2124,7 +2227,9 @@ bool ChatHandler::HandleHarnessInfoCommand(char* args)
         pTarget->movespline->Finalized() ? 1 : 0,
         pTarget->GetUnitState(),
         pTarget->HasUnitState(UNIT_STATE_ROOT) ? 1 : 0,
-        pTarget->GetMinChaseDistance());
+        pTarget->GetMinChaseDistance(),
+        pTarget->GetSpeedRate(MOVE_RUN),
+        pTarget->GetSpeedRate(MOVE_SWIM));
 
     // Weapon and defense skill, which decide whether a swing lands at all and were invisible
     // from every other angle. A level sixty in full blues whose Swords sits at 10 of 300 looks

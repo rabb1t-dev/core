@@ -2591,8 +2591,11 @@ Visibility.ForceActiveObjects = 1
 #
 #    Death.Ghost.RunSpeed.World
 #    Death.Ghost.RunSpeed.Battleground
-#         Modifies the speed of player ghosts, removed upon reviving, not permanent/saved, in non-BG and BG maps
-#         Default: 1.0 (normal speed)
+#         Speed of player ghosts as a multiple of normal run speed, in non-BG and BG maps. Replaces
+#         the ghost aura's own bonus (25%, or 50% for a night elf wisp) rather than multiplying it,
+#         so every race's ghost runs at the same pace. Removed upon reviving, not permanent/saved.
+#         Default: 1.0 (the unmodified game: the ghost aura's own bonus applies)
+#         This tree sets World to 5.0. 3.0 was still a long corpse run back to the instance.
 #
 #    PvP.PoolSizePerFaction
 #         Defines the size of the active PvP pools of players per faction that's used to calculate standing on each
@@ -2668,7 +2671,7 @@ Death.Bones.World = 1
 Death.Bones.Battleground = 1
 Corpses.UpdateMinutes = 20
 Bones.ExpireMinutes = 60
-Death.Ghost.RunSpeed.World = 1.0
+Death.Ghost.RunSpeed.World = 5.0
 Death.Ghost.RunSpeed.Battleground = 1.0
 Rate.WarEffortResourceComplete = 0.0
 WarEffortResourceCompletePeriod = 86400
@@ -3043,6 +3046,14 @@ AHBot.itemcount = 50
 #        Default: 0 (off)
 #                 1 (on)
 #
+#    PartyBot.LootCorpsesWithPlayers
+#        Whether party bots empty corpses after a fight (items and gold, so the corpse becomes
+#        skinnable) when a real player is in the group. Bot-only groups always do. Off leaves
+#        every corpse to the player; rolls for items at or above the loot threshold still run
+#        when the player opens the corpse.
+#        Default: 0 (never loot corpses with a real player in the group)
+#                 1 (loot corpses no real player in the group is allowed to loot)
+#
 #    BattleBot.AutoEquip
 #        What gear will new battlebots spawn with.
 #        Default: 1 (random items)
@@ -3072,6 +3083,7 @@ PartyBot.RandomGearLevelDifference = 10
 PartyBot.AutoRevive = 1
 PartyBot.DeathRecoveryTimeout = 60
 PartyBot.CombatLog = 0
+PartyBot.LootCorpsesWithPlayers = 0
 
 BattleBot.AutoEquip = 1
 BattleBot.AutoJoin = 0

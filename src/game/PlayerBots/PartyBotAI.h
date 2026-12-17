@@ -21,6 +21,8 @@
 #include "DungeonTactics.h"
 #include "Group.h"
 #include "ObjectAccessor.h"
+#include <deque>
+#include <map>
 
 class DynamicObject;
 
@@ -32,6 +34,18 @@ class DynamicObject;
 // tank. Closing is a separate phase from approaching rather than a branch inside it, because the two
 // walk in opposite directions: sharing a phase, arriving at the anchor and then setting off towards
 // the mob reads as having left the anchor, and the puller paces between the two.
+// Onyxia's fight, as the bots read it. See PartyBotOnyxia.cpp.
+enum OnyxiaPhase : uint8
+{
+    ONY_PHASE_NONE    = 0,
+    ONY_PHASE_GROUND  = 1,  // above 65 percent
+    ONY_PHASE_TAKEOFF = 2,  // the walk to the takeoff point and the lift; she casts nothing
+    ONY_PHASE_AIR     = 3,  // hovering
+    ONY_PHASE_LANDING = 4,  // the landing flight; threat has just been reset
+    ONY_PHASE_GROUND3 = 5,  // on the ground below 40 percent
+};
+struct OnyxiaPlan;
+
 enum PartyBotPullPhase
 {
     PULL_PHASE_NONE,
@@ -128,6 +142,9 @@ public:
     void LogRotationStall() const;
     // When the current wand refusal began, so it can be bounded rather than held for ever.
     uint32 m_wandHoldSince = 0;
+    // Whether the group has stopped in front of a pull, and since when the leader has stood still.
+    bool IsSettledBeforePull();
+    uint32 m_leaderStillSince = 0;
     bool TryFreezingTrapSequence();
     void EndTrapAttempt(uint32 now);
     bool ShouldReserveGlobalCooldownForInterrupt(Unit const* pVictim) const;
@@ -154,6 +171,15 @@ public:
     Unit* SelectPartyAttackTarget() const;
     bool CanInterruptWith(SpellEntry const* pSpellEntry, Unit const* pTarget) const;
     bool IsIgnoredByParty(Unit const* pEnemy) const;
+
+    // Something hitting this bot that the instance leaves to whoever it hits. See
+    // DungeonTactics::selfDefenceOnlyEntries.
+    Unit* SelectSelfDefenceAttacker() const;
+
+    // An intercept the instance leaves to the damage dealers, which the tank neither taunts nor
+    // walks to. See DungeonTactics::interceptSparesTank.
+    bool IsLeftToDamageDealers(Unit const* pEnemy) const;
+    bool IsKeptFromAreaDamage(Unit const* pEnemy) const override;
     bool IsSummonWorthLeavingBossFor(Unit const* pAdd, bool logIt = true) const;
     Unit* FindSuspendedSummonNearby(float radius) const;
     Unit* FindFocusTotemForPet(float radius) const;
@@ -164,6 +190,8 @@ public:
     // one dungeon.
     void RefreshDungeonTactics();
     float GetTacticalStandoff(Unit const* pTarget) const final;
+    float GetMeleeChaseAngle(Unit const* pVictim) const override;
+    bool MeleeFallsBackToFront(Unit const* pVictim) const override;
     bool WouldLeaveHeldGround(float x, float y, float z) const final;
     // The other half of a hold line: get back on it after something threw the bot off.
     bool ReturnToHeldGround();
@@ -179,10 +207,18 @@ public:
     void InterceptOnSight();
     Unit* FindBestAreaSpellCenter(float range, float radius, uint32& count) const;
     bool IsFrostNovaPileInReach() const;
+    bool TryConeOfCold(uint32 minInCone, bool fodderOnly);
     // A fight against a stream of weak mobs rather than a pack: several non-elites engaged at once.
     static bool IsSwarmFodder(Unit const* pEnemy);
     bool IsInSwarmArea() const;
     bool IsSwarmFight() const;
+    // The Lyceum stack: the leader the bot stands on, how far it may stray, and the rules built on it.
+    Player* GetSwarmStackAnchor() const;
+    float GetSwarmLeash() const;
+    bool RefusesChaseFromStack(Unit const* pVictim) const final;
+    Unit* SelectSwarmTarget(Player const* pAnchor, Unit* pCurrent) const;
+    bool KeepSwarmStack();
+    void ResupplyForSwarm();
     void LogSwarmMageCast(SpellEntry const* pSpell, uint32 fodder, uint32 loose) const;
     bool WouldSpellPullUnengagedElite(Unit const* pTarget, SpellEntry const* pSpellEntry) const;
     void ClearGroupAttackOrder();
@@ -203,6 +239,23 @@ public:
     Unit* SelectInterruptTarget(SpellEntry const* pInterruptSpell, uint32 minPriority,
                                 bool mayPreempt) const;
     bool InterruptHostileCasters();
+
+    // A healer the instance table says must never land a heal (Princess Moira). Two bots with a
+    // ready interrupt are kept within reach of it ahead of each heal, and any bot in reach with an
+    // interrupt ready stops the cast the moment it starts, its own cast cancelled if need be.
+    Creature* FindHealerToInterrupt() const;
+    bool IsHealerToInterrupt(Unit const* pEnemy) const;
+    bool IsGuardingHealer(Unit const* pHealer) const;
+    SpellEntry const* GetReadyInterruptFor(Unit const* pTarget, float& reachGap) const;
+    bool TryInterruptWatchedHeal();
+    bool UpdateHealGuard();
+    void EndHealGuard();
+    bool m_healGuarding = false;
+    bool m_healGuardChasing = false;
+    uint32 m_healWatchLoggedCast = 0;
+    mutable uint32 m_healerScanAt = 0;
+    mutable ObjectGuid m_healerScanGuid;
+
     Creature* GetOffTankHold(float& floorPercent) const;
     bool UpdateOffTankHold();
     time_t m_lastOffTankLog = 0;
@@ -235,6 +288,10 @@ public:
     // creature rather than about reach, and no amount of melee logic sees it.
     bool HoldTacticalStandoff();
 
+    // Walk the healer to the spot the instance table names for this fight, while that spot is
+    // still clear of the creature and in reach of the tank. See DungeonCreatureTactic::healerSpotX.
+    bool HoldHealerSpot();
+
     // A cast aimed at this bot that the instance tactics say to break line of sight against, or
     // null when there is none, when it is aimed at somebody else, or when the bot is already out
     // of sight and so has nothing left to do about it.
@@ -251,9 +308,164 @@ public:
     // the tick is left alone until it is clear.
     bool StepOutOfGroundHazard();
 
+    // The spread radius of whichever spread aura from the instance tactics the unit carries, or 0.
+    float SpreadRadiusCarriedBy(Unit const* pUnit) const;
+    // Step clear of an ally carrying one. True while the step is under way.
+    bool SpreadFromMarkedAlly();
+    uint32 m_spreadSince = 0;
+
+    // Get out of the front of a creature whose tactics give it a frontal cone, unless this bot is
+    // the one it is facing on purpose. True while the walk is under way.
+    bool StayOutOfFrontalCone();
+
+    // Onyxia. One plan per instance places the whole raid for the state the fight is in; each
+    // bot walks to its spot and fights from it. See PartyBotOnyxia.cpp.
+    Creature* FindOnyxia() const;
+    bool OnyxiaIsAirborne(Creature const* ony) const;
+    OnyxiaPhase OnyxiaPhaseOf(Creature const* ony) const;
+    // Phase 2. She hovers with no tank; ranged burn her and Fireball threat is the mechanic.
+    bool OnyxiaRangedIgnoresThreat(Unit const* pTarget) const;
+    // This shaman's subgroup contains the raid's main tank. Totems only pulse on that party.
+    bool ShamanServesMainTank() const;
+    // That shaman's feet belong to the Onyxia plan, not to the caster standoff.
+    bool ShamanTotemAnchored() const;
+    void RefreshOnyxiaDamageHold();
+    bool OnyxiaAreaWouldHitHer(Unit const* pTarget, SpellEntry const* pSpell) const;
+    // The hover point she is breathing from, or -1.
+    int OnyxiaActiveBreath(Creature const* ony) const;
+    bool OnyxiaPointInBreath(float x, float y) const;
+    bool UpdateOnyxiaFight();
+    bool OnyxiaSavesDamageCooldowns() const;
+    bool OnyxiaDeathWishAllowed() const;
+    bool OnyxiaOwnsFeet(Unit const* victim) const;
+    bool TryOnyxiaFireProtection();
+    void OnyxiaBuildGrid(OnyxiaPlan& plan) const;
+    void OnyxiaBuildPlan(OnyxiaPlan& plan, Creature* ony, OnyxiaPhase phase, int hover,
+                         float ox, float oy) const;
+    OnyxiaPlan* OnyxiaCurrentPlan(Creature* ony, OnyxiaPhase phase);
+    void OnyxiaForgetPlan();
+    bool OnyxiaSegmentSafe(OnyxiaPlan const& plan, Creature const* ony, OnyxiaPhase phase,
+                           float ax, float ay, float bx, float by) const;
+    bool OnyxiaWalkTo(OnyxiaPlan const& plan, Creature const* ony, OnyxiaPhase phase,
+                      float x, float y, float z, char const* why);
+    void OnyxiaStand(Creature const* ony);
+    bool OnyxiaNearestClear(OnyxiaPlan const& plan, Creature const* ony, OnyxiaPhase phase,
+                            int breath, float& x, float& y, float& z) const;
+    Unit* OnyxiaPickWhelp(OnyxiaPlan const& plan, Creature const* ony, OnyxiaPhase phase,
+                          float campX, float campY, int breath) const;
+    // Phase 3: whelps loose on healers and casters. Two mages AoE them, the nearest damage
+    // dealers peel the rest. True when the tick was spent on it.
+    bool OnyxiaHandleLooseWhelps(OnyxiaPlan const& plan, Creature* ony, OnyxiaPhase phase, bool& bail);
+    // The tunnel trash.
+    bool HoldForWarderNova();
+    bool PullWarderClearOfGroup();
+    Unit* FindAggroedWarder() const;
+    // Keep a spare one of a creature the instance names out of the fight. See spareControlClass.
+    // True on a tick spent casting or closing for it.
+    bool HoldSpareUnderControl();
+    Creature* SelectSpareToControl(SpellEntry const* pControl, char const** pWhy = nullptr) const;
+    Player* GetSpareOffTank() const;
+    Creature* GetLooseSpareHold() const;
+    // The spare the group kills and the spare the controller holds, fixed for the fight. False
+    // until two are fighting; either comes back null once it is dead.
+    bool GetSpareRoles(Creature*& pKill, Creature*& pFear) const;
+    void AssignSpareRoles(Creature* pKill, Creature* pFear, Unit const* pFearRef) const;
+    bool IsSpotInBreatherDanger(float x, float y, float z) const;
+    bool IsSpareControlFight() const;
+    bool IsHeldByTactics(Unit const* pTarget) const override;
+    bool IsHeldByMe(Unit const* pTarget) const;
+    bool IsHeldByMyFear(Unit const* pTarget, SpellEntry const* pControl) const;
+    void SnapshotSpare(Unit const* pSpare);
+    // Before the pull: just outside a spare's aggro radius, so the Fear is a step and a cast away.
+    bool StageForSpareControl();
+    bool m_spareStaging = false;
+    ObjectGuid m_spareStageLogged;
+    // The last Fear sent at a spare, to say so when it went out and nothing held.
+    ObjectGuid m_spareFearGuid;
+    uint32 m_spareFearAt = 0;
+    ObjectGuid m_spareGuid;
+    bool m_spareWasHeld = false;
+    uint32 m_spareHeldSince = 0;
+    // Threat on the held one and its health at the last tick it was still held: the break shows up
+    // as whose threat rose since then, and an expiry as nobody's.
+    std::map<ObjectGuid, float> m_spareThreat;
+    float m_spareHp = 0.0f;
+    // Set while HoldSpareUnderControl picks and casts, so the opening threat ramp lets it through.
+    bool m_spareControlCast = false;
+    // Set for the pass ahead of the cone walk: cast if it can from here, never move for it.
+    bool m_spareCastOnly = false;
+    char const* m_spareWaitReason = nullptr;
+    char const* m_spareNoneReason = nullptr;
+    // The loose spare this bot holds as the spare off-tank. Kept while it stays loose, so a fear
+    // breaking on the other one does not send it chasing.
+    ObjectGuid m_spareOtankGuid;
+
+    // The class rotation with cast-time and channelled spells refused, for the walk out.
+    void CastInstantsWhileLeavingCone();
+    void RunClassRotation();
+    uint32 m_frontalConeSince = 0;
+    uint32 m_frontalConeSettledSince = 0;
+    float m_frontalConeX = 0.0f, m_frontalConeY = 0.0f, m_frontalConeZ = 0.0f;
+    bool m_frontalConeInstantsOnly = false;
+
+    // Onyxia. True while this bot must not damage her: the pull, until the main tank has built
+    // threat, and the landing. Positive spells (heals, totems) are not touched by it.
+    bool m_onyxiaHoldDamage = false;
+    bool m_onyxiaHoldLogged = false;
+    OnyxiaPhase m_onyxiaPhase = ONY_PHASE_NONE;
+    // This bot's duty in the current plan: 0 fight her, 1 whelps, 2 main tank.
+    uint8 m_onyxiaDuty = 0;
+    bool m_onyxiaViaWaypoint = false;
+    float m_onyxiaWayX = 0.0f, m_onyxiaWayY = 0.0f;
+    uint32 m_onyxiaMoveLogMs = 0;
+    // The warder this melee bot is waiting out the first Fire Nova on, and when the wait began.
+    ObjectGuid m_warderNovaGuid;
+    uint32 m_warderNovaAt = 0;
+    // Warder this tank has placed clear of the raid. Holding means stand; the correction
+    // flag is the one short step if the raid walks back onto him.
+    ObjectGuid m_warderHoldGuid;
+    bool m_warderHolding = false;
+    bool m_warderCorrectionSpent = false;
+    time_t m_warderTankLog = 0;
+
+    // A creature running for help or in a panic, which the instance names as one that must not
+    // reach its friends. Null when none is in reach.
+    Unit* FindFleeingEnemy() const;
+    // Snare, stun or kill it before it arrives. True when something was cast at it.
+    bool StopFleeingEnemy();
+
+    // Flare a stealthed enemy the instance tactics name, before it opens on the healer.
+    bool RevealStealthedEnemy();
+    uint32 m_lastFlareScan = 0;
+
+    // Whether dropping threat now would hand a creature that must not evade nothing to hit.
+    bool IsThreatDropUnsafe() const;
+
+    // The tank that holds a boss the tactics want a tank kept on: the one with most threat on it.
+    bool IsBossTankFor(Unit* pBoss) const;
+    // Whether an attack order for something else should leave this tank on the boss it holds.
+    bool KeepsBossOverOrder(Unit const* pOrdered) const;
+    // Or on the mob it holds, when the ordered one is already on another tank.
+    bool KeepsHeldMobOverOrder(Unit const* pOrdered) const;
+    bool AreaTauntWouldStealFromTank(SpellEntry const* pSpellEntry) const;
+
+    // Out of combat leader breadcrumbs, walked instead of a direct follow when traps are near.
+    struct TrailPoint { float x; float y; float z; };
+    std::deque<TrailPoint> m_leaderTrail;
+    void RecordLeaderTrail(Player const* pLeader);
+    bool FollowLeaderTrail(Player* pLeader);
+    uint32 m_trailFollowSince = 0;
+
+    // Fetch a bot left outside a hold line the group is fighting in.
+    bool GatherStragglerToHoldLine(Player* pLeader);
+
     bool StepAwayFromHeldAttacker();
     bool SafeMoveTo(float x, float y, float z);
     bool DragFightAwayFromNeighbours();
+    // The tank of a creature with a frontal cone stands on the far side of it from the group, so
+    // the cone points away from everybody. True on a tick spent stepping round it.
+    bool TurnConeAwayFromGroup();
+    uint32 m_coneTurnAt = 0;
     bool GatherLooseEnemies();
     bool GetGatherAnchor(float& x, float& y, float& z) const;
     bool ShouldThisWarriorPeel(Unit* pAdd, bool onHealer) const;
@@ -264,11 +476,12 @@ public:
     void NoteCombatMovement();
     void CollectLooseEnemies(std::vector<Unit*>& out) const;
     Player* SelectResurrectionTarget(SpellEntry const* pSpellEntry) const;
+    bool TryResurrectGroupMember();
     bool UseSelfResurrection();
     void AddSelfResurrectionReagent();
     Player* SelectShieldTarget() const;
     Unit* GetMarkedTarget(RaidTargetIcon mark) const;
-    bool CanUseCrowdControl(SpellEntry const* pSpellEntry, Unit* pTarget) const;
+    bool CanUseCrowdControl(SpellEntry const* pSpellEntry, Unit* pTarget, bool heldByTactics = false) const;
     bool DrinkAndEat();
     bool ShouldAutoRevive() const;
     bool IsPositionSafeToRise(float x, float y, float z) const;
@@ -277,6 +490,7 @@ public:
     Player* FindGroupHealer() const;
     bool FindInstanceEntrance(uint32 instanceMapId, float& x, float& y, float& z) const;
     bool WaitForLeaderBeforeRising();
+    bool FollowLeaderGhost();
     void LogDeathHold(char const* reason);
     void BeginHold(float x, float y, float z, ObjectGuid pullTargetGuid);
     void ReleaseHold();
@@ -302,6 +516,12 @@ public:
     void CommandPetAttack(Pet* pPet, Unit* pTarget);
     void UpdatePetCombat();
     bool UpdatePetTankHold(Pet* pPet);
+    // Turn autocast on for the pet's damage and buff spells and off for its control ones. Bot pets
+    // are created with every spell's autocast disabled, so without this the pet only ever melees.
+    // Run once per pet, since the decision changes only when the pet or the group's tank does.
+    void ConfigurePetAutocast(Pet* pPet);
+    ObjectGuid m_petAutocastGuid;
+    bool m_petAutocastHadTank = false;
     uint32 GetRangedAttackSpellId() const;
     float GetPullStandoffDistance() const;
     SpellEntry const* GetInstantPullSpell() const;
@@ -315,7 +535,11 @@ public:
     void UpdateLootRolls();
     bool ShouldDeferRollToPlayers(Roll const* pRoll) const;
     bool DidPlayerNeedRoll(Roll const* pRoll) const;
-    RollVote DecideLootRoll(uint32 itemId) const;
+    bool WantsLootItem(ItemPrototype const* pProto, char const*& reason, float& delta,
+                       float& relative) const;
+    Player const* FindBetterLootFit(Roll const* pRoll, ItemPrototype const* pProto,
+                                    float relative, char const*& why, float& theirRelative) const;
+    RollVote DecideLootRoll(Roll const* pRoll) const;
     void RememberCorpseToLoot(ObjectGuid guid);
     void UpdateCorpseLooting();
     bool CanAnyPlayerLoot(Creature* pCreature) const;
@@ -324,6 +548,14 @@ public:
     void AbandonFillerForHealing();
     bool IsCastingFillerDamage() const;
     bool IsCastingFillerAutoRepeat() const;
+    // Whether the fight in front of the group is one a three minute cooldown should be spent on.
+    bool IsFightWorthCooldowns(Unit const* pEnemy) const;
+    bool TryPowerInfusion(Unit const* pEnemy);
+    bool TryFearWardTank();
+    bool TryInnervate();
+    bool TryNaturesSwiftnessHeal(SpellEntry const* pSwiftness);
+    SpellEntry const* SelectJudgementDebuffSeal(Unit const* pVictim) const;
+    bool TryBlessingOfFreedom();
     Player* GetGroupTank() const;
     Unit* SelectHealTargetOutOfReach() const;
     bool CloseOnUnreachableHealTarget();
@@ -335,12 +567,15 @@ public:
     bool IsValidDistancingTarget(Unit* pTarget, Unit* pEnemy);
     Unit* GetDistancingTarget(Unit* pEnemy);
     bool RunAwayFromTarget(Unit* pEnemy);
+    bool RunToTankFrom(Unit* pChaser);
     bool CrowdControlMarkedTargets();
     bool EnterCombatDruidForm();
     bool ShouldEnterStealth() const;
     bool EnterStealthIfNeeded(SpellEntry const* pStealthSpell);
 
     bool CheckForDispelTargets();
+    // Dispel Magic or Purge on a member a creature has charmed. See SelectDominatedMember.
+    bool FreeDominatedMember();
     void UpdateInCombatAI() final;
     void UpdateOutOfCombatAI() final;
     void UpdateInCombatAI_Paladin() final;
@@ -355,10 +590,33 @@ public:
     void UpdateOutOfCombatAI_Priest() final;
     void UpdateInCombatAI_Warlock() final;
     void UpdateOutOfCombatAI_Warlock() final;
+    // The one curse this warlock maintains on its target. Utility curses are split across the
+    // group's warlocks by guid so three of them do not all cast the same amp, and whoever is left
+    // over does damage with Doom or Agony.
+    SpellEntry const* SelectWarlockCurse(Unit* pVictim) const;
+    // A living healer-class member in the group and on the map, which decides how freely a warlock
+    // may spend its own health on Life Tap and Hellfire.
+    bool GroupHasLivingHealer() const;
+    // Enemies within reach of an area spell around pAround that it is worth casting for: in the
+    // group's fight and not immune to pDamage. Sets wakes when the spell would also land on a
+    // creature nobody is fighting yet.
+    uint32 CountAreaDamageTargets(Unit const* pAround, float radius, SpellEntry const* pDamage,
+                                  bool& wakes) const;
+    // Hellfire's burst, the periodic trigger that carries its radius and its damage, and the
+    // health the channel takes from the warlock every tick.
+    SpellEntry const* GetHellfireBurst(float& radius) const;
+    uint32 GetHellfireSelfDamagePerTick() const;
+    // Cancels a running Hellfire channel that has stopped being worth its own damage.
+    bool StopUnsafeHellfire();
+    // Whether every school this caster damages with is one the target ignores.
+    bool IsImmuneToMyDamage(Unit const* pTarget) const;
+    // An engaged enemy this caster can hurt, for when the group's focus is immune to it.
+    Unit* SelectDamageableFocusAlternative(Unit const* pFocus) const;
     void UpdateInCombatAI_Warrior() final;
     void UpdateInCombatAI_WarriorTank(Unit* pVictim);
     bool WantsSwarmBattleStance();
     uint32 CountEngagedSwarmFodder(bool& eliteEngaged) const;
+    bool TryWarriorPileStanceDance(Unit* pVictim);
     bool ShouldTauntTarget(Unit const* pVictim) const;
     void UpdateOutOfCombatAI_Warrior() final;
     void UpdateInCombatAI_Rogue() final;
@@ -475,6 +733,7 @@ public:
     // Rate limit for the standoff walk above, kept apart from m_lastBackout so that a bot doing
     // one is not silently prevented from doing the other.
     time_t m_lastStandoffWalk = 0;
+    time_t m_lastHealerSpotWalk = 0;
     // One clock for every system that repositions a bot mid-fight, so they take turns rather than
     // fight each other.
     // When a warrior last changed target to collect an add, so that collecting cannot become a
@@ -517,6 +776,22 @@ public:
     uint32 m_swarmStanceSince = 0;
     uint32 m_swarmLastSeen = 0;
     time_t m_lastSwarmStanceLog = 0;
+    // A damage warrior visiting Battle Stance on a pile for Sweeping Strikes and Retaliation: whether
+    // this tick holds it there, when the visit began, and when a visit last ran out of time waiting
+    // for rage, so the next one waits rather than swapping straight back.
+    bool m_pileBattleHold = false;
+    uint32 m_pileBattleSince = 0;
+    uint32 m_pileBattleGaveUpAt = 0;
+    // When a damage warrior last landed Mortal Strike or Bloodthirst, and Whirlwind, so the rage
+    // dump can tell how soon either is back. The cooldown store has no public reader.
+    uint32 m_lastWarriorStrikeAt = 0;
+    uint32 m_lastWhirlwindAt = 0;
+    // The slot around the leader a bot walking back to the stack is heading for.
+    float m_swarmStackX = 0.0f;
+    float m_swarmStackY = 0.0f;
+    time_t m_lastSwarmStackLog = 0;
+    bool m_wasInSwarmArea = false;
+    time_t m_lastSwarmResupply = 0;
     // Whether this death has already had the bot's standing orders torn up. Reset on rising, so
     // every death gets one clearing and no death gets one per tick.
     bool m_ordersClearedByDeath = false;

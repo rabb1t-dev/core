@@ -295,11 +295,10 @@ struct boss_onyxiaAI : public ScriptedAI
         if (m_pInstance)
             m_pInstance->SetData(DATA_ONYXIA_EVENT, IN_PROGRESS);
 
-        std::list<Creature*> WarderList;
-        GetCreatureListWithEntryInGrid(WarderList, m_creature, NPC_ONYXIAN_WARDER, 200.0f);
-        for (const auto& itr : WarderList)
-            if (!itr->IsAlive())
-                itr->Respawn();
+        // Dead Onyxian Warders stay dead. Respawning every corpse in 200 yards
+        // here put the tunnel trash back the moment she was pulled, so a wipe
+        // and a zone-in found them up again with no timer. Their own
+        // spawntimesecs, or a real instance reset, is what brings them back.
     }
 
     void JustDied(Unit* pKiller) override
@@ -438,7 +437,9 @@ struct boss_onyxiaAI : public ScriptedAI
 
         if (m_bDeepBreathIsCasting)
         {
-            if (m_uiDeepBreathTimer <= uiDiff)
+            // The inhale is the breath spell's own cast (CastingTimeIndex 6,
+            // 5000 ms). Moving cancels it. Fly once that cast has landed.
+            if (!m_creature->IsNonMeleeSpellCasted(false))
             {
                 m_creature->SetSpeedRate(MOVE_RUN, ONYXIA_BREATH_SPEED);
                 m_creature->GetMotionMaster()->MovePoint(m_pPointData->uiLocId, m_pPointData->fX, m_pPointData->fY, m_pPointData->fZ, MOVE_PATHFINDING | MOVE_FLY_MODE);
@@ -448,8 +449,6 @@ struct boss_onyxiaAI : public ScriptedAI
                 m_bDeepBreathIsCasting = false;
                 m_uiDeepBreathTimer = 0;
             }
-            else
-                m_uiDeepBreathTimer -= uiDiff;
         }
 
         if (m_uiFireballTimer < uiDiff)
@@ -516,16 +515,23 @@ struct boss_onyxiaAI : public ScriptedAI
         }
         else                    // Deep Breath
         {
+            // Spell id is stored on the point she is leaving. The opposite
+            // point is where she flies once the inhale finishes.
+            uint32 const spellId = m_pPointData->uiSpellId;
             m_uiMovePoint = (m_uiMovePoint + 4) % 8;
-            DoScriptText(EMOTE_BREATH, m_creature);
-
-            m_bDeepBreathIsCasting = true;
-            m_uiDeepBreathTimer = 5000;
-            m_creature->CastSpell(m_creature, m_pPointData->uiSpellId, true);
-            // face destination and clear target
             m_pPointData = GetMoveData();
+            DoScriptText(EMOTE_BREATH, m_creature);
             m_creature->SetFacingTo(m_creature->GetAngle(m_pPointData->fX, m_pPointData->fY));
             m_creature->SetTargetGuid(ObjectGuid());
+
+            // First spell of each chain (17086 and the other openers) is
+            // CastingTimeIndex 6: 5000 ms in SpellCastTimes.dbc. That cast is
+            // the warning. A triggered cast skips the bar and was going off
+            // with the emote. She has to stay still; movement interrupts it.
+            m_bDeepBreathIsCasting = true;
+            m_uiDeepBreathTimer = 0;
+            if (m_creature->CastSpell(m_creature, spellId, false) != SPELL_CAST_OK)
+                m_bDeepBreathIsCasting = false;
             return true;
         }
 

@@ -192,6 +192,7 @@ set (game_SRCS
     PacketBroadcast/MovementBroadcaster.cpp
     PacketBroadcast/PlayerBroadcaster.cpp
     PlayerBots/PartyBotAI.cpp
+    PlayerBots/PartyBotOnyxia.cpp
     PlayerBots/BotProvisions.cpp
     PlayerBots/DungeonTactics.cpp
     PlayerBots/CombatBotBaseAI.cpp

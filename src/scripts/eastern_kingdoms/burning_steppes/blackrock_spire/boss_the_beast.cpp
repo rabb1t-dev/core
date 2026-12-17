@@ -31,8 +31,9 @@ enum
     SPELL_TERRIFYINGROAR   = 14100,
     SPELL_BERSERKER_CHARGE = 16636,
     SPELL_FIREBALL         = 16788,
-    SPELL_FIREBLAST        = 14144,
+    SPELL_FIREBLAST        = 16144,
     SPELL_SUMMON_FINKLE    = 16710,
+    SPELL_SUMMON_PLAYER    = 20477,
 };
 
 struct boss_thebeastAI : public ScriptedAI
@@ -48,9 +49,11 @@ struct boss_thebeastAI : public ScriptedAI
     uint32 m_uiBeserkerChargeTimer;
     uint32 m_uiFireballTimer;
     uint32 m_uiFireBlastTimer;
+    uint32 m_uiOutOfReachTimer;
 
     void Reset() override
     {
+        m_uiOutOfReachTimer     = 6000;
         m_uiFlamebreakTimer     = urand(8000, 12000);
         //m_uiImmolateTimer       = 3000;
         m_uiTerrifyingRoarTimer = 13000;
@@ -137,6 +140,21 @@ struct boss_thebeastAI : public ScriptedAI
         }
         else
             m_uiFireBlastTimer -= uiDiff;
+
+        // Summon Player
+        if (m_creature->CantPathToVictim())
+        {
+            if (m_uiOutOfReachTimer < uiDiff)
+            {
+                if (m_creature->TryToCast(m_creature->GetVictim(), SPELL_SUMMON_PLAYER, CF_TRIGGERED, 100) == SPELL_CAST_OK)
+                    m_uiOutOfReachTimer = 6000;
+            }
+            else
+                m_uiOutOfReachTimer -= uiDiff;
+        }
+        else
+            m_uiOutOfReachTimer = 6000;
+
         DoMeleeAttackIfReady();
     }
 };

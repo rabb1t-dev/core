@@ -26,6 +26,8 @@
 #include <algorithm>
 #include <iterator>
 #include <random>
+#include <unordered_map>
+#include <unordered_set>
 
 // How close to expiry an aura has to be before recasting it is worth a global cooldown.
 //
@@ -153,6 +155,36 @@ void CombatBotBaseAI::ResetSpellData()
     m_spellListTaunt.clear();
 }
 
+// An unranked spell carrying a talent's name without being a rank of it is one of that talent's
+// internal pieces: the heal and the buff behind Bloodthirst, the damage and heal behind Holy Shock.
+// They sit in the class skill lines with spell levels, so a bot learns them whether or not it took
+// the talent, and an arms warrior's Bloodthirst slot then held 23889, a free self heal with no
+// cooldown, which it cast every tick in place of Mortal Strike. Talent ranks and the trainer ranks
+// above them are named the same but carry rank text or a talent position, so they are kept.
+static bool IsTalentEffectPiece(SpellEntry const* pSpellEntry)
+{
+    static std::unordered_set<std::string> const s_talentNames = []()
+    {
+        std::unordered_set<std::string> names;
+        for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
+        {
+            TalentEntry const* pTalent = sTalentStore.LookupEntry(i);
+            if (!pTalent)
+                continue;
+
+            for (uint32 rankId : pTalent->RankID)
+                if (rankId)
+                    if (SpellEntry const* pRank = sSpellMgr.GetSpellEntry(rankId))
+                        if (!pRank->HasAttribute(SPELL_ATTR_PASSIVE))
+                            names.insert(pRank->SpellName[0]);
+        }
+        return names;
+    }();
+
+    return !pSpellEntry->GetRank() && !GetTalentSpellPos(pSpellEntry->Id) &&
+           s_talentNames.count(pSpellEntry->SpellName[0]);
+}
+
 void CombatBotBaseAI::PopulateSpellData()
 {
     // Paladin Seals
@@ -187,6 +219,7 @@ void CombatBotBaseAI::PopulateSpellData()
     SpellEntry const* pWindfuryTotem = nullptr;
     SpellEntry const* pWindwallTotem = nullptr;
     SpellEntry const* pTranquilAirTotem = nullptr;
+    SpellEntry const* pGroundingTotem = nullptr;
 
     // Earth Totems
     SpellEntry const* pEarthbindTotem = nullptr;
@@ -250,6 +283,9 @@ void CombatBotBaseAI::PopulateSpellData()
         if (pSpellEntry->HasAttribute(SPELL_ATTR_DO_NOT_DISPLAY))
             continue;
 
+        if (IsTalentEffectPiece(pSpellEntry))
+            continue;
+
         auto IsHigherRankSpell = [pSpellEntry](SpellEntry const* pOldSpell)
         {
             if (!pOldSpell)
@@ -296,6 +332,21 @@ void CombatBotBaseAI::PopulateSpellData()
                     if (IsHigherRankSpell(pSealOfCommand))
                         pSealOfCommand = pSpellEntry;
                 }
+                else if (pSpellEntry->SpellName[0].find("Seal of Wisdom") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_spells.paladin.pSealOfWisdom))
+                        m_spells.paladin.pSealOfWisdom = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0].find("Seal of Light") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_spells.paladin.pSealOfLight))
+                        m_spells.paladin.pSealOfLight = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0].find("Seal of the Crusader") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_spells.paladin.pSealOfTheCrusader))
+                        m_spells.paladin.pSealOfTheCrusader = pSpellEntry;
+                }
                 else if (pSpellEntry->SpellName[0].find("Judgement") != std::string::npos)
                 {
                     if (IsHigherRankSpell(m_spells.paladin.pJudgement))
@@ -333,6 +384,11 @@ void CombatBotBaseAI::PopulateSpellData()
                 {
                     if (IsHigherRankSpell(pBlessingOfSanctuary))
                         pBlessingOfSanctuary = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0].find("Blessing of Salvation") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_blessings.pSalvation))
+                        m_blessings.pSalvation = pSpellEntry;
                 }
                 else if (pSpellEntry->SpellName[0].find("Blessing of Kings") != std::string::npos)
                 {
@@ -473,6 +529,16 @@ void CombatBotBaseAI::PopulateSpellData()
                     if (IsHigherRankSpell(m_spells.shaman.pChainLightning))
                         m_spells.shaman.pChainLightning = pSpellEntry;
                 }
+                else if (pSpellEntry->SpellName[0].find("Chain Heal") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_spells.shaman.pChainHeal))
+                        m_spells.shaman.pChainHeal = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0].find("Nature's Swiftness") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_spells.shaman.pNaturesSwiftness))
+                        m_spells.shaman.pNaturesSwiftness = pSpellEntry;
+                }
                 else if (pSpellEntry->SpellName[0].find("Earth Shock") != std::string::npos)
                 {
                     if (IsHigherRankSpell(m_spells.shaman.pEarthShock))
@@ -566,6 +632,11 @@ void CombatBotBaseAI::PopulateSpellData()
                 {
                     if (IsHigherRankSpell(pTranquilAirTotem))
                         pTranquilAirTotem = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0].find("Grounding Totem") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(pGroundingTotem))
+                        pGroundingTotem = pSpellEntry;
                 }
                 else if (pSpellEntry->SpellName[0].find("Earthbind Totem") != std::string::npos)
                 {
@@ -738,6 +809,21 @@ void CombatBotBaseAI::PopulateSpellData()
                     if (IsHigherRankSpell(m_spells.hunter.pVolley))
                         m_spells.hunter.pVolley = pSpellEntry;
                 }
+                else if (pSpellEntry->SpellName[0] == "Rapid Fire")
+                {
+                    if (IsHigherRankSpell(m_spells.hunter.pRapidFire))
+                        m_spells.hunter.pRapidFire = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0] == "Trueshot Aura")
+                {
+                    if (IsHigherRankSpell(m_spells.hunter.pTrueshotAura))
+                        m_spells.hunter.pTrueshotAura = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0] == "Tranquilizing Shot")
+                {
+                    if (IsHigherRankSpell(m_spells.hunter.pTranquilizingShot))
+                        m_spells.hunter.pTranquilizingShot = pSpellEntry;
+                }
                 break;
             }
             case CLASS_MAGE:
@@ -761,6 +847,11 @@ void CombatBotBaseAI::PopulateSpellData()
                 {
                     if (IsHigherRankSpell(m_spells.mage.pManaShield))
                         m_spells.mage.pManaShield = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0].find("Fire Ward") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_spells.mage.pFireWard))
+                        m_spells.mage.pFireWard = pSpellEntry;
                 }
                 else if (pSpellEntry->SpellName[0].find("Arcane Intellect") != std::string::npos)
                 {
@@ -886,6 +977,20 @@ void CombatBotBaseAI::PopulateSpellData()
                 {
                     if (IsHigherRankSpell(m_spells.mage.pCombustion))
                         m_spells.mage.pCombustion = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0] == "Cold Snap")
+                {
+                    if (IsHigherRankSpell(m_spells.mage.pColdSnap))
+                        m_spells.mage.pColdSnap = pSpellEntry;
+                }
+                // Each gem is its own unranked spell, so the level is the only ordering there is.
+                else if (pSpellEntry->SpellName[0].find("Conjure Mana ") != std::string::npos &&
+                         pSpellEntry->Effect[0] == SPELL_EFFECT_CREATE_ITEM &&
+                         pSpellEntry->EffectItemType[0])
+                {
+                    if (!m_spells.mage.pConjureManaGem ||
+                        m_spells.mage.pConjureManaGem->spellLevel < pSpellEntry->spellLevel)
+                        m_spells.mage.pConjureManaGem = pSpellEntry;
                 }
                 break;
             }
@@ -1016,6 +1121,31 @@ void CombatBotBaseAI::PopulateSpellData()
                     if (IsHigherRankSpell(m_spells.priest.pSmite))
                         m_spells.priest.pSmite = pSpellEntry;
                 }
+                else if (pSpellEntry->SpellName[0].find("Prayer of Healing") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_spells.priest.pPrayerOfHealing))
+                        m_spells.priest.pPrayerOfHealing = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0].find("Power Infusion") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_spells.priest.pPowerInfusion))
+                        m_spells.priest.pPowerInfusion = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0].find("Fear Ward") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_spells.priest.pFearWard))
+                        m_spells.priest.pFearWard = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0].find("Cure Disease") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_spells.priest.pCureDisease))
+                        m_spells.priest.pCureDisease = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0].find("Desperate Prayer") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_spells.priest.pDesperatePrayer))
+                        m_spells.priest.pDesperatePrayer = pSpellEntry;
+                }
                 break;
             }
             case CLASS_WARLOCK:
@@ -1140,6 +1270,47 @@ void CombatBotBaseAI::PopulateSpellData()
                     if (IsHigherRankSpell(m_spells.warlock.pLifeTap))
                         m_spells.warlock.pLifeTap = pSpellEntry;
                 }
+                else if (pSpellEntry->SpellName[0].find("Curse of Doom") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_spells.warlock.pCurseofDoom))
+                        m_spells.warlock.pCurseofDoom = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0].find("Curse of Exhaustion") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_spells.warlock.pCurseofExhaustion))
+                        m_spells.warlock.pCurseofExhaustion = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0] == "Hellfire")
+                {
+                    if (IsHigherRankSpell(m_spells.warlock.pHellfire))
+                        m_spells.warlock.pHellfire = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0] == "Dark Pact")
+                {
+                    if (IsHigherRankSpell(m_spells.warlock.pDarkPact))
+                        m_spells.warlock.pDarkPact = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0] == "Drain Soul")
+                {
+                    if (IsHigherRankSpell(m_spells.warlock.pDrainSoul))
+                        m_spells.warlock.pDrainSoul = pSpellEntry;
+                }
+                // The stones are separate unranked spells per size, and their ids are not in level
+                // order (Healthstone is 5699, below Minor's 6201), so the level decides.
+                else if (pSpellEntry->SpellName[0].find("Create Healthstone") != std::string::npos &&
+                         pSpellEntry->Effect[0] == SPELL_EFFECT_CREATE_ITEM)
+                {
+                    if (!m_spells.warlock.pCreateHealthstone ||
+                        m_spells.warlock.pCreateHealthstone->spellLevel < pSpellEntry->spellLevel)
+                        m_spells.warlock.pCreateHealthstone = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0].find("Create Soulstone") != std::string::npos &&
+                         pSpellEntry->Effect[0] == SPELL_EFFECT_CREATE_ITEM)
+                {
+                    if (!m_spells.warlock.pCreateSoulstone ||
+                        m_spells.warlock.pCreateSoulstone->spellLevel < pSpellEntry->spellLevel)
+                        m_spells.warlock.pCreateSoulstone = pSpellEntry;
+                }
                 break;
             }
             case CLASS_WARRIOR:
@@ -1258,6 +1429,11 @@ void CombatBotBaseAI::PopulateSpellData()
                 {
                     if (IsHigherRankSpell(m_spells.warrior.pDemoralizingShout))
                         m_spells.warrior.pDemoralizingShout = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0].find("Challenging Shout") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_spells.warrior.pChallengingShout))
+                        m_spells.warrior.pChallengingShout = pSpellEntry;
                 }
                 else if (pSpellEntry->SpellName[0].find("Hamstring") != std::string::npos)
                 {
@@ -1454,6 +1630,11 @@ void CombatBotBaseAI::PopulateSpellData()
                 {
                     if (IsHigherRankSpell(m_spells.rogue.pSprint))
                         m_spells.rogue.pSprint = pSpellEntry;
+                }
+                else if (pSpellEntry->SpellName[0] == "Feint")
+                {
+                    if (IsHigherRankSpell(m_spells.rogue.pFeint))
+                        m_spells.rogue.pFeint = pSpellEntry;
                 }
                 // Ranked by level rather than by IsHigherRankSpell, because what the rank
                 // text says is beside the point here: the enchant is found by name, and
@@ -1712,6 +1893,11 @@ void CombatBotBaseAI::PopulateSpellData()
                     if (IsHigherRankSpell(m_spells.druid.pProwl))
                         m_spells.druid.pProwl = pSpellEntry;
                 }
+                else if (pSpellEntry->SpellName[0].find("Tranquility") != std::string::npos)
+                {
+                    if (IsHigherRankSpell(m_spells.druid.pTranquility))
+                        m_spells.druid.pTranquility = pSpellEntry;
+                }
                 break;
             }
         }
@@ -1879,6 +2065,7 @@ void CombatBotBaseAI::PopulateSpellData()
             m_totems.pPoisonCleansing = pPoisonCleansingTotem;
             m_totems.pDiseaseCleansing = pDiseaseCleansingTotem;
             m_totems.pFireResistance = pFireResistanceTotem;
+            m_totems.pGrounding = pGroundingTotem;
 
             // What the bot would drop knowing nothing about the situation. SummonShamanTotems asks
             // again per school every time a slot is empty, so this is the resting choice and the
@@ -2021,31 +2208,34 @@ std::vector<CombatBotBaseAI::SpellSlot> CombatBotBaseAI::GetSpellSlots() const
                      SLOT(paladin, pHammerOfWrath), SLOT(paladin, pCleanse), SLOT(paladin, pDivineShield),
                      SLOT(paladin, pLayOnHands), SLOT(paladin, pRighteousFury), SLOT(paladin, pHolyShock),
                      SLOT(paladin, pDivineFavor), SLOT(paladin, pHolyWrath), SLOT(paladin, pTurnEvil),
-                     SLOT(paladin, pHolyShield) };
+                     SLOT(paladin, pHolyShield), SLOT(paladin, pSealOfWisdom), SLOT(paladin, pSealOfLight),
+                     SLOT(paladin, pSealOfTheCrusader) };
         case CLASS_SHAMAN:
             return { SLOT(shaman, pLightningBolt), SLOT(shaman, pChainLightning), SLOT(shaman, pEarthShock),
                      SLOT(shaman, pFlameShock), SLOT(shaman, pFrostShock), SLOT(shaman, pPurge),
                      SLOT(shaman, pStormstrike), SLOT(shaman, pElementalMastery), SLOT(shaman, pLightningShield),
                      SLOT(shaman, pGhostWolf), SLOT(shaman, pCureDisease), SLOT(shaman, pCurePoison),
                      SLOT(shaman, pAirTotem), SLOT(shaman, pEarthTotem), SLOT(shaman, pFireTotem),
-                     SLOT(shaman, pWaterTotem), SLOT(shaman, pManaTideTotem), SLOT(shaman, pWeaponBuff) };
+                     SLOT(shaman, pWaterTotem), SLOT(shaman, pManaTideTotem), SLOT(shaman, pWeaponBuff),
+                     SLOT(shaman, pChainHeal), SLOT(shaman, pNaturesSwiftness) };
         case CLASS_HUNTER:
             return { SLOT(hunter, pAspectOfTheCheetah), SLOT(hunter, pAspectOfTheMonkey),
                      SLOT(hunter, pAspectOfTheHawk), SLOT(hunter, pSerpentSting), SLOT(hunter, pArcaneShot),
                      SLOT(hunter, pAimedShot), SLOT(hunter, pMultiShot), SLOT(hunter, pConcussiveShot),
                      SLOT(hunter, pWingClip), SLOT(hunter, pHuntersMark), SLOT(hunter, pMongooseBite),
                      SLOT(hunter, pRaptorStrike), SLOT(hunter, pDisengage), SLOT(hunter, pFeignDeath),
-                     SLOT(hunter, pFreezingTrap), SLOT(hunter, pScareBeast), SLOT(hunter, pVolley) };
+                     SLOT(hunter, pFreezingTrap), SLOT(hunter, pScareBeast), SLOT(hunter, pVolley),
+                     SLOT(hunter, pRapidFire), SLOT(hunter, pTrueshotAura), SLOT(hunter, pTranquilizingShot) };
         case CLASS_MAGE:
             return { SLOT(mage, pIceArmor), SLOT(mage, pArcaneIntellect), SLOT(mage, pArcaneBrilliance),
-                     SLOT(mage, pIceBarrier), SLOT(mage, pManaShield), SLOT(mage, pPolymorph),
+                     SLOT(mage, pIceBarrier), SLOT(mage, pManaShield), SLOT(mage, pFireWard), SLOT(mage, pPolymorph),
                      SLOT(mage, pFrostbolt), SLOT(mage, pFireBlast), SLOT(mage, pFireball),
                      SLOT(mage, pArcaneExplosion), SLOT(mage, pFrostNova), SLOT(mage, pConeofCold),
                      SLOT(mage, pBlink), SLOT(mage, pCounterspell), SLOT(mage, pPresenceOfMind),
                      SLOT(mage, pArcanePower), SLOT(mage, pRemoveLesserCurse), SLOT(mage, pScorch),
                      SLOT(mage, pPyroblast), SLOT(mage, pEvocation), SLOT(mage, pIceBlock),
                      SLOT(mage, pBlizzard), SLOT(mage, pFlamestrike), SLOT(mage, pBlastWave),
-                     SLOT(mage, pCombustion) };
+                     SLOT(mage, pCombustion), SLOT(mage, pColdSnap), SLOT(mage, pConjureManaGem) };
         case CLASS_PRIEST:
             return { SLOT(priest, pPowerWordFortitude), SLOT(priest, pDivineSpirit),
                      SLOT(priest, pPrayerofSpirit), SLOT(priest, pPrayerofFortitude),
@@ -2056,7 +2246,8 @@ std::vector<CombatBotBaseAI::SpellSlot> CombatBotBaseAI::GetSpellSlots() const
                      SLOT(priest, pDispelMagic), SLOT(priest, pManaBurn), SLOT(priest, pDevouringPlague),
                      SLOT(priest, pPsychicScream), SLOT(priest, pShadowform), SLOT(priest, pVampiricEmbrace),
                      SLOT(priest, pSilence), SLOT(priest, pFade), SLOT(priest, pShackleUndead),
-                     SLOT(priest, pSmite) };
+                     SLOT(priest, pSmite), SLOT(priest, pPrayerOfHealing), SLOT(priest, pPowerInfusion),
+                     SLOT(priest, pFearWard), SLOT(priest, pCureDisease), SLOT(priest, pDesperatePrayer) };
         case CLASS_WARLOCK:
             return { SLOT(warlock, pDemonArmor), SLOT(warlock, pDeathCoil), SLOT(warlock, pDetectInvisibility),
                      SLOT(warlock, pShadowWard), SLOT(warlock, pShadowBolt), SLOT(warlock, pCorruption),
@@ -2066,7 +2257,9 @@ std::vector<CombatBotBaseAI::SpellSlot> CombatBotBaseAI::GetSpellSlots() const
                      SLOT(warlock, pFear), SLOT(warlock, pHowlofTerror), SLOT(warlock, pCurseofAgony),
                      SLOT(warlock, pCurseofDoom), SLOT(warlock, pCurseoftheElements),
                      SLOT(warlock, pCurseofShadow), SLOT(warlock, pCurseofRecklessness),
-                     SLOT(warlock, pCurseofTongues), SLOT(warlock, pCurseofExhaustion), SLOT(warlock, pLifeTap) };
+                     SLOT(warlock, pCurseofTongues), SLOT(warlock, pCurseofExhaustion), SLOT(warlock, pLifeTap),
+                     SLOT(warlock, pHellfire), SLOT(warlock, pDarkPact), SLOT(warlock, pDrainSoul),
+                     SLOT(warlock, pCreateHealthstone), SLOT(warlock, pCreateSoulstone) };
         case CLASS_WARRIOR:
             return { SLOT(warrior, pBattleStance), SLOT(warrior, pBerserkerStance),
                      SLOT(warrior, pDefensiveStance), SLOT(warrior, pCharge), SLOT(warrior, pIntercept),
@@ -2090,7 +2283,7 @@ std::vector<CombatBotBaseAI::SpellSlot> CombatBotBaseAI::GetSpellSlots() const
                      SLOT(rogue, pKidneyShot), SLOT(rogue, pColdBlood), SLOT(rogue, pBladeFlurry),
                      SLOT(rogue, pVanish), SLOT(rogue, pBlind), SLOT(rogue, pPreparation),
                      SLOT(rogue, pEvasion), SLOT(rogue, pRiposte), SLOT(rogue, pKick), SLOT(rogue, pSprint),
-                     SLOT(rogue, pMainHandPoison), SLOT(rogue, pOffHandPoison) };
+                     SLOT(rogue, pMainHandPoison), SLOT(rogue, pOffHandPoison), SLOT(rogue, pFeint) };
         case CLASS_DRUID:
             return { SLOT(druid, pBearForm), SLOT(druid, pCatForm), SLOT(druid, pTravelForm),
                      SLOT(druid, pAquaticForm), SLOT(druid, pMoonkinForm), SLOT(druid, pWrath),
@@ -2105,7 +2298,8 @@ std::vector<CombatBotBaseAI::SpellSlot> CombatBotBaseAI::GetSpellSlots() const
                      SLOT(druid, pTigersFury), SLOT(druid, pDash), SLOT(druid, pFaerieFireFeral),
                      SLOT(druid, pCower), SLOT(druid, pGrowl), SLOT(druid, pChallengingRoar),
                      SLOT(druid, pDemoralizingRoar), SLOT(druid, pEnrage), SLOT(druid, pFrenziedRegeneration),
-                     SLOT(druid, pSwipe), SLOT(druid, pMaul), SLOT(druid, pBash), SLOT(druid, pFeralCharge) };
+                     SLOT(druid, pSwipe), SLOT(druid, pMaul), SLOT(druid, pBash), SLOT(druid, pFeralCharge),
+                     SLOT(druid, pTranquility) };
     }
 
 #undef SLOT
@@ -2217,18 +2411,49 @@ void CombatBotBaseAI::AddAllSpellReagents()
                                       m_totems.pFireNova, m_totems.pFlametongue,
                                       m_totems.pFrostResistance, m_totems.pManaSpring,
                                       m_totems.pHealingStream, m_totems.pPoisonCleansing,
-                                      m_totems.pDiseaseCleansing, m_totems.pFireResistance })
+                                      m_totems.pDiseaseCleansing, m_totems.pFireResistance,
+                                      m_totems.pGrounding })
         spellsNeedingReagents.push_back(pTotem);
+
+    // One reagent per subgroup the party spell is actually cast on. Arcane Brilliance,
+    // both prayers and Gift of the Wild are target 37 and spend one item each cast.
+    // Ten covers a raid of eight subgroups and one recast of the caster's own party.
+    // Prayer of Fortitude and Prayer of Spirit both take Sacred Candle, so those add.
+    std::map<uint32, uint32> reagentNeeds;
+    for (const auto& pSpell : spellsNeedingReagents)
+    {
+        if (!pSpell)
+            continue;
+
+        bool partyBuff = false;
+        for (uint32 effect = 0; effect < MAX_SPELL_EFFECTS; ++effect)
+            if (pSpell->EffectImplicitTargetA[effect] == TARGET_UNIT_FRIEND_AND_PARTY)
+                partyBuff = true;
+
+        uint32 const perSpell = partyBuff ? 10u : 1u;
+        for (const auto& reagent : pSpell->Reagent)
+        {
+            if (!reagent)
+                continue;
+            uint32& need = reagentNeeds[reagent];
+            if (partyBuff)
+                need += perSpell;
+            else if (need < perSpell)
+                need = perSpell;
+        }
+    }
+
+    for (auto const& needed : reagentNeeds)
+    {
+        uint32 const have = me->GetItemCount(needed.first);
+        if (have < needed.second)
+            AddItemToInventory(needed.first, needed.second - have);
+    }
 
     for (const auto& pSpell : spellsNeedingReagents)
     {
         if (pSpell)
         {
-            for (const auto& reagent : pSpell->Reagent)
-            {
-                if (reagent && !me->HasItemCount(reagent, 1))
-                    AddItemToInventory(reagent);
-            }
             for (const auto& totem : pSpell->Totem)
             {
                 if (totem && !me->HasItemCount(totem, 1))
@@ -2280,6 +2505,19 @@ bool CombatBotBaseAI::AreOthersOnSameTarget(ObjectGuid guid, bool checkMelee, bo
     return false;
 }
 
+// A heal whose only target is the caster, such as Desperate Prayer. It is in the direct heal list
+// because a healer does heal itself with it, and aimed at anybody else it lands on the healer.
+static bool IsSelfOnlyHeal(SpellEntry const* pSpellEntry)
+{
+    for (uint32 i = 0; i < MAX_SPELL_EFFECTS; i++)
+    {
+        if (pSpellEntry->Effect[i] == SPELL_EFFECT_HEAL &&
+            pSpellEntry->EffectImplicitTargetA[i] == TARGET_UNIT_CASTER)
+            return true;
+    }
+    return false;
+}
+
 bool CombatBotBaseAI::FindAndHealInjuredAlly(float selfHealPercent, float groupHealPercent)
 {
     Unit* pTarget = SelectHealTarget(selfHealPercent, groupHealPercent);
@@ -2295,48 +2533,93 @@ SpellEntry const* CombatBotBaseAI::SelectMostEfficientHealingSpell(Unit const* p
     return SelectMostEfficientHealingSpell(pTarget, pTarget->GetMaxHealth() - pTarget->GetHealth(), spellList);
 }
 
+static constexpr float CB_GREATER_HEAL_ABOVE_PCT = 70.0f;
+
 template <class T>
 SpellEntry const* CombatBotBaseAI::SelectMostEfficientHealingSpell(Unit const* pTarget, int32 missingHealth, std::set<SpellEntry const*, T>& spellList) const
 {
-    SpellEntry const* pHealSpell = nullptr;
-    int32 healthDiff = INT32_MAX;
+    // Greater Heal on a target that is still high is the priest's mana going on a three second cast
+    // whose result the next hit makes stale. Eleven of them in one Emperor fight, most on the tank
+    // above seventy percent, emptied the priest in seventy five seconds. Kept as the fallback for
+    // when nothing else in the book can be cast.
+    bool const holdGreaterHeal = pTarget->GetHealthPercent() > CB_GREATER_HEAL_ABOVE_PCT;
 
-    // Find most efficient healing spell.
-    for (const auto pSpellEntry : spellList)
+    auto pick = [&](bool skipGreaterHeal) -> SpellEntry const*
     {
-        if (CanTryToCastSpell(pTarget, pSpellEntry))
-        {
-            int32 basePoints = 0;
-            for (uint32 i = 0; i < MAX_SPELL_EFFECTS; i++)
-            {
-                switch (pSpellEntry->Effect[i])
-                {
-                    case SPELL_EFFECT_HEAL:
-                        basePoints += pSpellEntry->EffectBasePoints[i];
-                        break;
-                    case SPELL_EFFECT_APPLY_AURA:
-                    case SPELL_EFFECT_PERSISTENT_AREA_AURA:
-                    case SPELL_EFFECT_APPLY_AREA_AURA_PARTY:
-                        if (pSpellEntry->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_HEAL)
-                            basePoints += ((pSpellEntry->GetDuration() / pSpellEntry->EffectAmplitude[i]) * pSpellEntry->EffectBasePoints[i]);
-                        break;
-                }
-            }
+        SpellEntry const* pHealSpell = nullptr;
+        int32 healthDiff = INT32_MAX;
 
-            int32 const diff = basePoints - missingHealth;
-            if (std::abs(diff) < healthDiff)
+        // The rank closest to the hole, judged by what each would really heal. The list is ordered
+        // by base points, which is no longer the order once spell power is added -- the bonus
+        // scales with cast time, so a geared priest's Flash Heal and Heal swap places -- so every
+        // entry is weighed rather than stopping at the first one that falls short.
+        for (const auto pSpellEntry : spellList)
+        {
+            if (pTarget != me && IsSelfOnlyHeal(pSpellEntry))
+                continue;
+
+            if (skipGreaterHeal && pSpellEntry->SpellName[0] == "Greater Heal")
+                continue;
+
+            if (!CanTryToCastSpell(pTarget, pSpellEntry))
+                continue;
+
+            int32 const diff = std::abs(EstimateHealAmount(pTarget, pSpellEntry) - missingHealth);
+            if (diff < healthDiff)
             {
                 healthDiff = diff;
                 pHealSpell = pSpellEntry;
             }
+        }
 
-            // Healing spells are sorted from strongest to weakest.
-            if (diff < 0)
+        return pHealSpell;
+    };
+
+    if (holdGreaterHeal)
+        if (SpellEntry const* pHealSpell = pick(true))
+            return pHealSpell;
+
+    return pick(false);
+}
+
+int32 CombatBotBaseAI::EstimateHealAmount(Unit const* pTarget, SpellEntry const* pSpellEntry) const
+{
+    float total = 0.0f;
+
+    for (uint32 i = 0; i < MAX_SPELL_EFFECTS; i++)
+    {
+        SpellEffectIndex const eff = SpellEffectIndex(i);
+        float const base = float(pSpellEntry->CalculateSimpleValue(eff)) +
+                           float(std::max(0, pSpellEntry->EffectDieSides[i] - 1)) / 2.0f;
+
+        switch (pSpellEntry->Effect[i])
+        {
+            case SPELL_EFFECT_HEAL:
+            {
+                float const done = me->SpellHealingBonusDone(pTarget, pSpellEntry, eff, base, HEAL);
+                total += pTarget->SpellHealingBonusTaken(me, pSpellEntry, eff, done, HEAL);
                 break;
+            }
+            case SPELL_EFFECT_APPLY_AURA:
+            case SPELL_EFFECT_PERSISTENT_AREA_AURA:
+            case SPELL_EFFECT_APPLY_AREA_AURA_PARTY:
+            {
+                if (pSpellEntry->EffectApplyAuraName[i] != SPELL_AURA_PERIODIC_HEAL ||
+                    !pSpellEntry->EffectAmplitude[i])
+                    break;
+
+                int32 const ticks = pSpellEntry->GetDuration() / int32(pSpellEntry->EffectAmplitude[i]);
+                if (ticks <= 0)
+                    break;
+
+                float const done = me->SpellHealingBonusDone(pTarget, pSpellEntry, eff, base, DOT);
+                total += ticks * pTarget->SpellHealingBonusTaken(me, pSpellEntry, eff, done, DOT);
+                break;
+            }
         }
     }
 
-    return pHealSpell;
+    return int32(total);
 }
 
 int32 CombatBotBaseAI::GetIncomingdamage(Unit const* pTarget) const
@@ -2372,6 +2655,232 @@ bool CombatBotBaseAI::HealInjuredTargetPeriodic(Unit* pTarget)
         {
             if (DoCastSpell(pTarget, pHealSpell) == SPELL_CAST_OK)
                 return true;
+        }
+    }
+
+    return false;
+}
+
+// How much of one target's share of a group heal a member has to be missing to count as needing
+// it. Below this the share is mostly overheal, and a group heal that is mostly overheal is the
+// most expensive way in the game to top people off.
+static constexpr float CB_GROUP_HEAL_USEFUL_SHARE = 0.6f;
+
+// A group heal stops paying for itself once the bar is rationed for the tank, unless almost the
+// whole party is hurt.
+static constexpr uint32 CB_GROUP_HEAL_MIN_TARGETS = 3;
+static constexpr uint32 CB_GROUP_HEAL_RATIONED_MIN_TARGETS = 4;
+
+// Tranquility is a five minute cooldown and ten seconds standing still, so it waits for the party
+// to be in real trouble rather than merely scratched.
+static constexpr float CB_TRANQUILITY_HEALTH_PERCENT = 50.0f;
+
+// The cheapest known rank of a spell whose estimate still reaches the amount wanted, or the top
+// rank when none does. Group heals are held as their top rank only, so this walks the chain down.
+static SpellEntry const* SelectRankForHeal(CombatBotBaseAI const* pAI, Player* pCaster, Unit const* pTarget,
+                                           SpellEntry const* pTopRank, int32 wanted)
+{
+    SpellEntry const* pChosen = pTopRank;
+    for (uint32 id = pTopRank->Id; id; id = sSpellMgr.GetPrevSpellInChain(id))
+    {
+        if (!pCaster->HasSpell(id))
+            break;
+
+        SpellEntry const* pRank = sSpellMgr.GetSpellEntry(id);
+        if (!pRank)
+            break;
+
+        if (pAI->EstimateHealAmount(pTarget, pRank) < wanted)
+            break;
+
+        pChosen = pRank;
+    }
+    return pChosen;
+}
+
+// The best first target for Chain Heal: the injured member with the most injured members within a
+// jump of it, the most hurt breaking ties. A jump goes to the nearest injured unit inside ten yards
+// of the last one healed, so neighbours are counted around the candidate rather than the shaman.
+Unit* CombatBotBaseAI::SelectChainHealTarget(uint32& injuredNeighbours) const
+{
+    injuredNeighbours = 0;
+
+    Group* pGroup = me->GetGroup();
+    SpellEntry const* pChainHeal = m_spells.shaman.pChainHeal;
+    if (!pGroup || !pChainHeal)
+        return nullptr;
+
+    float const ceiling = GetManaAdjustedHealPercent(90.0f);
+
+    std::vector<Player*> injured;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || !pMember->IsAlive() || pMember->GetMapId() != me->GetMapId())
+            continue;
+
+        if (pMember->GetHealth() + GetIncomingHeals(pMember) >= pMember->GetMaxHealth())
+            continue;
+
+        // A jump heals half of the one before it, so a member is worth a jump when it is missing
+        // a useful share of that.
+        int32 const jump = EstimateHealAmount(pMember, pChainHeal) / 2;
+        int32 const missing = int32(pMember->GetMaxHealth() - pMember->GetHealth()) - GetIncomingHeals(pMember);
+        if (missing < int32(jump * CB_GROUP_HEAL_USEFUL_SHARE))
+            continue;
+
+        injured.push_back(pMember);
+    }
+
+    Unit* pBest = nullptr;
+    float bestHealth = 100.0f;
+
+    for (Player* pCandidate : injured)
+    {
+        if (!IsValidHealTarget(pCandidate, ceiling) || IsRationedOutOfHeals(pCandidate) ||
+            IsHeldForTankThreat(pCandidate))
+            continue;
+
+        uint32 neighbours = 0;
+        for (Player* pOther : injured)
+        {
+            if (pOther != pCandidate && pCandidate->IsWithinDist(pOther, CHAIN_SPELL_JUMP_RADIUS))
+                ++neighbours;
+        }
+
+        float const health = pCandidate->GetHealthPercent() -
+                             (GetEffectiveRole(pCandidate) == ROLE_TANK ? CB_HEAL_TANK_PRIORITY_BONUS : 0.0f);
+
+        if (!pBest || neighbours > injuredNeighbours ||
+           (neighbours == injuredNeighbours && health < bestHealth))
+        {
+            pBest = pCandidate;
+            injuredNeighbours = neighbours;
+            bestHealth = health;
+        }
+    }
+
+    return pBest;
+}
+
+bool CombatBotBaseAI::TryGroupHeal()
+{
+    if (m_role != ROLE_HEALER || IsInDuel() || me->IsNonMeleeSpellCasted())
+        return false;
+
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return false;
+
+    uint32 const minTargets = IsRationingHealsForTank() ? CB_GROUP_HEAL_RATIONED_MIN_TARGETS
+                                                        : CB_GROUP_HEAL_MIN_TARGETS;
+
+    // Members of this bot's own party within reach of a heal centred on it, and how many of them
+    // are missing a useful share of it. Prayer of Healing and Tranquility both reach the caster's
+    // party and nobody else.
+    auto surveyParty = [&](SpellEntry const* pSpell, float radius, float belowPercent,
+                           uint32& useful, int32& deficit, Unit*& pAnchor)
+    {
+        useful = 0;
+        deficit = 0;
+        pAnchor = nullptr;
+
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player* pMember = itr->getSource();
+            if (!pMember || !pMember->IsAlive() || pMember->GetSubGroup() != me->GetSubGroup())
+                continue;
+
+            if (pMember != me && !me->IsWithinDist(pMember, radius))
+                continue;
+
+            int32 const missing = int32(pMember->GetMaxHealth() - pMember->GetHealth()) - GetIncomingHeals(pMember);
+            if (missing <= 0)
+                continue;
+
+            bool counts = belowPercent > 0.0f
+                        ? pMember->GetHealthPercent() < belowPercent
+                        : missing >= int32(EstimateHealAmount(pMember, pSpell) * CB_GROUP_HEAL_USEFUL_SHARE);
+            if (!counts)
+                continue;
+
+            ++useful;
+            deficit += missing;
+            if (!pAnchor || pMember->GetHealthPercent() < pAnchor->GetHealthPercent())
+                pAnchor = pMember;
+        }
+    };
+
+    auto spellRadius = [](SpellEntry const* pSpell)
+    {
+        if (pSpell->EffectRadiusIndex[0])
+            if (SpellRadiusEntry const* pRadius = sSpellRadiusStore.LookupEntry(pSpell->EffectRadiusIndex[0]))
+                return Spells::GetSpellRadius(pRadius);
+        return 30.0f;
+    };
+
+    switch (me->GetClass())
+    {
+        case CLASS_PRIEST:
+        {
+            SpellEntry const* pPrayer = m_spells.priest.pPrayerOfHealing;
+            if (!pPrayer || !CanTryToCastSpell(me, pPrayer))
+                return false;
+
+            uint32 useful = 0;
+            int32 deficit = 0;
+            Unit* pAnchor = nullptr;
+            surveyParty(pPrayer, spellRadius(pPrayer), 0.0f, useful, deficit, pAnchor);
+            if (useful < minTargets || !pAnchor)
+                return false;
+
+            SpellEntry const* pRank = SelectRankForHeal(this, me, pAnchor, pPrayer,
+                                                        int32(deficit / int32(useful) * 0.9f));
+            if (!CanTryToCastSpell(me, pRank))
+                pRank = pPrayer;
+
+            return DoCastSpell(me, pRank) == SPELL_CAST_OK;
+        }
+        case CLASS_SHAMAN:
+        {
+            SpellEntry const* pChainHeal = m_spells.shaman.pChainHeal;
+            if (!pChainHeal)
+                return false;
+
+            uint32 neighbours = 0;
+            Unit* pTarget = SelectChainHealTarget(neighbours);
+            if (!pTarget || !neighbours)
+                return false;
+
+            // Somebody dying out of reach of the chain is worth more than the chain.
+            if (Unit* pWorst = SelectHealTarget(0.0f, CB_HEAL_EMERGENCY_PERCENT))
+                if (pWorst != pTarget && !pTarget->IsWithinDist(pWorst, CHAIN_SPELL_JUMP_RADIUS))
+                    return false;
+
+            int32 const missing = int32(pTarget->GetMaxHealth() - pTarget->GetHealth()) - GetIncomingHeals(pTarget);
+            SpellEntry const* pRank = SelectRankForHeal(this, me, pTarget, pChainHeal, int32(missing * 0.9f));
+            if (!CanTryToCastSpell(pTarget, pRank))
+                pRank = pChainHeal;
+            if (!CanTryToCastSpell(pTarget, pRank))
+                return false;
+
+            return DoCastSpell(pTarget, pRank) == SPELL_CAST_OK;
+        }
+        case CLASS_DRUID:
+        {
+            SpellEntry const* pTranquility = m_spells.druid.pTranquility;
+            if (!pTranquility || me->GetShapeshiftForm() != FORM_NONE || !me->GetAttackers().empty() ||
+                !CanTryToCastSpell(me, pTranquility))
+                return false;
+
+            uint32 dying = 0;
+            int32 deficit = 0;
+            Unit* pAnchor = nullptr;
+            surveyParty(pTranquility, spellRadius(pTranquility), CB_TRANQUILITY_HEALTH_PERCENT, dying, deficit, pAnchor);
+            if (dying < minTargets)
+                return false;
+
+            return DoCastSpell(me, pTranquility) == SPELL_CAST_OK;
         }
     }
 
@@ -2419,23 +2928,28 @@ SpellEntry const* CombatBotBaseAI::SelectFastestHealingSpell(Unit const* pTarget
     int32 const missingHealth = int32(pTarget->GetMaxHealth() - pTarget->GetHealth());
     int32 const floor = missingHealth / 4;
 
+    int32 fastestDiff = INT32_MAX;
+
     for (const auto pSpellEntry : spellList)
     {
+        if (pTarget != me && IsSelfOnlyHeal(pSpellEntry))
+            continue;
+
         if (!CanTryToCastSpell(pTarget, pSpellEntry))
             continue;
 
-        int32 basePoints = 0;
-        for (uint32 i = 0; i < MAX_SPELL_EFFECTS; i++)
-            if (pSpellEntry->Effect[i] == SPELL_EFFECT_HEAL)
-                basePoints += pSpellEntry->EffectBasePoints[i];
-
-        if (basePoints < floor)
+        int32 const amount = EstimateHealAmount(pTarget, pSpellEntry);
+        if (amount < floor)
             continue;
 
+        // Among equally quick heals -- every rank of Flash Heal is a second and a half -- the one
+        // that fits the hole, so an emergency does not also buy the top rank's mana bill.
         uint32 const castTime = pSpellEntry->GetCastTime(me);
-        if (castTime < fastestCast)
+        int32 const diff = std::abs(amount - missingHealth);
+        if (castTime < fastestCast || (castTime == fastestCast && diff < fastestDiff))
         {
             fastestCast = castTime;
+            fastestDiff = diff;
             pFastest = pSpellEntry;
         }
     }
@@ -2535,6 +3049,68 @@ bool CombatBotBaseAI::IsRationedOutOfHeals(Player const* pMember) const
     return pMember->GetHealthPercent() >= CB_HEAL_RATION_DYING_PERCENT;
 }
 
+// The living tank on this healer's map whose threat the opening of a pull waits for.
+Player* CombatBotBaseAI::GetHealerThreatTank(Player const* pExcept) const
+{
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return nullptr;
+
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || pMember == me || pMember == pExcept || !pMember->IsAlive() ||
+            pMember->GetMapId() != me->GetMapId())
+            continue;
+
+        if (GetEffectiveRole(pMember) == ROLE_TANK)
+            return pMember;
+    }
+
+    return nullptr;
+}
+
+// Whether this creature is early in its fight and the tank does not yet lead this bot's threat
+// on it by a heal's worth. See CB_HEAL_OPENING_WINDOW_SECONDS.
+bool CombatBotBaseAI::TankLacksThreatLeadOn(Unit* pEnemy, Player* pTank) const
+{
+    if (!pEnemy || !pTank || !pEnemy->IsAlive() || !pEnemy->IsCreature())
+        return false;
+
+    if (static_cast<Creature*>(pEnemy)->GetCombatTime(false) >= CB_HEAL_OPENING_WINDOW_SECONDS)
+        return false;
+
+    ThreatManager& threat = pEnemy->GetThreatManager();
+    return threat.getThreat(pTank) < threat.getThreat(me) + CB_HEAL_OPENING_THREAT_MARGIN;
+}
+
+// Whether a heal on this member would hand the opening of a pull to the healer. The tank is never
+// held, and nor is anybody low enough that losing them costs more than the healer taking a hit.
+bool CombatBotBaseAI::IsHeldForTankThreat(Player const* pMember) const
+{
+    if (m_role != ROLE_HEALER || IsInDuel() || pMember == me ||
+        GetEffectiveRole(pMember) == ROLE_TANK)
+        return false;
+
+    if (pMember->GetHealthPercent() < CB_HEAL_OPENING_DANGER_PERCENT)
+        return false;
+
+    Player* pTank = GetHealerThreatTank(pMember);
+    if (!pTank)
+        return false;
+
+    HostileReference* pReference = const_cast<Player*>(pMember)->GetHostileRefManager().getFirst();
+    while (pReference)
+    {
+        if (TankLacksThreatLeadOn(pReference->getSourceUnit(), pTank))
+            return true;
+
+        pReference = pReference->next();
+    }
+
+    return false;
+}
+
 // Whether this bot is itself already committed to a heal on that unit.
 //
 // AreOthersOnSameTarget only ever looked at other group members, so nothing stopped a healer
@@ -2600,7 +3176,7 @@ Unit* CombatBotBaseAI::SelectHealTarget(float selfHealPercent, float groupHealPe
 
             // Down to the last of the bar, and somebody is holding the mobs. Everything else can
             // wait for the tank to live long enough for the fight to end -- unless it is dying.
-            if (IsRationedOutOfHeals(pMember))
+            if (IsRationedOutOfHeals(pMember) || IsHeldForTankThreat(pMember))
                 continue;
 
             // Skip anyone whose missing health is already covered by heals in flight, this
@@ -2710,6 +3286,9 @@ Unit* CombatBotBaseAI::SelectPeriodicHealTarget(float selfHealPercent, float gro
                 if (tankOnly && GetEffectiveRole(pMember) != ROLE_TANK)
                     continue;
 
+                if (IsHeldForTankThreat(pMember))
+                    continue;
+
                 // Check if we should heal party member.
                 if (IsValidHealTarget(pMember, healPercent) &&
                    !pMember->HasAuraType(SPELL_AURA_PERIODIC_HEAL))
@@ -2767,7 +3346,7 @@ bool CombatBotBaseAI::BeginSpeculativeHeal()
         if (pMember->GetHealthPercent() > CB_HEAL_PRECAST_TRIGGER_PERCENT)
             continue;
 
-        if (!IsValidHealTarget(pMember, 100.0f))
+        if (!IsValidHealTarget(pMember, 100.0f) || IsHeldForTankThreat(pMember))
             continue;
 
         int32 const incoming = GetIncomingdamage(pMember);
@@ -2926,7 +3505,39 @@ bool CombatBotBaseAI::IsAttackableHostileTarget(Unit const* pTarget) const
     return me->IsValidAttackTarget(pTarget) &&
            pTarget->IsVisibleForOrDetect(me, me, false) &&
            !pTarget->IsTotalImmune() &&
-           pTarget->GetTransport() == me->GetTransport();
+           pTarget->GetTransport() == me->GetTransport() &&
+           // A Reanimated Corpse in Scholomance drops to one health point, lies flagged dead and
+           // cannot be damaged below that for ten seconds before healing to full. Every swing in
+           // that window is wasted, and the creature is back on its feet as a target afterwards.
+           !(pTarget->IsCreature() && pTarget->IsFeigningDeath()) &&
+           !IsFreeablyDominatedPlayer(pTarget);
+}
+
+// A player a creature has charmed, in a way the group can undo without hurting them.
+//
+// For the length of a charm the member is an enemy: a valid attack target, and an attacker on
+// every list the defend rules walk, so whatever a dominated tank swings at, the group turns on the
+// tank. Removable is the condition rather than charmed. A magic charm comes off to Dispel Magic or
+// Purge and a charm by mechanic to Tremor Totem, so the group leaves the member to those. Baroness
+// Anastari's Possess (17244) is neither, and her script ends it only once the possessed player is
+// below a quarter health, so there hitting them is the answer and they stay a target.
+bool CombatBotBaseAI::IsFreeablyDominatedPlayer(Unit const* pUnit)
+{
+    if (!pUnit || !pUnit->IsPlayer() || !pUnit->GetCharmerGuid().IsCreature())
+        return false;
+
+    for (AuraType auraType : { SPELL_AURA_MOD_CHARM, SPELL_AURA_MOD_POSSESS })
+    {
+        for (Aura const* pAura : pUnit->GetAurasByType(auraType))
+        {
+            SpellEntry const* pProto = pAura->GetSpellProto();
+            if (pProto && (pProto->Dispel == DISPEL_MAGIC || pProto->Mechanic == MECHANIC_CHARM ||
+                           pProto->EffectMechanic[pAura->GetEffIndex()] == MECHANIC_CHARM))
+                return true;
+        }
+    }
+
+    return false;
 }
 
 // Whether crowd control on this mob is still worth respecting.
@@ -2941,7 +3552,7 @@ bool CombatBotBaseAI::IsAttackableHostileTarget(Unit const* pTarget) const
 // is an alternative".
 bool CombatBotBaseAI::IsProtectedByCrowdControl(Unit const* pTarget) const
 {
-    if (!pTarget->HasBreakableByDamageCrowdControlAura())
+    if (!pTarget->HasBreakableByDamageCrowdControlAura() && !IsHeldByTactics(pTarget))
         return false;
 
     std::list<Unit*> enemies;
@@ -2960,7 +3571,7 @@ bool CombatBotBaseAI::IsProtectedByCrowdControl(Unit const* pTarget) const
 
         // Another held mob is not an alternative either. Two sheep left standing would otherwise
         // each be spared on account of the other, and the group would wait out both.
-        if (pEnemy->HasBreakableByDamageCrowdControlAura())
+        if (pEnemy->HasBreakableByDamageCrowdControlAura() || IsHeldByTactics(pEnemy))
             continue;
 
         if (IsAttackableHostileTarget(pEnemy))
@@ -3058,22 +3669,80 @@ Unit* CombatBotBaseAI::SelectAttackerDifferentFrom(Unit const* pExcept) const
     return nullptr;
 }
 
+// Sum of the positive auras on the spell. Rank text and the powerful-chain order both lie
+// often enough that the bonus is the last word. Gift of the Wild is "Rank 2" and is the
+// same buff as Mark of the Wild rank 7. Group 1060 lists 16876 before Arcane Intellect
+// rank 5 (10157) with the same intellect, then Arcane Brilliance (23028).
+static int32 GetPrimaryAuraBonusValue(SpellEntry const* pSpell)
+{
+    if (!pSpell)
+        return 0;
+
+    int32 total = 0;
+    for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+    {
+        if (pSpell->Effect[i] != SPELL_EFFECT_APPLY_AURA)
+            continue;
+
+        int32 const value = pSpell->CalculateSimpleValue(SpellEffectIndex(i));
+        if (value > 0)
+            total += value;
+    }
+
+    return total;
+}
+
 bool CombatBotBaseAI::IsValidBuffTarget(Unit const* pTarget, SpellEntry const* pSpellEntry) const
 {
+    if (!pTarget || !pSpellEntry)
+        return false;
+
     std::vector<uint32> morePowerfulSpells;
+    std::vector<uint32> lessPowerfulSpells;
     sSpellMgr.ListMorePowerfulSpells(pSpellEntry->Id, morePowerfulSpells);
+    sSpellMgr.ListLessPowerfulSpells(pSpellEntry->Id, lessPowerfulSpells);
+    int32 const castBonus = GetPrimaryAuraBonusValue(pSpellEntry);
+
+    auto inList = [](std::vector<uint32> const& spells, uint32 spellId)
+    {
+        for (uint32 id : spells)
+            if (id == spellId)
+                return true;
+        return false;
+    };
 
     for (const auto& i : pTarget->GetSpellAuraHolderMap())
     {
         if (i.first == pSpellEntry->Id)
             return false;
 
-        if (sSpellMgr.IsRankSpellDueToSpell(pSpellEntry, i.first))
+        // A higher rank of this spell's own chain already covers the cast. A lower
+        // rank does not: rank 1 Arcane Intellect used to satisfy IsRankSpellDueToSpell
+        // and the upgrade to rank 5 never went out. Brilliance is not in that chain,
+        // so this test does not see it. IsHighRankOfSpell walks the chain; rank text
+        // does not.
+        if (sSpellMgr.IsHighRankOfSpell(i.first, pSpellEntry->Id))
             return false;
 
-        for (const auto& it : morePowerfulSpells)
-            if (it == i.first)
-                return false;
+        if (sSpellMgr.IsHighRankOfSpell(pSpellEntry->Id, i.first))
+            continue;
+
+        SpellEntry const* pAura = sSpellMgr.GetSpellEntry(i.first);
+        int32 const auraBonus = GetPrimaryAuraBonusValue(pAura);
+
+        // Same powerful chain, other spell. An equal or larger bonus blocks, whether
+        // the aura is later (Brilliance over rank 5) or earlier (rank 5 over Brilliance).
+        // A smaller bonus does not. 16876 is earlier than 10157 and matches its
+        // intellect, so it blocks; a lower Arcane Intellect rank does not.
+        if ((inList(morePowerfulSpells, i.first) || inList(lessPowerfulSpells, i.first)) &&
+            auraBonus >= castBonus)
+            return false;
+
+        // Same icon and family, and not ordered by the chain walk above. Gift of the
+        // Wild is "Rank 2"; Mark of the Wild rank 2 is a much smaller buff. Comparing
+        // those rank numbers treated Mark rank 2 as Gift already done.
+        if (sSpellMgr.IsRankSpellDueToSpell(pSpellEntry, i.first) && auraBonus >= castBonus)
+            return false;
     }
 
     return true;
@@ -3186,7 +3855,10 @@ Player* CombatBotBaseAI::SelectBuffTarget(SpellEntry const* pSpellEntry) const
         if (IsBuffAlreadyIncoming(pMember, pSpellEntry))
             continue;
 
-        uint8 const order = GetBuffSubGroupOrder(pMember->GetSubGroup());
+        // Own party first, then the guid spread so several buffers do not queue on subgroup 1.
+        uint8 const order = (pMember->GetSubGroup() == me->GetSubGroup())
+            ? 0
+            : uint8(GetBuffSubGroupOrder(pMember->GetSubGroup()) + 1);
         if (!pBest || order < bestOrder)
         {
             pBest = pMember;
@@ -3223,13 +3895,20 @@ Player* CombatBotBaseAI::SelectBuffTarget(SpellEntry const* pSingleSpellEntry, S
     // happened to list first -- correct for the five it reached, and re-bought on every cooldown
     // for the other thirty five, who were never in range of it and never would be.
     Player* pBest = nullptr;
+    SpellEntry const* pBestSpell = nullptr;
     uint8 bestOrder = 0;
-    uint8 bestSubGroupMissing = 0;
 
     Group* pGroup = me->GetGroup();
     if (pGroup)
     {
-        std::map<uint8 /*subgroup*/, std::pair<Player*, uint8 /*missing*/>> perSubGroup;
+        struct SubGroupNeed
+        {
+            Player* groupTarget = nullptr;
+            Player* singleTarget = nullptr;
+            uint8 needsGroup = 0;
+        };
+
+        std::map<uint8, SubGroupNeed> perSubGroup;
 
         for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
         {
@@ -3237,43 +3916,100 @@ Player* CombatBotBaseAI::SelectBuffTarget(SpellEntry const* pSingleSpellEntry, S
             if (!pMember)
                 continue;
 
-            if (!me->IsValidHelpfulTarget(pMember) ||
-                pMember->IsGameMaster() ||
-                !me->IsWithinLOSInMap(pMember) ||
-                !me->IsWithinDist(pMember, 30.0f) ||
-                !IsValidBuffTarget(pMember, pSingleSpellEntry) ||
-                !IsValidBuffTarget(pMember, pGroupSpellEntry))
+            if (!me->IsValidHelpfulTarget(pMember) || pMember->IsGameMaster())
                 continue;
 
+            // Either spell being short is enough. Requiring both dropped anyone who still
+            // needed the single-target rank when the party spell did not agree, and that
+            // person was then never buffed at all.
+            bool const needsSingle = IsValidBuffTarget(pMember, pSingleSpellEntry);
+            bool const needsGroup = IsValidBuffTarget(pMember, pGroupSpellEntry);
+            if (!needsSingle && !needsGroup)
+                continue;
+
+            bool const inRange = me->IsWithinLOSInMap(pMember) && me->IsWithinDist(pMember, 30.0f);
             auto& entry = perSubGroup[pMember->GetSubGroup()];
-            if (!entry.first)
-                entry.first = pMember;
-            ++entry.second;
+            if (needsGroup)
+                ++entry.needsGroup;
+
+            // The party spell covers members who are not in range, so they still count.
+            // The cast itself needs one person close enough to receive it.
+            if (!inRange)
+                continue;
+
+            if (needsGroup && !entry.groupTarget)
+                entry.groupTarget = pMember;
+            if (needsSingle && !entry.singleTarget)
+                entry.singleTarget = pMember;
         }
 
         for (auto const& itr : perSubGroup)
         {
-            Player* pCandidate = itr.second.first;
+            Player* pCandidate = nullptr;
+            SpellEntry const* pSpell = nullptr;
+            if (itr.second.needsGroup > 1 && itr.second.groupTarget)
+            {
+                pCandidate = itr.second.groupTarget;
+                pSpell = pGroupSpellEntry;
+            }
+            else if (itr.second.singleTarget)
+            {
+                pCandidate = itr.second.singleTarget;
+                pSpell = pSingleSpellEntry;
+            }
+            else if (itr.second.groupTarget)
+            {
+                pCandidate = itr.second.groupTarget;
+                pSpell = pGroupSpellEntry;
+            }
 
-            // Somebody else is already buying this subgroup its buff.
-            if (IsBuffAlreadyIncoming(pCandidate, pGroupSpellEntry) ||
-                IsBuffAlreadyIncoming(pCandidate, pSingleSpellEntry))
+            if (!pCandidate || !pSpell)
                 continue;
 
-            uint8 const order = GetBuffSubGroupOrder(itr.first);
+            if (IsBuffAlreadyIncoming(pCandidate, pSpell))
+                continue;
+
+            // Own party first. Brilliance, the prayers and Gift of the Wild only hit the
+            // target's subgroup.
+            uint8 const order = (itr.first == me->GetSubGroup())
+                ? 0
+                : uint8(GetBuffSubGroupOrder(itr.first) + 1);
             if (!pBest || order < bestOrder)
             {
                 pBest = pCandidate;
+                pBestSpell = pSpell;
                 bestOrder = order;
-                bestSubGroupMissing = itr.second.second;
             }
         }
     }
 
-    if (pBest)
-        pSelectedSpellEntry = (bestSubGroupMissing > 1) ? pGroupSpellEntry : pSingleSpellEntry;
-
+    pSelectedSpellEntry = pBestSpell;
     return pBest;
+}
+
+bool CombatBotBaseAI::TryCastPartyBuff(SpellEntry const* pSingle, SpellEntry const* pGroup)
+{
+    SpellEntry const* pBuff = nullptr;
+    Player* pTarget = SelectBuffTarget(pSingle, pGroup, pBuff);
+    if (!pTarget || !pBuff)
+        return false;
+
+    if (CanTryToCastSpell(pTarget, pBuff) &&
+        DoCastSpell(pTarget, pBuff) == SPELL_CAST_OK)
+        return true;
+
+    // The party spell is the one that runs out of reagent. The same person still gets
+    // the top single-target rank rather than being left on the weak one.
+    SpellEntry const* pOther = nullptr;
+    if (pBuff == pGroup)
+        pOther = pSingle;
+    else if (pBuff == pSingle)
+        pOther = pGroup;
+
+    return pOther && pOther != pBuff &&
+           IsValidBuffTarget(pTarget, pOther) &&
+           CanTryToCastSpell(pTarget, pOther) &&
+           DoCastSpell(pTarget, pOther) == SPELL_CAST_OK;
 }
 
 // Whether a debuff this bot could remove is worth the cast and the mana behind it.
@@ -3330,6 +4066,21 @@ bool CombatBotBaseAI::IsWorthDispelling(Unit const* pTarget, SpellEntry const* p
                 case SPELL_AURA_MOD_PACIFY_SILENCE:
                 case SPELL_AURA_MOD_CHARM:
                 case SPELL_AURA_MOD_POSSESS:
+                // Healing taken cut, which is every heal the healer casts on this member made
+                // worth a quarter: Veil of Shadow is minus seventy five percent for fifteen
+                // seconds and a curse, so a mage or druid can take it off.
+                case SPELL_AURA_MOD_HEALING_PCT:
+                // Damage that reaches past the carrier. Lorekeeper Polkelt's Volatile Infection
+                // (24928) is a disease whose only aura is a periodic trigger of 24929, eight
+                // hundred and seventy five nature to every ally within ten yards of whoever has
+                // it, put on his tank every thirty two seconds.
+                case SPELL_AURA_PERIODIC_TRIGGER_SPELL:
+                // Jandice Barov's Curse of Blood (16098), more damage taken, on everybody within
+                // ten yards of her, which with the tank in reach is always the tank.
+                case SPELL_AURA_MOD_DAMAGE_TAKEN:
+                // Curse of Tongues, half again on every cast. Kirtonos lays it over twenty yards
+                // of him, which is the healer's heals arriving late.
+                case SPELL_AURA_MOD_CASTING_SPEED_NOT_STACK:
                     return true;
                 default:
                     break;
@@ -3377,6 +4128,32 @@ Player* CombatBotBaseAI::SelectDispelTarget(SpellEntry const* pSpellEntry) const
                 }
             }
         }
+    }
+
+    return nullptr;
+}
+
+// SelectDispelTarget asks for a helpful target, which a charmed member is not, so the one dispel
+// that hands the group its tank back was never cast. Dispel Magic and Purge both take a charm off
+// a hostile target ahead of anything else on it, provided the caster is friendly to the faction
+// the target was charmed out of (Spell::EffectDispel), and both may be aimed at an enemy.
+Player* CombatBotBaseAI::SelectDominatedMember(SpellEntry const* pSpellEntry) const
+{
+    Group* pGroup = me->GetGroup();
+    if (!pGroup || !pSpellEntry)
+        return nullptr;
+
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || pMember == me || !pMember->IsAlive() || !IsFreeablyDominatedPlayer(pMember))
+            continue;
+
+        if (!me->IsWithinDist(pMember, 30.0f) || !me->IsWithinLOSInMap(pMember))
+            continue;
+
+        if (IsValidDispelTarget(pMember, pSpellEntry))
+            return pMember;
     }
 
     return nullptr;
@@ -3505,11 +4282,11 @@ SpellEntry const* CombatBotBaseAI::SelectBlessingForTarget(Player const* pTarget
 
     CombatBotRoles const targetRole = GetEffectiveRole(pTarget);
 
-    SpellEntry const* choices[5] = {};
+    SpellEntry const* choices[7] = {};
     uint32 choiceCount = 0;
     auto const consider = [&](SpellEntry const* pSpellEntry)
     {
-        if (!pSpellEntry || choiceCount >= 5)
+        if (!pSpellEntry || choiceCount >= 7)
             return;
 
         for (uint32 i = 0; i < choiceCount; ++i)
@@ -3519,13 +4296,32 @@ SpellEntry const* CombatBotBaseAI::SelectBlessingForTarget(Player const* pTarget
         choices[choiceCount++] = pSpellEntry;
     };
 
+    // Salvation is the raid's threat budget: thirty percent less threat on everybody who is not
+    // holding the boss, which is worth more to a damage dealer than any stat when the tank is the
+    // ceiling. In a raid it goes first on every non-tank. In a five man the class blessing goes
+    // first, so a second paladin is the one who adds Salvation.
+    // A human has no role to read, and GetEffectiveRole calls a warrior a damage dealer, so the
+    // stance is asked as well. Salvation on whoever is holding the boss loses the boss.
+    ShapeshiftForm const targetForm = pTarget->GetShapeshiftForm();
+    bool const looksLikeTank = targetRole == ROLE_TANK || pTarget == GetGroupMainTank() ||
+                               targetForm == FORM_DEFENSIVESTANCE || targetForm == FORM_BEAR ||
+                               targetForm == FORM_DIREBEAR;
+
+    Group const* pGroup = me->GetGroup();
+    bool const salvationFirst = pGroup && pGroup->isRaidGroup();
+    SpellEntry const* const pSalvation = looksLikeTank ? nullptr : m_blessings.pSalvation;
+
+    if (salvationFirst)
+        consider(pSalvation);
+
     switch (targetRole)
     {
         case ROLE_TANK:
-            // Sanctuary is the tanking blessing and is close to wasted on anyone else.
-            consider(m_blessings.pSanctuary);
             consider(m_blessings.pKings);
             consider(m_blessings.pMight);
+            // Sanctuary is the tanking blessing and is close to wasted on anyone else.
+            consider(m_blessings.pSanctuary);
+            consider(m_blessings.pLight);
             break;
         case ROLE_HEALER:
             consider(m_blessings.pWisdom);
@@ -3539,16 +4335,51 @@ SpellEntry const* CombatBotBaseAI::SelectBlessingForTarget(Player const* pTarget
             break;
         case ROLE_MELEE_DPS:
         default:
+            // A melee druid or a warrior has no use for Wisdom; a melee paladin or shaman does,
+            // but Might is still worth more to the swing.
             consider(m_blessings.pMight);
             consider(m_blessings.pKings);
             break;
     }
 
-    consider(m_blessings.pWisdom);
-    consider(m_blessings.pMight);
+    consider(pSalvation);
+
+    if (pTarget->GetPowerType() == POWER_MANA)
+        consider(m_blessings.pWisdom);
+    else
+        consider(m_blessings.pMight);
     consider(m_blessings.pLight);
 
+    // The first one nobody else has already put on the target. Blessings of the same kind from two
+    // paladins do not stack, so a second paladin taking the same list from the top would only
+    // overwrite the first.
+    for (uint32 i = 0; i < choiceCount; ++i)
+        if (IsValidBuffTarget(pTarget, choices[i]))
+            return choices[i];
+
     return choiceCount ? choices[0] : nullptr;
+}
+
+bool CombatBotBaseAI::HasOwnBlessingOn(Unit const* pTarget) const
+{
+    SpellEntry const* const blessings[] = { m_blessings.pMight, m_blessings.pWisdom, m_blessings.pKings,
+                                            m_blessings.pSanctuary, m_blessings.pLight, m_blessings.pSalvation };
+
+    for (auto const& itr : pTarget->GetSpellAuraHolderMap())
+    {
+        SpellAuraHolder const* pHolder = itr.second;
+        if (!pHolder || pHolder->GetCasterGuid() != me->GetObjectGuid())
+            continue;
+
+        uint32 const chain = sSpellMgr.GetFirstSpellInChain(pHolder->GetId());
+        for (SpellEntry const* pBlessing : blessings)
+        {
+            if (pBlessing && sSpellMgr.GetFirstSpellInChain(pBlessing->Id) == chain)
+                return true;
+        }
+    }
+
+    return false;
 }
 
 Player* CombatBotBaseAI::SelectBlessingTarget(SpellEntry const*& pSelectedSpellEntry) const
@@ -3583,6 +4414,12 @@ Player* CombatBotBaseAI::SelectBlessingTarget(SpellEntry const*& pSelectedSpellE
             !me->IsWithinDist(pMember, 30.0f))
             continue;
 
+        // One blessing per paladin per target, and a new one replaces the old. Without this a
+        // paladin whose first choice had been taken by another went on to its second, cast it over
+        // its own first, then found its first missing and cast that back over the second.
+        if (HasOwnBlessingOn(pMember))
+            continue;
+
         SpellEntry const* pBlessing = SelectBlessingForTarget(pMember);
         if (pBlessing && IsValidBuffTarget(pMember, pBlessing))
         {
@@ -3596,6 +4433,33 @@ Player* CombatBotBaseAI::SelectBlessingTarget(SpellEntry const*& pSelectedSpellE
 
 void CombatBotBaseAI::SummonPetIfNeeded()
 {
+    // A cast that did not leave a living pet is still true a tick later. Call Pet in particular
+    // plays its whistle in SpellGo and only then reports the failure, so the retry is the noise.
+    static constexpr time_t CB_PET_SUMMON_RETRY_SEC = 5;
+
+    auto petIsLiving = [this]()
+    {
+        Pet* pPet = me->GetPet();
+        return pPet && pPet->IsAlive();
+    };
+
+    auto noteSummonResult = [&]()
+    {
+        if (petIsLiving())
+            m_lastFailedPetSummon = 0;
+        else
+            m_lastFailedPetSummon = time(nullptr);
+    };
+
+    if (m_lastFailedPetSummon && time(nullptr) - m_lastFailedPetSummon < CB_PET_SUMMON_RETRY_SEC)
+    {
+        // A living pet that arrived during the quiet period is done. A still-missing one waits.
+        if (petIsLiving())
+            m_lastFailedPetSummon = 0;
+        else
+            return;
+    }
+
     if (me->GetClass() == CLASS_HUNTER)
     {
         if (me->GetCharmGuid())
@@ -3604,16 +4468,43 @@ void CombatBotBaseAI::SummonPetIfNeeded()
         if (me->GetLevel() < 10)
             return;
 
+        if (petIsLiving())
+        {
+            m_lastFailedPetSummon = 0;
+            return;
+        }
+
+        // Dead, on a taxi, or mounted while PetUnsummonAtMount is set. Those are the states
+        // where the server refuses to load a current pet. Call Pet is triggered, so the
+        // ordinary mounted-spell check does not cancel it, and a dead row still whistles
+        // before the effect reports the failure. Stay quiet until a load can succeed.
+        if (me->IsPetNeedBeTemporaryUnsummoned())
+        {
+            m_lastFailedPetSummon = time(nullptr);
+            return;
+        }
+
         if (me->GetPetGuid() || sCharacterDatabaseCache.GetCharacterPetByOwner(me->GetGUIDLow()))
         {
             if (Pet* pPet = me->GetPet())
             {
+                // Corpse is still in the world. Revive Pet dismisses it and loads the row.
                 if (!pPet->IsAlive())
                     me->CastSpell(pPet, SPELL_REVIVE_PET, true);
             }
-            else
-                me->CastSpell(me, SPELL_CALL_PET, true);
+            else if (CharacterPetCache const* pCache =
+                     sCharacterDatabaseCache.GetCharacterPetByOwner(me->GetGUIDLow()))
+            {
+                // No corpse. Health 0 makes EffectSummonPet send PETTAME_DEAD after Call Pet
+                // has already whistled, and the next poll does it again. Revive Pet is the
+                // spell that loads a dead hunter pet. A living row is what Call Pet is for.
+                if (pCache->currentHealth == 0)
+                    me->CastSpell(me, SPELL_REVIVE_PET, true);
+                else
+                    me->CastSpell(me, SPELL_CALL_PET, true);
+            }
 
+            noteSummonResult();
             return;
         }
 
@@ -3627,11 +4518,15 @@ void CombatBotBaseAI::SummonPetIfNeeded()
             pCreature->SetLevel(me->GetLevel());
             me->CastSpell(pCreature, SPELL_TAME_BEAST, true);
         }
+        noteSummonResult();
     }
     else if (me->GetClass() == CLASS_WARLOCK)
     {
         if (me->GetPetGuid() || me->GetCharmGuid())
+        {
+            m_lastFailedPetSummon = 0;
             return;
+        }
 
         std::vector<uint32> vSummons;
         if (me->HasSpell(SPELL_SUMMON_IMP))
@@ -3644,6 +4539,7 @@ void CombatBotBaseAI::SummonPetIfNeeded()
             vSummons.push_back(SPELL_SUMMON_SUCCUBUS);
         if (!vSummons.empty())
             me->CastSpell(me, SelectRandomContainerElement(vSummons), true);
+        noteSummonResult();
     }
 }
 
@@ -3914,7 +4810,9 @@ void CombatBotBaseAI::LearnPremadeSpecForClass()
         char trainerArgs[] = "";
         char itemArgs[] = "";
         ChatHandler(me).HandleLearnAllTrainerCommand(trainerArgs);
-        ChatHandler(me).HandleLearnAllItemsCommand(itemArgs);
+        // Not `learn all_items`, which teaches every book in the game. Books are rolled for.
+        (void) itemArgs;
+        LearnFarmedDungeonBooks(me);
     }
 }
 
@@ -3922,6 +4820,108 @@ void CombatBotBaseAI::LearnPremadeSpecForClass()
 // is `.learn all_myspells` with the one thing that command is missing, which is any regard for
 // level: run unfiltered it hands a level 20 warrior rank 6 Revenge. Talents are skipped because
 // they are the spec's business, and the spec is what this is filling the gaps around.
+// Every spell a class trainer teaches, by class. A handful of real class spells carry the generic
+// spell family in the client data rather than their class's -- Retaliation, Feign Death, Divine
+// Shield, the shaman weapon imbues, Demon Armor, Mage Armor, Rip -- so the family test alone kept
+// them from every bot. Their skill lines also hold pet abilities, triggered effects and talent
+// passives, which is why this asks the trainers rather than widening the test to the skill line.
+static std::unordered_set<uint32> const& ClassTrainerSpells(uint32 classId)
+{
+    static auto const s_byClass = []()
+    {
+        std::unordered_map<uint32, std::unordered_set<uint32>> byClass;
+        auto const collect = [&byClass](uint32 trainerClass, TrainerSpellData const* pData)
+        {
+            if (!pData)
+                return;
+
+            for (auto const& itr : pData->spellList)
+            {
+                SpellEntry const* pTeach = sSpellMgr.GetSpellEntry(itr.second.spell);
+                if (!pTeach)
+                    continue;
+
+                bool teachesOther = false;
+                for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                {
+                    if (pTeach->Effect[i] == SPELL_EFFECT_LEARN_SPELL && pTeach->EffectTriggerSpell[i])
+                    {
+                        byClass[trainerClass].insert(pTeach->EffectTriggerSpell[i]);
+                        teachesOther = true;
+                    }
+                }
+
+                if (!teachesOther)
+                    byClass[trainerClass].insert(pTeach->Id);
+            }
+        };
+
+        for (auto const& itr : sObjectMgr.GetCreatureInfoMap())
+        {
+            CreatureInfo const* cInfo = itr.second.get();
+            if (!cInfo || !(cInfo->npc_flags & UNIT_NPC_FLAG_TRAINER))
+                continue;
+
+            // A hunter learns Great Stamina, Growl and the rest from a pet trainer and carries them
+            // in its own spellbook, because that is what the beast training window teaches from.
+            uint32 trainerClass = 0;
+            if (cInfo->trainer_type == TRAINER_TYPE_CLASS)
+                trainerClass = cInfo->trainer_class;
+            else if (cInfo->trainer_type == TRAINER_TYPE_PETS)
+                trainerClass = CLASS_HUNTER;
+
+            if (!trainerClass)
+                continue;
+
+            collect(trainerClass, sObjectMgr.GetNpcTrainerSpells(itr.first));
+            if (cInfo->trainer_id)
+                collect(trainerClass, sObjectMgr.GetNpcTrainerTemplateSpells(cInfo->trainer_id));
+        }
+
+        return byClass;
+    }();
+
+    static std::unordered_set<uint32> const s_none;
+    auto const itr = s_byClass.find(classId);
+    return itr != s_byClass.end() ? itr->second : s_none;
+}
+
+// A handful of abilities that are neither trained, quested nor racial in the data but are part of
+// the class all the same: the passive that goes with each shapeshift form, Reincarnation, and the
+// druid's trip to Moonglade.
+static bool IsClassBaselineSpell(uint32 spellId)
+{
+    switch (spellId)
+    {
+        case 3025:      // Cat Form (Passive)
+        case 5421:      // Aquatic Form (Passive)
+        case 21178:     // Bear Form (Passive2)
+        case 21169:     // Reincarnation
+        case 18960:     // Teleport: Moonglade
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool IsLegitimateClassSpell(Player const* pPlayer, SkillLineAbilityEntry const* pAbility,
+                                   SpellEntry const* pSpellEntry)
+{
+    uint32 const spellId = pSpellEntry->Id;
+
+    if (ClassTrainerSpells(pPlayer->GetClass()).count(spellId))
+        return true;
+
+    if (IsClassBaselineSpell(spellId))
+        return true;
+
+    // A racial: priests of one race get Touch of Weakness, another get Shadowguard.
+    if (pAbility->racemask && (pAbility->racemask & pPlayer->GetRaceMask()))
+        return true;
+
+    return GetQuestRewardSpells().count(spellId) || GetVendorBookSpells().count(spellId);
+}
+
 void CombatBotBaseAI::LearnClassSpellsForLevel()
 {
     ChrClassesEntry const* pClass = sChrClassesStore.LookupEntry(me->GetClass());
@@ -3943,10 +4943,22 @@ void CombatBotBaseAI::LearnClassSpellsForLevel()
         if (!pSpellEntry->spellLevel || pSpellEntry->spellLevel > me->GetLevel())
             continue;
 
-        if (pSpellEntry->SpellFamilyName != pClass->spellfamily)
+        if (pSpellEntry->SpellFamilyName != pClass->spellfamily &&
+            !(pSpellEntry->SpellFamilyName == SPELLFAMILY_GENERIC &&
+              ClassTrainerSpells(me->GetClass()).count(pSpellEntry->Id)))
             continue;
 
         if (!me->IsSpellFitByClassAndRace(pSpellEntry->Id))
+            continue;
+
+        // Only what a player of this class could have come by. The skill line tables list every
+        // raid book rank, every spell a talent triggers and a pile of hidden test spells beside
+        // the real ones, and walking them handed a level sixty bot Fireball rank 12 and Greater
+        // Heal rank 5 without a single book ever dropping. What a character legitimately has is
+        // a trainer's list, a quest's reward, a vendor's book, a racial or a pet trainer's list
+        // for a hunter. Books that drop are learned by winning the roll for them, and the ones
+        // from the dungeons on farm are granted once this loop is done.
+        if (!IsLegitimateClassSpell(me, pAbility, pSpellEntry))
             continue;
 
         // Talents decide whether the bot has the ability. Its level decides which rank, which is
@@ -3974,7 +4986,7 @@ void CombatBotBaseAI::LearnClassSpellsForLevel()
         // ranks chain together exactly like trainer ranks, so a bot holding one point of Frostbite
         // or Improved Shield Bash was handed the rest of the talent for free and ended up over its
         // budget. Only the spec spends talent points.
-        if (GetTalentSpellPos(pSpellEntry->Id))
+        if (GetTalentSpellPos(pSpellEntry->Id) || IsTalentEffectPiece(pSpellEntry))
             continue;
 
         if (GetTalentSpellCost(sSpellMgr.GetFirstSpellInChain(pSpellEntry->Id)) > 0)
@@ -3999,6 +5011,8 @@ void CombatBotBaseAI::LearnClassSpellsForLevel()
 
         me->LearnSpell(pSpellEntry->Id, false);
     }
+
+    LearnFarmedDungeonBooks(me);
 }
 
 void CombatBotBaseAI::LearnRandomTalents()
@@ -4251,9 +5265,180 @@ ItemPrototype const* CombatBotBaseAI::SelectWeaponForSlot(
     return contenders[urand(0, uint32(pool) - 1)];
 }
 
-void CombatBotBaseAI::EquipRandomGearInEmptySlots(StatWeights const* pBestFor)
+// The same as the weapon choice for every other slot of a member dressed by its weights: how far
+// below the best score an item may fall and still be worn, and how many such items one character
+// picks between. Wide enough that two priests stop matching, narrow enough that neither is dressed
+// badly for it. Measured on the roster at 58: inside 12% only a third of slots had a second item,
+// because the runner-up averages 73% of the best, so 12% changed almost nothing.
+static constexpr float CB_GEAR_SCORE_TOLERANCE = 0.30f;
+static constexpr uint32 CB_GEAR_TOP_CHOICES = 4;
+
+// Of a levelling member's slots, the share that hold a blue rather than a green. Nox, a hand-geared
+// level 58 mage, is eight and eight.
+static constexpr uint32 CB_GEAR_RARE_SHARE_PERCENT = 50;
+
+// What a max level member is dressed from when it is not asked to be the raid's best geared
+// character: the pre-raid set. Blue at most, and item level 64 at most. The five man dungeon blues
+// -- Stratholme, Scholomance, the Blackrock Spires, Dire Maul, Blackrock Depths -- cluster at item
+// levels 58 to 63, and 64 adds the Timbermaw and Argent Dawn reputation pieces, which the
+// reputation check still gates. Past that the blues are Zul'Gurub and the epics are Molten Core,
+// Blackwing Lair, Ahn'Qiraj and Naxxramas, which the pool reached unaided because the ceilings
+// that hold a levelling member down all lift at max level. Nox, hand geared in exactly this band,
+// peaks at item level 63.
+static constexpr uint32 CB_PRERAID_MAX_ITEM_LEVEL = 64;
+
+// A number that belongs to one character and one slot, the same on every redress. Salted so that
+// separate decisions about the same slot do not move together.
+static uint32 CharacterSlotSeed(Player const* pPlayer, uint8 slot, uint32 salt)
+{
+    uint32 seed = pPlayer->GetGUIDLow() * 2654435761u ^ (uint32(slot) + 1) * 40503u ^ salt * 0x9E3779B9u;
+    seed ^= seed >> 15;
+    seed *= 2246822519u;
+    seed ^= seed >> 13;
+    return seed;
+}
+
+// How far below the best scoring weapon another may fall and still be carried, for a member
+// dressed by its weights. Tighter than the armour tolerance: the weapon is most of a melee
+// character's damage, and the fourth best weapon of the band is a real step down where the fourth
+// best pair of boots is not.
+static constexpr float CB_WEAPON_SCORE_TOLERANCE = 0.10f;
+
+// What a weapon is worth to this character in particular, on top of what is printed on it.
+//
+// The weights score the item, and the item is the same in every hand. The character is not: an orc
+// swings an axe with five more points of skill than anything else, and a warrior with Axe
+// Specialization crits with one five percent more often. Ranked on the item alone, a level 58 orc
+// with both was handed a 3.7 speed mace with spirit on it, because the swing was slightly bigger,
+// over the axes his talents were spent on. All three are auras the character already carries,
+// keyed on the weapon's subclass, so they are read from the character rather than from the class.
+static void AddWeaponMastery(Player const* pPlayer, ItemPrototype const* pProto, ResolvedStats& stats)
+{
+    if (pProto->Class != ITEM_CLASS_WEAPON)
+        return;
+
+    uint32 const subClassMask = 1u << pProto->SubClass;
+    auto fitsWeapon = [subClassMask](Aura const* pAura)
+    {
+        SpellEntry const* pSpell = pAura->GetSpellProto();
+        return pSpell->EquippedItemClass == ITEM_CLASS_WEAPON &&
+               (pSpell->EquippedItemSubClassMask & subClassMask);
+    };
+
+    for (Aura const* pAura : pPlayer->GetAurasByType(SPELL_AURA_MOD_CRIT_PERCENT))
+        if (fitsWeapon(pAura))
+            stats.crit += int32(pAura->GetModifier()->m_amount);
+
+    uint32 const skill = pProto->GetProficiencySkill();
+    for (AuraType const type : { SPELL_AURA_MOD_SKILL, SPELL_AURA_MOD_SKILL_TALENT })
+        for (Aura const* pAura : pPlayer->GetAurasByType(type))
+            if (skill && uint32(pAura->GetMiscValue()) == skill)
+                stats.weapon_skill += int32(pAura->GetModifier()->m_amount);
+
+    float damagePct = 0.0f;
+    for (Aura const* pAura : pPlayer->GetAurasByType(SPELL_AURA_MOD_DAMAGE_PERCENT_DONE))
+        if (fitsWeapon(pAura))
+            damagePct += pAura->GetModifier()->m_amount;
+    stats.avg_hit *= 1.0f + damagePct / 100.0f;
+    stats.dps *= 1.0f + damagePct / 100.0f;
+}
+
+// The weapon for a member dressed by its weights. SelectWeaponForSlot ranks on damage per second,
+// which is the right question for a random bot and the wrong one here: it reads none of the
+// strength, crit and hit on the weapon, and nothing of the speed, while the spec's weights value
+// all of them, the size of each swing among them, which is what Mortal Strike, Whirlwind and
+// Overpower add their damage to. So the same rules about what may be held, then the weights, then
+// what the character's own talents and race make of each kind of weapon.
+static ItemPrototype const* SelectWeaponByWeights(Player* pPlayer, CombatBotRoles role,
+    std::vector<ItemPrototype const*> const& candidates, uint8 slot, StatWeights const& weights)
+{
+    if (slot != EQUIPMENT_SLOT_MAINHAND && slot != EQUIPMENT_SLOT_OFFHAND)
+        return nullptr;
+
+    // Only a dagger spec, whose Backstab and Ambush need one in the main hand. A sword or mace
+    // rogue strikes with whatever is there, and a forced dagger is its weakest Sinister Strike.
+    bool const wantsDagger = pPlayer->GetClass() == CLASS_ROGUE && slot == EQUIPMENT_SLOT_MAINHAND &&
+                             weights.spec.find("dagger") != std::string::npos;
+    bool const refuseTwoHand = (role == ROLE_TANK && CombatBotBaseAI::IsShieldClass(pPlayer->GetClass())) ||
+                               !pPlayer->GetAurasByType(SPELL_AURA_MOD_OFFHAND_DAMAGE_PCT).empty();
+
+    auto eligible = [&](bool requireDagger)
+    {
+        std::vector<ItemPrototype const*> out;
+        for (ItemPrototype const* pProto : candidates)
+        {
+            if (pProto->Class != ITEM_CLASS_WEAPON || pProto->Delay <= 0)
+                continue;
+            if (refuseTwoHand && pProto->InventoryType == INVTYPE_2HWEAPON)
+                continue;
+            if (requireDagger && pProto->SubClass != ITEM_SUBCLASS_WEAPON_DAGGER)
+                continue;
+            out.push_back(pProto);
+        }
+        return out;
+    };
+
+    std::vector<ItemPrototype const*> weapons = eligible(wantsDagger);
+    if (weapons.empty() && wantsDagger)
+        weapons = eligible(false);
+    if (weapons.empty())
+        return nullptr;
+
+    std::vector<std::pair<float, ItemPrototype const*>> scored;
+    scored.reserve(weapons.size());
+    for (ItemPrototype const* pProto : weapons)
+    {
+        ResolvedStats stats = sItemEvaluator.ResolveItem(pProto);
+        AddWeaponMastery(pPlayer, pProto, stats);
+        scored.emplace_back(sItemEvaluator.Score(stats, weights), pProto);
+    }
+
+    std::sort(scored.begin(), scored.end(),
+        [](std::pair<float, ItemPrototype const*> const& a, std::pair<float, ItemPrototype const*> const& b)
+        {
+            if (a.first != b.first)
+                return a.first > b.first;
+            return a.second->ItemId < b.second->ItemId;
+        });
+
+    float const bestScore = scored.front().first;
+    size_t contenders = 1;
+    if (bestScore > 0.0f)
+    {
+        float const floor = bestScore * (1.0f - CB_WEAPON_SCORE_TOLERANCE);
+        while (contenders < scored.size() && contenders < CB_WEAPON_TOP_CHOICES &&
+               scored[contenders].first >= floor)
+            ++contenders;
+    }
+
+    // Weighted by rank and seeded on the character, as the armour is.
+    uint32 ticket = CharacterSlotSeed(pPlayer, slot, 2) % uint32(contenders * (contenders + 1) / 2);
+    size_t pick = 0;
+    while (ticket >= contenders - pick)
+    {
+        ticket -= uint32(contenders - pick);
+        ++pick;
+    }
+    ItemPrototype const* pChosen = scored[pick].second;
+
+    auto scoreAt = [&scored](size_t i) { return i < scored.size() ? scored[i].first : 0.0f; };
+    auto idAt = [&scored](size_t i) { return i < scored.size() ? scored[i].second->ItemId : 0u; };
+    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+             "[BotGear] bot='%s' slot=%u weapon pool=%u contenders=%u top=%u:%.1f,%u:%.1f,%u:%.1f,%u:%.1f picked=%u",
+             pPlayer->GetName(), uint32(slot), uint32(scored.size()), uint32(contenders),
+             idAt(0), scoreAt(0), idAt(1), scoreAt(1), idAt(2), scoreAt(2), idAt(3), scoreAt(3),
+             pChosen->ItemId);
+    return pChosen;
+}
+
+void CombatBotBaseAI::EquipRandomGearInEmptySlots(StatWeights const* pBestFor, bool topTier)
 {
     LearnArmorProficiencies();
+
+    // Weapons as well as armour. Only the roster's load path learned these, so a `.partybot add`
+    // warrior knew no bow, gun or crossbow, every ranged candidate failed the skill test below,
+    // and its tank went to Drakkisath with nothing to pull with and walked into his room to do it.
+    LearnWeaponProficiencies();
 
     // PvP gear is never chosen for a roster member, because SatisfyItemRequirements grants the
     // honor rank it asks for and a saved character would carry that rank for good.
@@ -4270,12 +5455,24 @@ void CombatBotBaseAI::EquipRandomGearInEmptySlots(StatWeights const* pBestFor)
     // simply has nothing itemised. Neither is a reason to send a tank in bare-chested.
     std::map<uint32 /*slot*/, std::vector<ItemPrototype const*>> itemsPerSlot;
     std::map<uint32 /*slot*/, std::vector<ItemPrototype const*>> fallbackPerSlot;
+
+    // A quest pays out once, and pays out one of its choices. The pool is filtered on whether an
+    // item can be had at all, which needs no claims; which quests are spent is only known slot
+    // by slot, so that test is made again at the pick. Gear already worn spends its quests first.
+    std::set<uint32> const noClaimedQuests;
+    std::set<uint32> claimedQuests;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        if (Item* pWorn = me->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            if (uint32 const questId = sItemEvaluator.SourceQuestOf(me, pWorn->GetProto(), claimedQuests))
+                claimedQuests.insert(questId);
+
     for (auto const& itr : sObjectMgr.GetItemPrototypeMap())
     {
         ItemPrototype const* pProto = &itr.second;
 
-        // Only items that have already been discovered by someone
-        if (!pProto->Discovered)
+        // Only items that have already been discovered by someone, or for a member dressed by
+        // its weights, anything the world actually hands out.
+        if (pBestFor ? !sItemEvaluator.HasSource(pProto->ItemId) : !pProto->Discovered)
             continue;
 
         // Skip unobtainable items
@@ -4313,8 +5510,10 @@ void CombatBotBaseAI::EquipRandomGearInEmptySlots(StatWeights const* pBestFor)
         uint32 const maxLevel = sWorld.getConfig(CONFIG_UINT32_MAX_PLAYER_LEVEL);
         bool const levelling = me->GetLevel() < maxLevel;
 
-        // Avoid low level items
-        if ((pProto->ItemLevel + levelDifference) < me->GetLevel())
+        // Avoid low level items. Not when choosing by score: the weights already prefer the newer
+        // item wherever it is better, and where it is not -- a blue from ten levels back against
+        // the green of today -- the floor was only ever throwing the right answer away.
+        if (!pBestFor && (pProto->ItemLevel + levelDifference) < me->GetLevel())
             continue;
 
         // Avoid high level items, by whatever route they arrived. The two checks above bound the
@@ -4326,6 +5525,26 @@ void CombatBotBaseAI::EquipRandomGearInEmptySlots(StatWeights const* pBestFor)
         // requirement, from a quest whose minimum level is zero. The ceiling lifts at max level,
         // where raid gear outruns the character level it is worn at by design.
         if (levelling && pProto->ItemLevel > (me->GetLevel() + levelDifference))
+            continue;
+
+        // A member dressed by its weights stops at its own level. The five levels of headroom
+        // above are what let a level 58 priest arrive in Scholomance and Stratholme blues of item
+        // level 63, which no character of 58 has had the chance to collect.
+        if (pBestFor && !topTier && levelling && pProto->ItemLevel > me->GetLevel())
+            continue;
+
+        // SatisfyItemRequirements meets a level requirement by granting the level, so a member
+        // offered a piece five levels up is promoted to wear it. A character is dressed for the
+        // level it is, never levelled to fit what it is given.
+        if (pBestFor && pProto->RequiredLevel > me->GetLevel())
+            continue;
+
+        // A max level member is a character that has run the dungeons and not yet the raids. The
+        // ceilings above and below lift at max level, so without this the pool is every drop in
+        // the game and the best scoring piece in each slot is a Naxxramas epic. `top` is the way
+        // to ask for that, for the member the raid leans on.
+        if (pBestFor && !topTier && !levelling &&
+            (pProto->Quality > ITEM_QUALITY_RARE || pProto->ItemLevel > CB_PRERAID_MAX_ITEM_LEVEL))
             continue;
 
         // Epic stays out while levelling. The primary stat filter below drops every candidate
@@ -4352,7 +5571,9 @@ void CombatBotBaseAI::EquipRandomGearInEmptySlots(StatWeights const* pBestFor)
             if (me->GetLevel() < sWorld.getConfig(CONFIG_UINT32_PARTY_BOT_RANDOM_GEAR_RARE_LEVEL))
                 continue;
 
-            if (pProto->Class != ITEM_CLASS_WEAPON &&
+            // A member dressed by its weights is meant to look like a character that has run the
+            // dungeons of its level, which is a set of blues; the roll is for the random bot.
+            if (!pBestFor && pProto->Class != ITEM_CLASS_WEAPON &&
                 !roll_chance_u(sWorld.getConfig(CONFIG_UINT32_PARTY_BOT_RANDOM_GEAR_RARE_CHANCE)))
                 continue;
         }
@@ -4373,12 +5594,22 @@ void CombatBotBaseAI::EquipRandomGearInEmptySlots(StatWeights const* pBestFor)
         if (ItemEvaluator::IsCosmeticArmor(pProto))
             continue;
 
+        if (uint8 const setClass = ItemEvaluator::ItemSetClass(pProto->ItemSet))
+            if (setClass != me->GetClass())
+                continue;
+
+        if (!sItemEvaluator.CanObtain(me, pProto, noClaimedQuests))
+            continue;
+
         // The wrong armour class does not disqualify an item here, it demotes it. Refusing it
         // outright is what put a level 40 warrior in an empty chest slot: its highest
         // proficiency is plate, plate at that level is three statless breastplates, and the
         // primary stat filter then had nothing to keep.
-        bool const preferred = (m_role == ROLE_HEALER) ||
-                               ItemEvaluator::IsUsableArmorClass(me, pProto);
+        //
+        // Healers are held to it as well. Exempting them is what dressed a restoration shaman
+        // in cloth from head to foot, and a healer of a mail class has mail with intellect on
+        // it at every level that has mail at all.
+        bool const preferred = ItemEvaluator::IsUsableArmorClass(me, pProto);
 
         if (uint32 skill = pProto->GetProficiencySkill())
         {
@@ -4510,38 +5741,120 @@ void CombatBotBaseAI::EquipRandomGearInEmptySlots(StatWeights const* pBestFor)
                     continue;
         }
 
+        // What is still open to this slot once the earlier slots have been filled. Nothing the
+        // character already owns: none of these items is marked unique, and a second copy of a
+        // quest ring is a second run of a quest that only pays out once. Nothing from a quest
+        // an earlier pick has spent.
+        auto stillAvailable = [this, &claimedQuests](std::vector<ItemPrototype const*> const& from)
+        {
+            std::vector<ItemPrototype const*> open;
+            for (ItemPrototype const* pCandidate : from)
+                if (!me->HasItemCount(pCandidate->ItemId, 1, true) &&
+                    sItemEvaluator.CanObtain(me, pCandidate, claimedQuests))
+                    open.push_back(pCandidate);
+            return open;
+        };
+
         auto const preferredItr = itemsPerSlot.find(slot);
-        bool const havePreferred = preferredItr != itemsPerSlot.end() &&
-                                   !preferredItr->second.empty();
-        std::vector<ItemPrototype const*> const& pool =
-            havePreferred ? preferredItr->second : itr.second;
+        std::vector<ItemPrototype const*> pool;
+        if (preferredItr != itemsPerSlot.end())
+            pool = stillAvailable(preferredItr->second);
+        bool const havePreferred = !pool.empty();
+        if (!havePreferred)
+            pool = stillAvailable(itr.second);
 
         if (pool.empty())
             continue;
+
+        // A levelling character has blues in some slots and greens in the rest, and which is which
+        // is its own history. Decided per slot on the guid, so it holds across a redress, and only
+        // where a green exists to take the slot instead.
+        // A melee character's weapon is most of its damage, and the one piece of gear it will have
+        // gone out of its way for. So its weapon slots are blue wherever a blue exists, and never
+        // left to the coin that decides the rest. Shields are armour and stay with the coin.
+        bool weaponTakesRare = false;
+        if (pBestFor && (m_role == ROLE_MELEE_DPS || m_role == ROLE_TANK) &&
+            (slot == EQUIPMENT_SLOT_MAINHAND || slot == EQUIPMENT_SLOT_OFFHAND))
+        {
+            std::vector<ItemPrototype const*> rares;
+            for (ItemPrototype const* pCandidate : pool)
+                if (pCandidate->Class == ITEM_CLASS_WEAPON && pCandidate->Quality >= ITEM_QUALITY_RARE)
+                    rares.push_back(pCandidate);
+            if (!rares.empty())
+            {
+                pool.swap(rares);
+                weaponTakesRare = true;
+            }
+        }
+
+        bool const levellingMember = pBestFor && !topTier &&
+            me->GetLevel() < sWorld.getConfig(CONFIG_UINT32_MAX_PLAYER_LEVEL);
+        if (levellingMember && !weaponTakesRare &&
+            CharacterSlotSeed(me, slot, 1) % 100 >= CB_GEAR_RARE_SHARE_PERCENT)
+        {
+            std::vector<ItemPrototype const*> greens;
+            for (ItemPrototype const* pCandidate : pool)
+                if (pCandidate->Quality <= ITEM_QUALITY_UNCOMMON)
+                    greens.push_back(pCandidate);
+            if (!greens.empty())
+                pool.swap(greens);
+        }
 
         // A caster's weapon is a stat stick, and ranking by swing damage would hand a priest the
         // hardest hitting mace in the band. The weights know what it is for.
         bool const casterWeapon = pBestFor && (m_role == ROLE_HEALER ||
             (m_role == ROLE_RANGE_DPS && me->GetClass() != CLASS_HUNTER));
 
-        ItemPrototype const* pProto = casterWeapon ? nullptr : SelectWeaponForSlot(pool, slot);
+        ItemPrototype const* pProto = nullptr;
+        if (pBestFor && (m_role == ROLE_MELEE_DPS || m_role == ROLE_TANK))
+            pProto = SelectWeaponByWeights(me, m_role, pool, slot, *pBestFor);
+        else if (!casterWeapon)
+            pProto = SelectWeaponForSlot(pool, slot);
+        // Not the single best, but one of the few that are nearly as good, chosen by the character
+        // rather than by lot. Taking the best outright made every priest a copy of every other
+        // priest, slot for slot, which no guild has ever looked like: real characters got there by
+        // different dungeons and different luck. Seeded on the guid, so two characters of a spec
+        // differ while one character redressed twice comes out the same.
         if (!pProto && pBestFor)
         {
-            float bestScore = 0.0f;
+            std::vector<std::pair<float, ItemPrototype const*>> scored;
+            scored.reserve(pool.size());
             for (ItemPrototype const* pCandidate : pool)
-            {
-                // The second ring or trinket slot would otherwise pick the unique item the
-                // first one already holds, fail to store it, and stay empty.
-                if (pCandidate->MaxCount == 1 && me->HasItemCount(pCandidate->ItemId))
-                    continue;
+                scored.emplace_back(sItemEvaluator.UpgradeDelta(me, pCandidate, nullptr, *pBestFor), pCandidate);
 
-                float const score = sItemEvaluator.UpgradeDelta(me, pCandidate, nullptr, *pBestFor);
-                if (!pProto || score > bestScore)
+            std::sort(scored.begin(), scored.end(),
+                [](std::pair<float, ItemPrototype const*> const& a, std::pair<float, ItemPrototype const*> const& b)
                 {
-                    pProto = pCandidate;
-                    bestScore = score;
-                }
+                    if (a.first != b.first)
+                        return a.first > b.first;
+                    return a.second->ItemId < b.second->ItemId;
+                });
+
+            float const bestScore = scored.front().first;
+            size_t contenders = 1;
+            if (bestScore > 0.0f && !topTier)
+            {
+                float const floor = bestScore * (1.0f - CB_GEAR_SCORE_TOLERANCE);
+                while (contenders < scored.size() && contenders < CB_GEAR_TOP_CHOICES &&
+                       scored[contenders].first >= floor)
+                    ++contenders;
             }
+
+            // Weighted by rank, so the best is still the likeliest piece and the fourth the least.
+            uint32 ticket = CharacterSlotSeed(me, slot, 0) % uint32(contenders * (contenders + 1) / 2);
+            size_t pick = 0;
+            while (ticket >= contenders - pick)
+            {
+                ticket -= uint32(contenders - pick);
+                ++pick;
+            }
+            pProto = scored[pick].second;
+
+            auto scoreAt = [&scored](size_t i) { return i < scored.size() ? scored[i].first : 0.0f; };
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotGear] bot='%s' slot=%u pool=%u contenders=%u top=%.1f,%.1f,%.1f,%.1f picked=%u",
+                     me->GetName(), uint32(slot), uint32(scored.size()), uint32(contenders),
+                     scoreAt(0), scoreAt(1), scoreAt(2), scoreAt(3), pProto->ItemId);
         }
         if (!pProto)
             pProto = SelectRandomContainerElement(pool);
@@ -4555,6 +5868,9 @@ void CombatBotBaseAI::EquipRandomGearInEmptySlots(StatWeights const* pBestFor)
                      "band, taking '%s' (%u) rather than leaving the slot empty",
                      me->GetName(), uint32(slot), pProto->Name1, pProto->ItemId);
         }
+
+        if (uint32 const questId = sItemEvaluator.SourceQuestOf(me, pProto, claimedQuests))
+            claimedQuests.insert(questId);
 
         me->SatisfyItemRequirements(pProto);
         me->StoreNewItemInBestSlots(pProto->ItemId, 1);
@@ -5147,7 +6463,7 @@ void CombatBotBaseAI::StockProvisionConsumables()
 
     for (auto const& choice : GetBotConsumables(me->GetClass(), m_role, level))
     {
-        if (level < choice.minLevel)
+        if (!choice.IsForLevel(level))
             continue;
 
         if (!me->HasItemCount(choice.itemId, 1))
@@ -5160,10 +6476,31 @@ void CombatBotBaseAI::StockProvisionConsumables()
         if (!me->HasItemCount(healthPotion, 1))
             AddItemToInventory(healthPotion, CB_POTION_STACK_SIZE);
 
-    if (me->GetPowerType() == POWER_MANA)
+    bool const usesMana = me->GetPowerType() == POWER_MANA;
+    if (usesMana)
         if (uint32 const manaPotion = GetBotManaPotion(level))
             if (!me->HasItemCount(manaPotion, 1))
                 AddItemToInventory(manaPotion, CB_POTION_STACK_SIZE);
+
+    // Fire protection sits in the bag even when this pull will not use it. The fight that drinks
+    // it (Onyxia, at 65% and again at 40%) must not be the first time a bot discovers it is short.
+    if (uint32 const firePotion = GetBotFireProtectionPotion(level))
+        if (!me->HasItemCount(firePotion, 1))
+            AddItemToInventory(firePotion, CB_POTION_STACK_SIZE);
+
+    // A rune restores on the healthstone's cooldown rather than the potion's, so a mana user that
+    // carries one gets a second mana recovery per fight. One is all the shared cooldown allows.
+    if (usesMana)
+        if (uint32 const runeId = GetBotManaRune(level))
+            if (!me->HasItemCount(runeId, 1))
+                AddItemToInventory(runeId, 1);
+
+    // Flasks persist through death, so one is enough. Only raiders at the cap are handed them.
+    Group const* pGroup = me->GetGroup();
+    if (pGroup && pGroup->isRaidGroup())
+        if (uint32 const flaskId = GetBotFlask(me->GetClass(), m_role, level))
+            if (!me->HasItemCount(flaskId, 1))
+                AddItemToInventory(flaskId, 1);
 
     // The weapon stone competes for the temporary enchantment slot, which is where a rogue's
     // poison goes. A poison is worth more than six damage, so a rogue carries no stone.
@@ -5197,13 +6534,14 @@ bool CombatBotBaseAI::UseProvisionConsumables()
 
     uint32 const level = me->GetLevel();
 
-    auto useItem = [&](uint32 itemId, bool onWeapon) -> bool
-    {
-        Item* pItem = FindCarriedItemById(me, itemId);
-        if (!pItem)
-            return false;
+    // Same rule as the summon stock, for a bot already in the world when the potion was added.
+    if (uint32 const firePotion = GetBotFireProtectionPotion(level))
+        if (!me->HasItemCount(firePotion, 1))
+            AddItemToInventory(firePotion, CB_POTION_STACK_SIZE);
 
-        ItemPrototype const* pProto = pItem->GetProto();
+    auto useItem = [&](uint32 itemId, bool onWeapon, uint8 weaponSlot = EQUIPMENT_SLOT_MAINHAND) -> bool
+    {
+        ItemPrototype const* pProto = sObjectMgr.GetItemPrototype(itemId);
         if (!pProto)
             return false;
 
@@ -5211,7 +6549,7 @@ bool CombatBotBaseAI::UseProvisionConsumables()
 
         if (onWeapon)
         {
-            Item* pWeapon = me->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
+            Item* pWeapon = me->GetItemByPos(INVENTORY_SLOT_BAG_0, weaponSlot);
             if (!pWeapon || pWeapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT))
                 return false;
 
@@ -5227,13 +6565,39 @@ bool CombatBotBaseAI::UseProvisionConsumables()
             targets.setUnitTarget(me);
         }
 
+        // Stocking only happens on a summon, so an hour-long elixir drunk once was gone for the
+        // rest of the session. Handed over again here, when its effect is missing and none is left.
+        Item* pItem = FindCarriedItemById(me, itemId);
+        if (!pItem && AddItemToInventory(itemId, 1))
+            pItem = FindCarriedItemById(me, itemId);
+        if (!pItem)
+            return false;
+
+        // CastItemUseSpell reports nothing, so a use the game refuses -- an elixir another of its
+        // kind blocks -- reads as done, and was retried every tick ahead of everything below it.
+        // Keyed by hand as well, so the stone just put on one weapon does not hold back the other.
+        uint32 const triedKey = onWeapon ? itemId | (uint32(weaponSlot) << 24) : itemId;
+        uint32 const now = WorldTimer::getMSTime();
+        auto const tried = m_consumableTriedAt.find(triedKey);
+        if (tried != m_consumableTriedAt.end())
+        {
+            uint32 const since = WorldTimer::getMSTimeDiff(tried->second, now);
+            if (since < CB_CONSUMABLE_RETRY_MS)
+                return false;
+            if (since < 3 * CB_CONSUMABLE_RETRY_MS && IsCombatLogged())
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                         "[BotCombat] consumable bot='%s' item=%u had no effect last time, retrying",
+                         me->GetName(), itemId);
+        }
+        m_consumableTriedAt[triedKey] = now;
+
         me->CastItemUseSpell(pItem, targets);
         return true;
     };
 
     for (auto const& choice : GetBotConsumables(me->GetClass(), m_role, level))
     {
-        if (level < choice.minLevel)
+        if (!choice.IsForLevel(level))
             continue;
 
         if (useItem(choice.itemId, choice.appliesToWeapon))
@@ -5243,12 +6607,13 @@ bool CombatBotBaseAI::UseProvisionConsumables()
     if (me->GetClass() == CLASS_ROGUE)
         return false;
 
-    if (Item* pWeapon = me->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND))
-        if (ItemPrototype const* pProto = pWeapon->GetProto())
-            if (pProto->Class == ITEM_CLASS_WEAPON)
-                if (uint32 const stoneId = GetBotWeaponStone(pProto->SubClass, level))
-                    if (useItem(stoneId, true))
-                        return true;
+    for (uint8 slot : { EQUIPMENT_SLOT_MAINHAND, EQUIPMENT_SLOT_OFFHAND })
+        if (Item* pWeapon = me->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            if (ItemPrototype const* pProto = pWeapon->GetProto())
+                if (pProto->Class == ITEM_CLASS_WEAPON)
+                    if (uint32 const stoneId = GetBotWeaponStone(pProto->SubClass, level))
+                        if (useItem(stoneId, true, slot))
+                            return true;
 
     return false;
 }
@@ -5478,6 +6843,48 @@ static void SellUnwantedItems(Player* pPlayer, CombatBotRoles role)
 
 void CombatBotBaseAI::EquipOrUseNewItem()
 {
+    // A spell book in the bags is read, and used up the way a player's would be. This is what
+    // winning the greed roll for one comes to: the item arrives here through OnReceivedItem like
+    // any other, and the spell is the prize. A book the bot cannot use, or already knows, stays
+    // where it is for the vendor pass to deal with.
+    bool learnedBook = false;
+    auto const readBook = [this, &learnedBook](Item* pItem)
+    {
+        if (!pItem)
+            return;
+
+        ItemPrototype const* pProto = pItem->GetProto();
+        uint32 const spellId = GetBookSpellForBot(me, pProto);
+        if (!spellId)
+            return;
+
+        me->LearnSpell(spellId, false);
+        me->DestroyItemCount(pProto->ItemId, 1, true);
+        learnedBook = true;
+
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] book bot='%s' reads '%s' (%u) and learns spell %u",
+                 me->GetName(), pProto->Name1, pProto->ItemId, spellId);
+    };
+
+    for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
+        readBook(me->GetItemByPos(INVENTORY_SLOT_BAG_0, i));
+    for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
+    {
+        Bag* pBag = static_cast<Bag*>(me->GetItemByPos(INVENTORY_SLOT_BAG_0, bag));
+        if (!pBag)
+            continue;
+        for (uint8 slot = 0; slot < pBag->GetBagSize(); ++slot)
+            readBook(pBag->GetItemByPos(slot));
+    }
+
+    // The rotation is built from the spellbook, so a new rank means nothing until it is rebuilt.
+    if (learnedBook)
+    {
+        ResetSpellData();
+        PopulateSpellData();
+        AddAllSpellReagents();
+    }
+
     // Learn any proficiency a new piece of gear asks for before asking whether it can be
     // worn. CanEquipItem answers no while it is missing and a bot that can never wear what
     // it earns is pointless.
@@ -5632,6 +7039,13 @@ static constexpr float CB_DETOUR_MAX_ROUTE_FACTOR = 1.75f;
 // wall comes back looking successful with its end against the wall; without a tolerance test that
 // reads as walkable and the bot is sent at the wall again.
 static constexpr float CB_DETOUR_ARRIVE_TOLERANCE = 2.0f;
+
+// Clearance kept from a gameobject trap on top of its own radius. The trap's test adds both
+// bounding radii, so a route that grazes the radius is already inside it.
+static constexpr float CB_TRAP_MARGIN = 1.5f;
+// How far round the bot to look for traps a route might cross: the furthest point of any route
+// worth judging.
+static constexpr float CB_TRAP_SCAN_RANGE = 60.0f;
 
 // Where a bot looks for somewhere out of a particular creature's sight. Rings outward from where it
 // stands, so the first answer found is the shortest move; bearings taken from directly away from the
@@ -5852,6 +7266,26 @@ bool CombatBotBaseAI::CanWalkTo(float x, float y, float z, float maxRouteLength)
 
     if (maxRouteLength > 0.0f && !path.getPath().empty() && path.Length() > maxRouteLength)
         return false;
+
+    // And not across a trap. Every spot search in this file and the bot's own SafeMoveTo come
+    // through here, so this is the one place that keeps all of them off Blackrock Spire's eggs
+    // without each having to know the eggs exist.
+    DungeonTrapField traps;
+    traps.Collect(me, CB_TRAP_SCAN_RANGE);
+    if (!traps.Empty())
+    {
+        PointsArray const& points = path.getPath();
+        float const sx = me->GetPositionX();
+        float const sy = me->GetPositionY();
+        float const sz = me->GetPositionZ();
+
+        for (size_t i = 1; i < points.size(); ++i)
+        {
+            if (traps.LegTouches(sx, sy, sz, points[i - 1].x, points[i - 1].y, points[i - 1].z,
+                                 points[i].x, points[i].y, points[i].z, CB_TRAP_MARGIN))
+                return false;
+        }
+    }
 
     return true;
 }
@@ -6430,7 +7864,10 @@ void CombatBotBaseAI::BeginChasing(Unit* pVictim) const
     // A bot told to hold a spot does not chase, and this is the single door every chase in the class
     // rotations goes through. Refusing here rather than at the dozen call sites is what keeps the
     // hold from being one forgotten branch away from a bot wandering off on its own.
-    if (m_holdPosition)
+    if (IsMovementPinned())
+        return;
+
+    if (RefusesChaseFromStack(pVictim))
         return;
 
     // Nor does a bot holding ground its instance named follow something off it.
@@ -6627,13 +8064,13 @@ void CombatBotBaseAI::BeginChasing(Unit* pVictim) const
 
     if (m_role == ROLE_MELEE_DPS)
     {
-        chaseAngle = M_PI_F;
+        chaseAngle = GetMeleeChaseAngle(pVictim);
 
         float x, y, z;
         pVictim->GetNearPoint(me, x, y, z, 0, pVictim->GetObjectBoundingRadius() + 1.0f,
-                              pVictim->GetOrientation() + M_PI_F);
+                              pVictim->GetOrientation() + chaseAngle);
 
-        if (WouldPositionPullExtraEnemies(x, y, z))
+        if (WouldPositionPullExtraEnemies(x, y, z) && MeleeFallsBackToFront(pVictim))
         {
             chaseAngle = 0.0f;
 
@@ -6748,7 +8185,66 @@ void CombatBotBaseAI::BeginChasing(Unit* pVictim) const
         }
     }
 
-    // we use dist = 1 always so we can specify angle, instead of spreading around target like mobs
+    // Offset 1 at an angle puts the chase point on the far side of the hitbox.
+    // The spline goes through the body, and the generator then turns the bot
+    // back around. Anyone who does not need a rear point stops when a swing
+    // can land: offset 0 is the branch that does that.
+    //
+    // A rogue (and a cat) is not done on the front. They walk around the
+    // outside, one step at a time, and stand only once they are behind.
+    bool const cat = me->GetClass() == CLASS_DRUID && me->GetShapeshiftForm() == FORM_CAT;
+    bool const needsRear = m_role == ROLE_MELEE_DPS && chaseAngle != 0.0f &&
+                           (me->GetClass() == CLASS_ROGUE || cat);
+    if (needsRear)
+    {
+        bool const inMelee = me->CanReachWithMeleeAutoAttack(pVictim);
+        bool const behind = me->IsBehindTarget(pVictim, false);
+        if (inMelee && behind)
+        {
+            MovementGeneratorType const gen = me->GetMotionMaster()->GetCurrentMovementGeneratorType();
+            if (gen == CHASE_MOTION_TYPE || gen == POINT_MOTION_TYPE)
+                me->GetMotionMaster()->MoveIdle();
+            if (!me->HasInArc(pVictim, M_PI_F / 2.0f))
+                me->SetFacingTo(me->GetAngle(pVictim));
+            return;
+        }
+
+        float const want = Geometry::NormalizeOrientation(pVictim->GetOrientation() + chaseAngle);
+        float const have = pVictim->GetAngle(me);
+        float delta = want - have;
+        while (delta > M_PI_F)
+            delta -= 2.0f * M_PI_F;
+        while (delta < -M_PI_F)
+            delta += 2.0f * M_PI_F;
+        float step = delta;
+        if (step > 0.8f)
+            step = 0.8f;
+        if (step < -0.8f)
+            step = -0.8f;
+
+        float const reach = std::max(5.0f, pVictim->GetCombatReach() + me->GetObjectBoundingRadius());
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        pVictim->GetNearPoint(me, x, y, z, 0.0f, reach, have + step);
+
+        if (me->IsMoving() &&
+            me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+        {
+            float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+            if (me->GetMotionMaster()->GetDestination(dx, dy, dz) &&
+                std::hypot(dx - x, dy - y) < 3.0f)
+                return;
+        }
+
+        me->GetMotionMaster()->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+        return;
+    }
+
+    if (m_role == ROLE_MELEE_DPS || m_role == ROLE_TANK)
+    {
+        me->GetMotionMaster()->MoveChase(pVictim, 0.0f, 0.0f);
+        return;
+    }
+
     me->GetMotionMaster()->MoveChase(pVictim, 1.0f, chaseAngle);
 }
 
@@ -6759,10 +8255,29 @@ static float const TOTEM_AURA_RADIUS = 20.0f;
 // Magma Totem only reaches enemies packed in close, so it is worth the slot over Searing Totem
 // only when several of them are.
 static float const MAGMA_TOTEM_RADIUS = 8.0f;
+static float const FIRE_NOVA_TOTEM_RADIUS = 10.0f;
 // How far a Searing Totem's bolt reaches. Read as a plain number rather than off the spell because
 // what it is guarding is a decision not to drop the totem at all, and being wrong by a yard in the
 // safe direction costs one totem while being wrong the other way costs the group a sheep.
 static float const SEARING_TOTEM_RANGE = 22.0f;
+
+// Below this the shaman counts itself as a reason for Mana Spring. See SurveyTotemAudience.
+static constexpr float CB_TOTEM_SELF_MANA_SPRING_PCT = 60.0f;
+
+// A slot dropped into this recently is not picked up again for being out of reach. The group
+// walking after a kiting tank stops and starts every few seconds, and a totem laid at every stop
+// is the shaman's mana spent on the walk.
+static constexpr uint32 CB_TOTEM_PICKUP_COOLDOWN_MS = 12000;
+// Who counts as still with the group when asking whether it has walked off from a totem.
+// Anyone further is a straggler or dead, and neither is a reason to move the totem.
+static constexpr float CB_TOTEM_PARTY_SCAN_RANGE = 40.0f;
+
+// How long the reason for a reactive totem has to have been gone before the ordinary one goes
+// back. Tremor waits longest: a fear on a repeat leaves gaps where nobody is feared, and putting
+// Strength of Earth back into each one would hand the next fear a clear run.
+static constexpr uint32 CB_TOTEM_RESTORE_TREMOR_MS = 15000;
+static constexpr uint32 CB_TOTEM_RESTORE_CLEANSE_MS = 8000;
+static constexpr uint32 CB_TOTEM_RESTORE_RESISTANCE_MS = 5000;
 
 CombatBotBaseAI::TotemAudience CombatBotBaseAI::SurveyTotemAudience() const
 {
@@ -6772,34 +8287,135 @@ CombatBotBaseAI::TotemAudience CombatBotBaseAI::SurveyTotemAudience() const
     // stands in the front rank from one that heals from the back, and Windfury Totem is worth
     // nothing to the second. Counting by class would also have every shaman count itself as
     // melee and so make the answer the same for every group.
-    auto const account = [&](Player const* pMember)
+    uint32 nTank = 0;
+    uint32 nMelee = 0;
+    uint32 nHealer = 0;
+    uint32 nCaster = 0;
+
+    auto const account = [&](Player const* pMember, bool inReach)
     {
         audience.members++;
 
         CombatBotRoles const role = GetEffectiveRole(pMember);
-        if ((role == ROLE_MELEE_DPS || role == ROLE_TANK) && IsMeleeWeaponClass(pMember->GetClass()))
-            audience.melee++;
+        if (role == ROLE_TANK)
+            ++nTank;
+        else if (role == ROLE_MELEE_DPS)
+            ++nMelee;
+        else if (role == ROLE_HEALER)
+            ++nHealer;
+        else if (role == ROLE_RANGE_DPS)
+            ++nCaster;
 
-        if (pMember->GetPowerType() == POWER_MANA)
-            audience.manaUsers++;
+        bool const meleeRole = role == ROLE_MELEE_DPS || role == ROLE_TANK;
+        bool const weaponMelee = meleeRole && IsMeleeWeaponClass(pMember->GetClass());
+
+        // A druid in cat or bear form fights in melee whatever its role reads, and one whose role
+        // is melee or tank is about to be in one. It gains from strength, agility and a weapon
+        // proc like anyone else in the front rank, and from Windfury not at all.
+        ShapeshiftForm const form = pMember->GetShapeshiftForm();
+        bool const feral = pMember->GetClass() == CLASS_DRUID &&
+                           (meleeRole || form == FORM_CAT || form == FORM_BEAR || form == FORM_DIREBEAR);
+
+        bool const tank = role == ROLE_TANK ||
+                          (pMember->GetClass() == CLASS_DRUID && (form == FORM_BEAR || form == FORM_DIREBEAR));
+        if (tank && (!pMember->IsInCombat() || !pMember->GetAttackers().empty()))
+            audience.tanksHit++;
+
+        if (pMember == me)
+        {
+            audience.selfMelee = weaponMelee;
+
+            // A healer's mana is the group's, and a caster's is its damage, so either one short of
+            // it is a reason for Mana Spring with nobody else in reach to drink from it. An
+            // enhancement shaman's mana is a few shocks, and Healing Stream on the melee it
+            // stands among is worth more.
+            audience.selfWantsMana = (m_role == ROLE_HEALER || m_role == ROLE_RANGE_DPS) &&
+                                     me->GetPowerPercent(POWER_MANA) < CB_TOTEM_SELF_MANA_SPRING_PCT;
+        }
+        else
+        {
+            if (weaponMelee || feral)
+            {
+                audience.melee++;
+                if (!tank)
+                    audience.meleeDps++;
+            }
+            if (weaponMelee)
+                audience.weaponMelee++;
+
+            if (pMember->GetPowerType() == POWER_MANA)
+                audience.manaUsers++;
+        }
+
+        // A cleanse only matters for someone the pulse can reach. The buff choice above is the
+        // party's, whether or not they are inside 20 yards on this tick.
+        if (!inReach)
+            return;
+
+        if (pMember->HasAuraType(SPELL_AURA_MOD_FEAR) || pMember->HasAuraType(SPELL_AURA_MOD_CHARM))
+            audience.tremorable++;
+
+        bool poisoned = false;
+        bool diseased = false;
+        bool slept = false;
+        for (auto const& aura : pMember->GetSpellAuraHolderMap())
+        {
+            SpellAuraHolder const* pHolder = aura.second;
+            if (!pHolder || pHolder->IsPositive())
+                continue;
+
+            SpellEntry const* pProto = pHolder->GetSpellProto();
+            poisoned |= pProto->Dispel == DISPEL_POISON;
+            diseased |= pProto->Dispel == DISPEL_DISEASE;
+            slept |= pProto->Mechanic == MECHANIC_SLEEP;
+        }
+
+        audience.poisoned += poisoned ? 1 : 0;
+        audience.diseased += diseased ? 1 : 0;
+        if (slept && !pMember->HasAuraType(SPELL_AURA_MOD_FEAR) && !pMember->HasAuraType(SPELL_AURA_MOD_CHARM))
+            audience.tremorable++;
+    };
+
+    auto const classify = [&]()
+    {
+        if (audience.mainTankInParty)
+            audience.party = TOTEM_PARTY_TANK;
+        else if ((nMelee + nTank) > 0 && (nMelee + nTank) >= (nHealer + nCaster))
+            audience.party = TOTEM_PARTY_MELEE;
+        else if (nHealer > 0 && nHealer >= nCaster)
+            audience.party = TOTEM_PARTY_HEALER;
+        else if (nCaster > 0 || nHealer > 0)
+            audience.party = TOTEM_PARTY_CASTER;
+        else
+            audience.party = TOTEM_PARTY_SOLO;
     };
 
     Group* pGroup = me->GetGroup();
     if (!pGroup)
     {
-        account(me);
+        audience.mainTankInParty = (m_role == ROLE_TANK);
+        account(me, true);
+        classify();
         return audience;
     }
 
+    Player* pMain = GetGroupMainTank();
+    audience.mainTankInParty = pMain && me->IsInSameGroupWith(pMain);
+
+    // A totem reaches the shaman's own party and nobody else, so a raid's other subgroups are no
+    // part of the question however close they stand. The whole subgroup is, including the tank
+    // who is further than a pulse away until this shaman walks in.
     for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
     {
         Player* pMember = itr->getSource();
-        if (!pMember || !pMember->IsAlive() || !me->IsWithinDist(pMember, TOTEM_AURA_RADIUS))
+        if (!pMember || !pMember->IsAlive() || pMember->GetMapId() != me->GetMapId() ||
+            !me->IsInSameGroupWith(pMember))
             continue;
 
-        account(pMember);
+        account(pMember, me->IsWithinDist(pMember, TOTEM_AURA_RADIUS));
     }
 
+    classify();
     return audience;
 }
 
@@ -6840,11 +8456,15 @@ bool CombatBotBaseAI::IsTotemSpellCoveredByAnotherShaman(TotemSlot slot, SpellEn
         if (!pMember || pMember == me || pMember->GetClass() != CLASS_SHAMAN)
             continue;
 
-        if (!me->IsWithinDist(pMember, TOTEM_AURA_RADIUS))
+        // A totem's aura reaches its owner's party alone, so another subgroup's Windfury standing
+        // beside this shaman covers nobody in this one.
+        if (!me->IsInSameGroupWith(pMember))
             continue;
 
+        // Asked of the totem rather than of its owner, who may have walked off and left it here,
+        // or be standing here with it left behind.
         Totem* pTotem = pMember->GetTotem(slot);
-        if (!pTotem)
+        if (!pTotem || !me->IsWithinDist(pTotem, TOTEM_AURA_RADIUS))
             continue;
 
         uint32 const otherAuraSpellId = pTotem->GetSpell();
@@ -6886,22 +8506,340 @@ bool CombatBotBaseAI::IsBreakableCrowdControlInRange(float radius, Unit const* p
         // Only control the group is still respecting. A sheep that is the last thing alive is
         // about to be attacked deliberately, so withholding the totem for its sake would hold
         // back the shaman's damage on the one target left to use it on.
-        if (IsProtectedByCrowdControl(pEnemy))
+        if (IsProtectedByCrowdControl(pEnemy) || IsKeptFromAreaDamage(pEnemy))
             return true;
     }
 
     return false;
 }
 
-SpellEntry const* CombatBotBaseAI::SelectTotemForSlot(TotemSlot slot) const
+// How far from the shaman a boss the instance wants Tremor for still counts as this fight. Wide
+// enough to cover a healer at forty yards from a boss its tank has dragged to a wall.
+static constexpr float CB_TREMOR_BOSS_RANGE = 45.0f;
+
+// A party stacked on the tank is eating what the tank eats. Wider than a body, short of the
+// flank a large hitbox puts twenty yards away.
+static constexpr float CB_TOTEM_WITH_TANK_RANGE = 8.0f;
+
+// A short roar or a breath's near edge. Parties further out are not in it.
+static constexpr float CB_TOTEM_MELEE_MECHANIC_RANGE = 10.0f;
+
+// Full angle of a frontal cone, matching the breath arcs the tactics already use.
+static constexpr float CB_TOTEM_FRONTAL_ARC = 120.0f * M_PI_F / 180.0f;
+
+// Onyxia. Bellowing Roar starts when she crosses 40 percent; Fireball is the air phase and the
+// breath is the ground. The tactic names both totems and cannot say which phase.
+static constexpr uint32 CB_ONYXIA_ENTRY = 10184;
+static constexpr uint32 CB_ONYXIA_HOVER = 17131;
+static constexpr float CB_ONYXIA_PHASE_THREE_PCT = 40.0f;
+
+static void ApplyOnyxiaTotemPhase(Unit const* pCreature, uint8& /*wants*/, uint8& tankOnly, bool& tremor)
+{
+    if (!pCreature || pCreature->GetEntry() != CB_ONYXIA_ENTRY)
+        return;
+
+    bool const airborne = pCreature->HasAura(CB_ONYXIA_HOVER) || pCreature->IsFlying();
+    // The roar is the landing and everything after it. Dropping Tremor while she is still in the
+    // air at 40 percent is what has it pulsing when the first one lands.
+    if (pCreature->GetHealthPercent() >= CB_ONYXIA_PHASE_THREE_PCT)
+        tremor = false;
+
+    // On the ground Fire Resistance is the tank's breath. In the air Fireball walks the raid,
+    // so the bit stops being tank-only and the raid mask (wanted, and not tank-only) keeps it.
+    if (airborne)
+        tankOnly = uint8(tankOnly & ~uint8(DT_TOTEM_FIRE_RESISTANCE));
+}
+
+CombatBotBaseAI::FightTotemWants CombatBotBaseAI::GetFightTotemWants() const
+{
+    FightTotemWants out;
+    if (!me->IsInWorld())
+        return out;
+
+    DungeonTactics const* pTactics = GetTotemTactics(me->GetMapId());
+    if (!pTactics || pTactics->creatures.empty())
+        return out;
+
+    // Asked of what is fighting nearby rather than of the shaman's own target, because a healer
+    // has none and it is the one that most needs the totem down before the first fear lands. Out
+    // of combat anything alive in range counts, which is what lets a totem laid before the pull
+    // be the one the boss in front of the group calls for.
+    bool const inCombat = me->IsInCombat();
+    bool sawTankMechanic = false;
+    std::list<Unit*> nearby;
+    me->GetEnemyListInRadiusAround(me, CB_TREMOR_BOSS_RANGE, nearby);
+
+    auto const partyMemberNear = [&](WorldObject const* pWhere, float range) -> bool
+    {
+        if (!pWhere)
+            return false;
+
+        Group* pGroup = me->GetGroup();
+        if (!pGroup)
+            return me->IsWithinDist(pWhere, range);
+
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player* pMember = itr->getSource();
+            if (!pMember || !pMember->IsAlive() || pMember->GetMapId() != me->GetMapId() ||
+                !me->IsInSameGroupWith(pMember))
+                continue;
+
+            if (pMember->IsWithinDist(pWhere, range))
+                return true;
+        }
+        return false;
+    };
+
+    for (Unit const* pEnemy : nearby)
+    {
+        Creature const* pCreature = pEnemy ? pEnemy->ToCreature() : nullptr;
+        if (!pCreature || !pCreature->IsAlive() || (inCombat && !pCreature->IsInCombat()))
+            continue;
+
+        uint32 const entry = pCreature->GetEntry();
+        uint8 wants = pTactics->GetWantedTotemsFor(entry);
+        uint8 tankOnly = pTactics->GetTankPartyTotemsFor(entry);
+        bool tremor = pTactics->WantsTremorFor(entry);
+        bool const tremorTank = tremor && pTactics->TremorForTankParty(entry);
+        ApplyOnyxiaTotemPhase(pCreature, wants, tankOnly, tremor);
+
+        uint8 const raidBits = uint8(wants & ~tankOnly);
+        uint8 const tankBits = uint8(tankOnly & wants);
+        out.raid = uint8(out.raid | raidBits);
+        out.tank = uint8(out.tank | tankBits);
+        if (tremor && !tremorTank)
+            out.raidTremor = true;
+        if (tremor && tremorTank)
+            out.tankTremor = true;
+
+        if (!tankBits && !tremorTank)
+            continue;
+
+        sawTankMechanic = true;
+        if (partyMemberNear(pCreature, CB_TOTEM_MELEE_MECHANIC_RANGE))
+            out.exposed = true;
+
+        float const cone = pTactics->GetFrontalConeRange(entry);
+        if (cone <= 0.0f || out.exposed)
+            continue;
+
+        Group* pGroup = me->GetGroup();
+        if (!pGroup)
+        {
+            if (me->GetDistance(pCreature) <= cone && pCreature->HasInArc(me, CB_TOTEM_FRONTAL_ARC))
+                out.exposed = true;
+            continue;
+        }
+
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player* pMember = itr->getSource();
+            if (!pMember || !pMember->IsAlive() || pMember->GetMapId() != me->GetMapId() ||
+                !me->IsInSameGroupWith(pMember))
+                continue;
+
+            if (pMember->GetDistance(pCreature) <= cone &&
+                pCreature->HasInArc(pMember, CB_TOTEM_FRONTAL_ARC))
+            {
+                out.exposed = true;
+                break;
+            }
+        }
+    }
+
+    if (sawTankMechanic && !out.exposed)
+    {
+        Player* pTank = GetGroupMainTank();
+        if (pTank && partyMemberNear(pTank, CB_TOTEM_WITH_TANK_RANGE))
+            out.exposed = true;
+    }
+
+    return out;
+}
+
+uint8 CombatBotBaseAI::MyFightTotemWants(bool& wantsTremor) const
+{
+    return GetFightTotemWants().For(SurveyTotemAudience().mainTankInParty, wantsTremor);
+}
+
+bool CombatBotBaseAI::IsReactiveTotem(SpellEntry const* pSpellEntry, uint8 fightWants) const
+{
+    if (!pSpellEntry)
+        return false;
+
+    if (pSpellEntry == m_totems.pTremor || pSpellEntry == m_totems.pPoisonCleansing ||
+        pSpellEntry == m_totems.pDiseaseCleansing)
+        return true;
+
+    // A resistance totem only while a boss asks for it. The same totem chosen for the instance as
+    // a whole is the ordinary choice there and is filled like any other, never swapped: swapping
+    // on it would trade Mana Spring for Fire Resistance every time a priest stepped in and out of
+    // reach.
+    return (pSpellEntry == m_totems.pFireResistance && (fightWants & DT_TOTEM_FIRE_RESISTANCE)) ||
+           (pSpellEntry == m_totems.pFrostResistance && (fightWants & DT_TOTEM_FROST_RESISTANCE)) ||
+           (pSpellEntry == m_totems.pNatureResistance && (fightWants & DT_TOTEM_NATURE_RESISTANCE)) ||
+           (pSpellEntry == m_totems.pGrounding && (fightWants & DT_TOTEM_GROUNDING));
+}
+
+// How far a standing totem's aura reaches, off the spell it pulses.
+static float GetTotemReach(uint32 auraSpellId)
+{
+    float reach = 0.0f;
+    if (SpellEntry const* pAura = sSpellMgr.GetSpellEntry(auraSpellId))
+    {
+        for (uint32 radiusIndex : pAura->EffectRadiusIndex)
+            if (radiusIndex)
+                reach = std::max(reach, Spells::GetSpellRadius(sSpellRadiusStore.LookupEntry(radiusIndex)));
+    }
+
+    return reach > 0.0f ? reach : TOTEM_AURA_RADIUS;
+}
+
+bool CombatBotBaseAI::ShamanKnowsTotem(Player const* pShaman, SpellEntry const* pSpell) const
+{
+    if (!pShaman || !pSpell)
+        return false;
+    if (pShaman == me || pShaman->HasSpell(pSpell->Id))
+        return true;
+
+    WorldSession const* pSession = pShaman->GetSession();
+    PlayerBotEntry const* pEntry = pSession ? pSession->GetBot() : nullptr;
+    CombatBotBaseAI const* pAI = pEntry ? dynamic_cast<CombatBotBaseAI const*>(pEntry->ai.get()) : nullptr;
+    if (!pAI)
+        return false;
+
+    uint32 const wantAura = GetTotemAuraSpellId(pSpell);
+    SpellEntry const* known[] =
+    {
+        pAI->m_totems.pWindfury, pAI->m_totems.pGraceOfAir, pAI->m_totems.pNatureResistance,
+        pAI->m_totems.pWindwall, pAI->m_totems.pTranquilAir, pAI->m_totems.pStrengthOfEarth,
+        pAI->m_totems.pStoneskin, pAI->m_totems.pStoneclaw, pAI->m_totems.pTremor,
+        pAI->m_totems.pEarthbind, pAI->m_totems.pSearing, pAI->m_totems.pMagma,
+        pAI->m_totems.pFireNova, pAI->m_totems.pFlametongue, pAI->m_totems.pFrostResistance,
+        pAI->m_totems.pManaSpring, pAI->m_totems.pHealingStream, pAI->m_totems.pPoisonCleansing,
+        pAI->m_totems.pDiseaseCleansing, pAI->m_totems.pFireResistance, pAI->m_totems.pGrounding,
+    };
+    for (SpellEntry const* pKnown : known)
+    {
+        if (!pKnown)
+            continue;
+        if (pKnown->Id == pSpell->Id)
+            return true;
+        uint32 const haveAura = GetTotemAuraSpellId(pKnown);
+        if (wantAura && haveAura && (wantAura == haveAura ||
+            (sSpellMgr.GetSpellEntry(wantAura) &&
+             sSpellMgr.IsRankSpellDueToSpell(sSpellMgr.GetSpellEntry(wantAura), haveAura))))
+            return true;
+    }
+    return false;
+}
+
+SpellEntry const* CombatBotBaseAI::AssignTotemChoice(TotemSlot slot, SpellEntry const* const* choices,
+                                                    uint32 count) const
+{
+    if (!choices || !count)
+        return nullptr;
+
+    // One totem per shaman per element. The lowest guid who knows a spell lays it; the next
+    // shaman lays the next spell in the same list that they actually have. A restoration shaman
+    // does not "own" Windfury by standing further up the guid order than the enhancement shaman
+    // who is the only one that learned it.
+    Player* shamans[MAX_GROUP_SIZE];
+    uint32 nShamans = 0;
+    auto const considerShaman = [&](Player* pShaman)
+    {
+        if (!pShaman || pShaman->GetClass() != CLASS_SHAMAN || nShamans >= MAX_GROUP_SIZE)
+            return;
+        if (!pShaman->IsAlive() || pShaman->GetMapId() != me->GetMapId())
+            return;
+        if (pShaman != me && !me->IsInSameGroupWith(pShaman))
+            return;
+        if (pShaman->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL))
+            return;
+        if (pShaman->GetPowerType() == POWER_MANA &&
+            pShaman->GetPowerPercent(POWER_MANA) < CB_TOTEM_MANA_FLOOR)
+            return;
+        if (pShaman != me)
+        {
+            WorldSession const* pSession = pShaman->GetSession();
+            PlayerBotEntry const* pEntry = pSession ? pSession->GetBot() : nullptr;
+            if (!pEntry || !dynamic_cast<CombatBotBaseAI const*>(pEntry->ai.get()))
+                return;
+        }
+
+        uint32 at = nShamans;
+        while (at > 0 && shamans[at - 1]->GetGUIDLow() > pShaman->GetGUIDLow())
+        {
+            shamans[at] = shamans[at - 1];
+            --at;
+        }
+        shamans[at] = pShaman;
+        ++nShamans;
+    };
+
+    if (Group* pGroup = me->GetGroup())
+    {
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+            considerShaman(itr->getSource());
+    }
+    else
+        considerShaman(me);
+
+    bool taken[10] = {};
+    SpellEntry const* mine = nullptr;
+    for (uint32 s = 0; s < nShamans; ++s)
+    {
+        for (uint32 i = 0; i < count && i < 10; ++i)
+        {
+            if (taken[i] || !ShamanKnowsTotem(shamans[s], choices[i]))
+                continue;
+            taken[i] = true;
+            if (shamans[s] == me)
+                mine = choices[i];
+            break;
+        }
+    }
+
+    if (mine && !IsTotemSpellCoveredByAnotherShaman(slot, mine))
+        return mine;
+
+    // The spell this shaman was assigned is already pulsing from someone else. Take the next
+    // one in the list that nobody was given and that is not already down.
+    for (uint32 i = 0; i < count && i < 10; ++i)
+    {
+        if (taken[i] || IsTotemSpellCoveredByAnotherShaman(slot, choices[i]))
+            continue;
+        return choices[i];
+    }
+    return nullptr;
+}
+
+SpellEntry const* CombatBotBaseAI::SelectTotemForSlot(TotemSlot slot, bool utilityOnly) const
 {
     TotemAudience const audience = SurveyTotemAudience();
 
-    SpellEntry const* choices[6] = {};
+    DungeonTactics const* pTactics = GetTotemTactics(me->GetMapId());
+    uint8 const mapWants = pTactics ? pTactics->wantedTotems : 0;
+    FightTotemWants const fight = GetFightTotemWants();
+    bool fightWantsTremor = false;
+    uint8 const fightWants = fight.For(audience.mainTankInParty, fightWantsTremor);
+    bool const wantTremor = audience.tremorable || fightWantsTremor ||
+                            (pTactics && pTactics->wantsTremorTotem);
+
+    bool const tankParty = audience.party == TOTEM_PARTY_TANK;
+    bool const healerParty = audience.party == TOTEM_PARTY_HEALER;
+    bool const casterParty = audience.party == TOTEM_PARTY_CASTER || healerParty;
+    // Searing in the tank group of a raid shoots whatever is nearest, which is how a totem pulls
+    // the pack the tank does not have yet. A five-man has one party, and that party is the tank's,
+    // so the same rule there would take the shaman's damage totem away for the whole dungeon.
+    bool const suppressDamageFire = tankParty && me->GetGroup() && me->GetGroup()->isRaidGroup();
+
+    SpellEntry const* choices[10] = {};
     uint32 choiceCount = 0;
     auto const consider = [&](SpellEntry const* pSpellEntry)
     {
-        if (!pSpellEntry || choiceCount >= 6)
+        if (!pSpellEntry || choiceCount >= 10)
             return;
 
         for (uint32 i = 0; i < choiceCount; ++i)
@@ -6914,11 +8852,40 @@ SpellEntry const* CombatBotBaseAI::SelectTotemForSlot(TotemSlot slot) const
     // Anything missing from these lists is a totem that only earns its slot as a deliberate call
     // for a particular fight. Leaving them out is the point: Fire Resistance and Disease Cleansing
     // sat in the water pool next to Mana Spring and were exactly as likely to be picked.
+    //
+    // A resistance a boss names goes first in its slot, ahead of everything but the cleansing
+    // totems. One the instance names goes after the totem with someone to benefit from it and
+    // ahead of the fallbacks.
     switch (slot)
     {
         case TOTEM_SLOT_AIR:
-            if (audience.melee)
+            if (fightWants & DT_TOTEM_NATURE_RESISTANCE)
+                consider(m_totems.pNatureResistance);
+            if (fightWants & DT_TOTEM_GROUNDING)
+                consider(m_totems.pGrounding);
+            // Windfury replaces the weapon imbue of whoever it lands on, the shaman's own
+            // included, so only somebody else swinging a weapon is a reason for it. A caster
+            // party's air slot is threat reduction, not an extra swing for a warrior who is not
+            // in it.
+            if (audience.weaponMelee && !casterParty)
                 consider(m_totems.pWindfury);
+            if (mapWants & DT_TOTEM_NATURE_RESISTANCE)
+                consider(m_totems.pNatureResistance);
+            if (mapWants & DT_TOTEM_GROUNDING)
+                consider(m_totems.pGrounding);
+            // A cat or a bear gets agility out of Grace of Air and nothing out of Windfury.
+            if (audience.melee && !casterParty)
+                consider(m_totems.pGraceOfAir);
+            // A party of casters gets nothing from Windfury or Agility, and twenty percent less
+            // threat is what lets them stay at full output behind the tank. Only if this shaman
+            // has learned it: Tranquil Air is a restoration talent.
+            if (audience.manaUsers || casterParty)
+                consider(m_totems.pTranquilAir);
+            // Nobody else in reach to serve, so the shaman's own swing, or its own threat.
+            if (audience.selfMelee)
+                consider(m_totems.pGraceOfAir);
+            else
+                consider(m_totems.pTranquilAir);
             consider(m_totems.pGraceOfAir);
             consider(m_totems.pWindfury);
             consider(m_totems.pTranquilAir);
@@ -6931,49 +8898,384 @@ SpellEntry const* CombatBotBaseAI::SelectTotemForSlot(TotemSlot slot) const
             // always do something. Where the instance is built around crowd control aimed at the
             // group, that ordering is exactly backwards, and a slept healer is not a smaller
             // problem than a few points of missing armour.
-            if (DungeonTactics const* pTactics = GetDungeonTactics(me->GetMapId()))
-                if (pTactics->wantsTremorTotem)
-                    consider(m_totems.pTremor);
+            // Or for this fight alone, which GetFightTotemWants reads off the bosses nearby.
+            // A room-wide fear (Onyxia's roar, Magmadar's Panic) is every party's. A ten yard
+            // roar is the tank party's, and any party standing in it.
+            if (wantTremor)
+                consider(m_totems.pTremor);
 
-            if (audience.melee)
+            // A tank taking the hits with at most one other melee beside it gets more from the
+            // armour than the one or two extra swings Strength of Earth would add to. Tremor,
+            // when the fight wants it, already took this slot: it is the same element.
+            if ((tankParty || audience.tanksHit) && audience.meleeDps <= 1)
+                consider(m_totems.pStoneskin);
+            if (audience.melee || audience.selfMelee || tankParty)
                 consider(m_totems.pStrengthOfEarth);
             consider(m_totems.pStoneskin);
             consider(m_totems.pStrengthOfEarth);
             consider(m_totems.pTremor);
-            consider(m_totems.pStoneclaw);
+            // Fifteen seconds of taunt, which is nothing to lay before a pull.
+            if (!utilityOnly)
+                consider(m_totems.pStoneclaw);
             break;
         case TOTEM_SLOT_FIRE:
+            if (fightWants & DT_TOTEM_FROST_RESISTANCE)
+                consider(m_totems.pFrostResistance);
+
             // Searing and Magma are the shaman's own damage, so they only earn the slot when
             // there is something to shoot at - and when there is nothing in range they would shoot
             // that the group wanted left alone. Flametongue below is a weapon imbue and harms
             // nothing, so it still takes the slot and the shaman is not left without a fire totem.
-            if (me->GetVictim() && !IsBreakableCrowdControlInRange(SEARING_TOTEM_RANGE))
+            // Never before the pull: a damage totem laid then wakes the pack on its own terms.
+            // And never in a raid's tank group: Searing picks its own target, and Fire Resistance
+            // is a water totem, so the fire slot is not what keeps the tank alive. Flametongue
+            // below is a weapon buff and does not pull.
+            if (!suppressDamageFire && !utilityOnly && me->GetVictim() &&
+                !IsBreakableCrowdControlInRange(SEARING_TOTEM_RANGE))
             {
-                if (GetAttackersInRangeCount(MAGMA_TOTEM_RADIUS) >= 3)
+                // Never a healer's. A pack big enough to make the totem worth it is a pack the
+                // tank does not have yet, and Mogrim's Fire Nova into the Rage Talon Captain's six
+                // put them on him a second after they arrived.
+                if (m_role != ROLE_HEALER)
+                {
+                    // Fire Nova goes off once and leaves the slot empty, which is what puts Magma
+                    // down after it. Asked for readiness here because a choice the cast then
+                    // refuses on cooldown leaves the slot empty rather than falling through.
+                    if (CountEngagedEnemiesNear(me, FIRE_NOVA_TOTEM_RADIUS) >= 3u)
+                    {
+                        if (m_totems.pFireNova && me->IsSpellReady(m_totems.pFireNova))
+                            consider(m_totems.pFireNova);
+                        if (CountEngagedEnemiesNear(me, MAGMA_TOTEM_RADIUS) >= 3u)
+                            consider(m_totems.pMagma);
+                    }
+                    consider(m_totems.pSearing);
                     consider(m_totems.pMagma);
-                consider(m_totems.pSearing);
-                consider(m_totems.pMagma);
+                }
             }
-            consider(m_totems.pFlametongue);
+            if (mapWants & DT_TOTEM_FROST_RESISTANCE)
+                consider(m_totems.pFrostResistance);
+            // A weapon imbue for the party's melee and nothing to anybody else -- the shaman
+            // included, whose own imbue it would replace.
+            if (audience.melee)
+                consider(m_totems.pFlametongue);
             break;
         case TOTEM_SLOT_WATER:
-            if (audience.manaUsers)
+            // Two or more members carrying the same poison or disease is a pulse every five
+            // seconds doing a dispeller's work for free.
+            if (audience.poisoned >= 2)
+                consider(m_totems.pPoisonCleansing);
+            if (audience.diseased >= 2)
+                consider(m_totems.pDiseaseCleansing);
+            if (fightWants & DT_TOTEM_FIRE_RESISTANCE)
+                consider(m_totems.pFireResistance);
+            // A healer party drinks from Healing Stream less than it needs the mana, but the
+            // totem the party is for is the one on the healers. Mana Spring still follows, so a
+            // second shaman in the same party lays that instead of a second stream.
+            if (healerParty)
+                consider(m_totems.pHealingStream);
+            if (audience.manaUsers || audience.selfWantsMana)
                 consider(m_totems.pManaSpring);
+            if (mapWants & DT_TOTEM_FIRE_RESISTANCE)
+                consider(m_totems.pFireResistance);
             consider(m_totems.pHealingStream);
             consider(m_totems.pManaSpring);
             break;
     }
 
-    for (uint32 i = 0; i < choiceCount; ++i)
-        if (!IsTotemSpellCoveredByAnotherShaman(slot, choices[i]))
-            return choices[i];
-
-    // Everything preferred is already covered by another shaman, so the slot is better spent on
-    // the second choice than left empty.
-    return choiceCount ? choices[0] : nullptr;
+    return AssignTotemChoice(slot, choices, choiceCount);
 }
 
-bool CombatBotBaseAI::SummonShamanTotems()
+uint32 CombatBotBaseAI::CountEngagedEnemiesNear(Unit const* pCenter, float radius) const
+{
+    std::list<Unit*> nearby;
+    me->GetEnemyListInRadiusAround(pCenter, radius, nearby);
+
+    uint32 count = 0;
+    for (Unit const* pEnemy : nearby)
+    {
+        if (!pEnemy || !pEnemy->IsAlive() || !me->IsValidAttackTarget(pEnemy))
+            continue;
+
+        // One enemy in reach that is not fighting yet, or one the group is keeping out of the
+        // fight, makes the place unsafe to hit everything in it, whatever else is packed there.
+        if (!pEnemy->IsInCombat() || IsProtectedByCrowdControl(pEnemy))
+            return 0;
+
+        ++count;
+    }
+
+    return count;
+}
+
+float CombatBotBaseAI::GetPartyManaPercent(uint32* pCount) const
+{
+    float total = 0.0f;
+    uint32 count = 0;
+    auto const account = [&](Player const* pMember)
+    {
+        if (pMember->GetPowerType() != POWER_MANA || !pMember->GetMaxPower(POWER_MANA))
+            return;
+
+        total += pMember->GetPowerPercent(POWER_MANA);
+        ++count;
+    };
+
+    if (Group* pGroup = me->GetGroup())
+    {
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player* pMember = itr->getSource();
+            if (pMember && pMember->IsAlive() && me->IsInSameGroupWith(pMember) &&
+                me->IsWithinDist(pMember, TOTEM_AURA_RADIUS))
+                account(pMember);
+        }
+    }
+    else
+        account(me);
+
+    if (pCount)
+        *pCount = count;
+
+    return count ? total / float(count) : 100.0f;
+}
+
+// SummonShamanTotems only fills empty slots, which is right for the ordinary choice and wrong for
+// a totem the moment calls for: a healer feared with Stoneskin standing, a pack arriving on a
+// Searing Totem with forty seconds left, a boss that wants Fire Resistance arriving on Mana
+// Spring. RestoreAfterReactiveTotem takes the swap back once the reason has been gone a while.
+bool CombatBotBaseAI::SwapInReactiveTotem()
+{
+    bool fightWantsTremor = false;
+    uint8 const fightWants = MyFightTotemWants(fightWantsTremor);
+    uint32 const manaTideAura = GetTotemAuraSpellId(m_spells.shaman.pManaTideTotem);
+
+    static TotemSlot const reactiveSlots[] = { TOTEM_SLOT_EARTH, TOTEM_SLOT_WATER, TOTEM_SLOT_FIRE, TOTEM_SLOT_AIR };
+    for (TotemSlot slot : reactiveSlots)
+    {
+        Totem* pTotem = me->GetTotem(slot);
+        if (!pTotem)
+            continue;
+
+        SpellEntry const* pWanted = SelectTotemForSlot(slot);
+        if (!pWanted)
+            continue;
+
+        bool const damage = pWanted == m_totems.pFireNova || pWanted == m_totems.pMagma;
+        if (!damage && !IsReactiveTotem(pWanted, fightWants))
+            continue;
+
+        uint32 const wantedAura = GetTotemAuraSpellId(pWanted);
+        uint32 const currentAura = pTotem->GetSpell();
+        if (!wantedAura || currentAura == wantedAura)
+            continue;
+
+        if (slot == TOTEM_SLOT_FIRE &&
+            (currentAura == GetTotemAuraSpellId(m_totems.pMagma) ||
+             currentAura == GetTotemAuraSpellId(m_totems.pFireNova)))
+            continue;
+
+        // Twelve seconds of the whole party's mana, and not traded for anything.
+        if (manaTideAura && currentAura == manaTideAura)
+            continue;
+
+        // A second Tremor beside another shaman's is a global cooldown and a totem for nothing.
+        if (IsTotemSpellCoveredByAnotherShaman(slot, pWanted))
+            continue;
+
+        if (!CanTryToCastSpell(me, pWanted))
+            continue;
+
+        std::string const previous = pTotem->GetName();
+        pTotem->UnSummon();
+        if (DoCastSpell(me, pWanted) == SPELL_CAST_OK)
+        {
+            uint32 const now = WorldTimer::getMSTime();
+            m_totemDroppedAt[slot] = now;
+            m_totemReasonSeenAt[slot] = now;
+            m_totemSwappedIn[slot] = !damage;
+
+            if (IsCombatLogged())
+            {
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                         "[BotCombat] totem bot='%s' swapped slot=%u '%s' for '%s' fightwants=%u",
+                         me->GetName(), uint32(slot), previous.c_str(),
+                         pWanted->SpellName[0].c_str(), uint32(fightWants));
+            }
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool CombatBotBaseAI::RestoreAfterReactiveTotem(bool utilityOnly)
+{
+    uint32 const now = WorldTimer::getMSTime();
+    uint32 const manaTideAura = GetTotemAuraSpellId(m_spells.shaman.pManaTideTotem);
+    bool fightWantsTremor = false;
+    uint8 const fightWants = MyFightTotemWants(fightWantsTremor);
+
+    static TotemSlot const slots[] = { TOTEM_SLOT_EARTH, TOTEM_SLOT_WATER, TOTEM_SLOT_FIRE, TOTEM_SLOT_AIR };
+    for (TotemSlot slot : slots)
+    {
+        if (!m_totemSwappedIn[slot])
+            continue;
+
+        // Expired or broken, so the empty slot is filled with the ordinary choice anyway.
+        Totem* pTotem = me->GetTotem(slot);
+        if (!pTotem)
+        {
+            m_totemSwappedIn[slot] = false;
+            continue;
+        }
+
+        uint32 const currentAura = pTotem->GetSpell();
+        if (manaTideAura && currentAura == manaTideAura)
+        {
+            m_totemSwappedIn[slot] = false;
+            continue;
+        }
+
+        // Still called for -- somebody feared, a boss in reach naming the resistance -- or the
+        // ordinary choice now is what stands anyway.
+        SpellEntry const* pWanted = SelectTotemForSlot(slot, utilityOnly);
+        if (!pWanted || IsReactiveTotem(pWanted, fightWants) || GetTotemAuraSpellId(pWanted) == currentAura)
+        {
+            m_totemReasonSeenAt[slot] = now;
+            continue;
+        }
+
+        uint32 delay = CB_TOTEM_RESTORE_RESISTANCE_MS;
+        if (currentAura == GetTotemAuraSpellId(m_totems.pTremor))
+            delay = CB_TOTEM_RESTORE_TREMOR_MS;
+        else if (currentAura == GetTotemAuraSpellId(m_totems.pPoisonCleansing) ||
+                 currentAura == GetTotemAuraSpellId(m_totems.pDiseaseCleansing))
+            delay = CB_TOTEM_RESTORE_CLEANSE_MS;
+
+        if (WorldTimer::getMSTimeDiff(m_totemReasonSeenAt[slot], now) < delay)
+            continue;
+
+        if (!CanTryToCastSpell(me, pWanted))
+            continue;
+
+        std::string const previous = pTotem->GetName();
+        pTotem->UnSummon();
+        m_totemSwappedIn[slot] = false;
+        m_totemDroppedAt[slot] = now;
+
+        SpellCastResult const result = DoCastSpell(me, pWanted);
+        if (IsCombatLogged())
+        {
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] totem bot='%s' restored slot=%u '%s' after '%s' clear=%ums result=%u",
+                     me->GetName(), uint32(slot), pWanted->SpellName[0].c_str(), previous.c_str(),
+                     WorldTimer::getMSTimeDiff(m_totemReasonSeenAt[slot], now), uint32(result));
+        }
+
+        if (result == SPELL_CAST_OK)
+            return true;
+    }
+
+    return false;
+}
+
+// The totems stay where they were planted and the group does not. A fight that drifts -- a tank
+// backing a boss out of a fire, a pack kited round a pillar -- leaves Strength of Earth working on
+// nobody for the rest of its two minutes, because a slot with a totem in it is a slot the fill
+// below never looks at. So a totem that neither the shaman nor most of its party is still inside
+// is taken up, and the slot is filled again where they now stand.
+bool CombatBotBaseAI::PickUpStrandedTotems()
+{
+    // Laid where the shaman stops rather than along the way, which is also most of what keeps a
+    // chase from leaving a trail of totems behind it.
+    if (me->IsMoving())
+        return false;
+
+    uint32 const now = WorldTimer::getMSTime();
+    uint32 const manaTideAura = GetTotemAuraSpellId(m_spells.shaman.pManaTideTotem);
+    uint32 const fireNovaAura = GetTotemAuraSpellId(m_totems.pFireNova);
+    uint32 const magmaAura = GetTotemAuraSpellId(m_totems.pMagma);
+    Group* pGroup = me->GetGroup();
+
+    bool pickedUp = false;
+    static TotemSlot const slots[] = { TOTEM_SLOT_AIR, TOTEM_SLOT_EARTH, TOTEM_SLOT_FIRE, TOTEM_SLOT_WATER };
+    for (TotemSlot slot : slots)
+    {
+        Totem* pTotem = me->GetTotem(slot);
+        if (!pTotem)
+            continue;
+
+        if (m_totemDroppedAt[slot] &&
+            WorldTimer::getMSTimeDiff(m_totemDroppedAt[slot], now) < CB_TOTEM_PICKUP_COOLDOWN_MS)
+            continue;
+
+        // Both have done their work within seconds of going down.
+        uint32 const auraId = pTotem->GetSpell();
+        if ((manaTideAura && auraId == manaTideAura) || (fireNovaAura && auraId == fireNovaAura))
+            continue;
+
+        uint32 stranded = 0;
+        uint32 present = 0;
+        float reach = 0.0f;
+        if (pTotem->GetTotemType() == TOTEM_ACTIVE || (magmaAura && auraId == magmaAura))
+        {
+            // A damage totem's reach is about what it is shooting, not who stands beside it.
+            Unit const* pVictim = me->GetVictim();
+            reach = (magmaAura && auraId == magmaAura) ? MAGMA_TOTEM_RADIUS : SEARING_TOTEM_RANGE;
+            if (!pVictim || pTotem->IsWithinDist(pVictim, reach))
+                continue;
+        }
+        else
+        {
+            reach = GetTotemReach(auraId);
+            if (me->IsWithinDist(pTotem, reach))
+                continue;
+
+            // The shaman has left it. Whether the rest have too is the question, because a healer
+            // stepping back for sight is not the group moving.
+            auto const count = [&](Player const* pMember)
+            {
+                ++present;
+                if (!pMember->IsWithinDist(pTotem, reach))
+                    ++stranded;
+            };
+
+            if (pGroup)
+            {
+                for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+                {
+                    Player* pMember = itr->getSource();
+                    if (pMember && pMember->IsAlive() && me->IsInSameGroupWith(pMember) &&
+                        me->IsWithinDist(pMember, CB_TOTEM_PARTY_SCAN_RANGE))
+                        count(pMember);
+                }
+            }
+            else
+                count(me);
+
+            if (stranded * 2 <= present)
+                continue;
+        }
+
+        if (IsCombatLogged())
+        {
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] totem bot='%s' picked up slot=%u '%s' at %.1fy reach=%.0f "
+                     "stranded=%u/%u combat=%u",
+                     me->GetName(), uint32(slot), pTotem->GetName(), me->GetDistance(pTotem), reach,
+                     stranded, present, me->IsInCombat() ? 1 : 0);
+        }
+
+        pTotem->UnSummon();
+        m_totemSwappedIn[slot] = false;
+        m_totemDroppedAt[slot] = now;
+        pickedUp = true;
+    }
+
+    return pickedUp;
+}
+
+bool CombatBotBaseAI::SummonShamanTotems(bool utilityOnly)
 {
     // Nothing optional with the bar this low.
     //
@@ -7007,6 +9309,15 @@ bool CombatBotBaseAI::SummonShamanTotems()
         }
     }
 
+    // No return: the slots it empties are filled below, here, on this tick.
+    PickUpStrandedTotems();
+
+    if (!utilityOnly && me->IsInCombat() && SwapInReactiveTotem())
+        return true;
+
+    if (RestoreAfterReactiveTotem(utilityOnly))
+        return true;
+
     // Asked per school at the moment a totem is dropped rather than reused from a choice made when
     // the bot learned its spells, because by now there is a group standing around it.
     static TotemSlot const totemSlots[] = { TOTEM_SLOT_AIR, TOTEM_SLOT_EARTH, TOTEM_SLOT_FIRE, TOTEM_SLOT_WATER };
@@ -7015,12 +9326,33 @@ bool CombatBotBaseAI::SummonShamanTotems()
         if (me->GetTotem(slot))
             continue;
 
-        SpellEntry const* pTotemSpell = SelectTotemForSlot(slot);
+        SpellEntry const* pTotemSpell = SelectTotemForSlot(slot, utilityOnly);
         if (!pTotemSpell || !CanTryToCastSpell(me, pTotemSpell))
             continue;
 
         if (DoCastSpell(me, pTotemSpell) == SPELL_CAST_OK)
+        {
+            uint32 const now = WorldTimer::getMSTime();
+            m_totemDroppedAt[slot] = now;
+            // A resist or Tremor laid into an empty slot is still a swap back to Stoneskin or
+            // Mana Spring once the phase that asked for it is over. Marking only the reactive
+            // replacement left a Fire Resistance dropped at the pull standing through the rest
+            // of a fight that had stopped being fire.
+            bool fightTremor = false;
+            uint8 const fightWants = MyFightTotemWants(fightTremor);
+            m_totemSwappedIn[slot] = IsReactiveTotem(pTotemSpell, fightWants);
+            if (m_totemSwappedIn[slot])
+                m_totemReasonSeenAt[slot] = now;
+
+            if (utilityOnly && IsCombatLogged())
+            {
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                         "[BotCombat] totem bot='%s' prepull slot=%u '%s' mana=%.0f",
+                         me->GetName(), uint32(slot), pTotemSpell->SpellName[0].c_str(),
+                         me->GetPowerPercent(POWER_MANA));
+            }
             return true;
+        }
     }
 
     return false;
@@ -7072,7 +9404,7 @@ SpellCastResult CombatBotBaseAI::CastWeaponBuff(SpellEntry const* pSpellEntry, E
 // Health and mana potions share cooldown category four at two minutes, so this is one potion per
 // fight and the choice between them is real. Dying outranks running dry, with one exception: a
 // healer at low health and any mana at all can heal itself, and would rather have the mana.
-bool CombatBotBaseAI::TryUseRestorePotion()
+bool CombatBotBaseAI::TryUseRestorePotion(float healthThreshold, float manaThreshold)
 {
     if (!me->IsInCombat() || me->IsNonMeleeSpellCasted() || IsInDuel())
         return false;
@@ -7130,13 +9462,210 @@ bool CombatBotBaseAI::TryUseRestorePotion()
     bool const healerWouldRatherHaveMana =
         m_role == ROLE_HEALER && manaPercent > CB_POTION_HEALER_MANA_FLOOR;
 
-    if (me->GetHealthPercent() < CB_POTION_HEALTH_PERCENT && !healerWouldRatherHaveMana)
+    if (me->GetHealthPercent() < healthThreshold && !healerWouldRatherHaveMana)
         if (drink(GetBotHealthPotion(level)))
             return true;
 
-    if (usesMana && manaPercent < CB_POTION_MANA_PERCENT)
+    if (usesMana && manaPercent < manaThreshold)
         if (drink(GetBotManaPotion(level)))
             return true;
+
+    return false;
+}
+
+// Drink Greater Fire Protection. The caller decides which phase is worth the shared cooldown.
+bool CombatBotBaseAI::TryUseFireProtectionPotion()
+{
+    if (!me->IsInCombat() || me->IsNonMeleeSpellCasted() || IsInDuel())
+        return false;
+
+    uint32 const itemId = GetBotFireProtectionPotion(me->GetLevel());
+    if (!itemId || me->HasAura(BOT_SPELL_GREATER_FIRE_PROTECTION))
+        return false;
+
+    if (!me->HasItemCount(itemId, 1))
+        AddItemToInventory(itemId, CB_POTION_STACK_SIZE);
+
+    Item* pItem = FindCarriedItemById(me, itemId);
+    ItemPrototype const* pProto = pItem ? pItem->GetProto() : nullptr;
+    if (!pItem || !pProto)
+        return false;
+
+    for (auto const& itr : pProto->Spells)
+    {
+        if (!itr.SpellId || itr.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
+            continue;
+
+        SpellEntry const* pSpellEntry = sSpellMgr.GetSpellEntry(itr.SpellId);
+        if (!pSpellEntry || !me->IsSpellReady(pSpellEntry, pProto))
+            continue;
+
+        if (me->CastSpell(me, pSpellEntry, false, pItem) != SPELL_CAST_OK)
+            continue;
+
+        if (sWorld.getConfig(CONFIG_BOOL_PARTY_BOT_COMBAT_LOG))
+        {
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] potion bot='%s' role=%s drank '%s' at %.0f%% health",
+                     me->GetName(), GetRoleName(m_role), pProto->Name1, me->GetHealthPercent());
+        }
+
+        return true;
+    }
+
+    return false;
+}
+
+// Every healthstone a warlock can make, best first. Improved Healthstone swaps the created item for
+// a stronger one of the same name, so each size has three entries.
+static uint32 const s_healthstoneItems[] =
+{
+    19013, 19012, 9421,     // Major
+    19011, 19010, 5510,     // Greater
+    19009, 19008, 5509,     // Healthstone
+    19007, 19006, 5511,     // Lesser
+    19005, 19004, 5512,     // Minor
+};
+
+static uint32 const s_manaGemItems[] = { 8008, 8007, 5513, 5514 }; // Ruby, Citrine, Jade, Agate
+static uint32 const s_manaRuneItems[] = { 12662, 20520 };          // Demonic Rune, Dark Rune
+
+static constexpr float CB_HEALTHSTONE_HEALTH_PERCENT = 40.0f;
+// A rune costs up to a thousand health. That is a small slice of a geared bar and most of a poor
+// one: a 1,900 health warlock went from full to forty four percent on one, so the worst case is
+// measured against the bar as well.
+static constexpr float CB_RUNE_HEALTH_FLOOR = 60.0f;
+static constexpr float CB_RUNE_HEALTH_LEFT_PERCENT = 50.0f;
+
+Item* CombatBotBaseAI::FindCarriedHealthstone() const
+{
+    for (uint32 itemId : s_healthstoneItems)
+        if (Item* pItem = FindCarriedItemById(me, itemId))
+            return pItem;
+
+    return nullptr;
+}
+
+bool CombatBotBaseAI::UseCarriedItemOn(uint32 itemId, Unit* pTarget)
+{
+    Item* pItem = pTarget ? FindCarriedItemById(me, itemId) : nullptr;
+    if (!pItem)
+        return false;
+
+    ItemPrototype const* pProto = pItem->GetProto();
+    if (!pProto)
+        return false;
+
+    for (auto const& itr : pProto->Spells)
+    {
+        if (!itr.SpellId || itr.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
+            continue;
+
+        SpellEntry const* pSpellEntry = sSpellMgr.GetSpellEntry(itr.SpellId);
+        if (!pSpellEntry || !me->IsSpellReady(pSpellEntry, pProto))
+            continue;
+
+        return me->CastSpell(pTarget, pSpellEntry, false, pItem) == SPELL_CAST_OK;
+    }
+
+    return false;
+}
+
+// The most an item's first effect can restore, which is what the deficit has to be at least as
+// large as for none of it to be wasted.
+static uint32 GetItemRestoreMax(ItemPrototype const* pProto)
+{
+    for (auto const& itr : pProto->Spells)
+    {
+        if (!itr.SpellId || itr.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
+            continue;
+
+        if (SpellEntry const* pSpellEntry = sSpellMgr.GetSpellEntry(itr.SpellId))
+            return uint32(std::max(0, pSpellEntry->EffectBasePoints[0] + pSpellEntry->EffectDieSides[0] + 1));
+    }
+
+    return 0;
+}
+
+// The most an item's use costs its user in health, from any school damage effect it carries.
+static uint32 GetItemSelfDamageMax(ItemPrototype const* pProto)
+{
+    uint32 worst = 0;
+    for (auto const& itr : pProto->Spells)
+    {
+        if (!itr.SpellId || itr.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
+            continue;
+
+        SpellEntry const* pSpellEntry = sSpellMgr.GetSpellEntry(itr.SpellId);
+        if (!pSpellEntry)
+            continue;
+
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (pSpellEntry->Effect[i] == SPELL_EFFECT_SCHOOL_DAMAGE)
+                worst = std::max(worst, uint32(std::max(0, pSpellEntry->EffectBasePoints[i] +
+                                                           std::max(1, pSpellEntry->EffectDieSides[i]))));
+    }
+
+    return worst;
+}
+
+bool CombatBotBaseAI::TryUseRecoveryStone()
+{
+    if (!me->IsInCombat() || me->IsNonMeleeSpellCasted() || IsInDuel())
+        return false;
+
+    auto use = [&](Item* pItem, char const* why) -> bool
+    {
+        if (!pItem || !UseCarriedItemOn(pItem->GetEntry(), me))
+            return false;
+
+        if (sWorld.getConfig(CONFIG_BOOL_PARTY_BOT_COMBAT_LOG))
+        {
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] stone bot='%s' role=%s used '%s' for %s at %.0f%% health, %.0f%% mana",
+                     me->GetName(), GetRoleName(m_role), pItem->GetProto()->Name1, why,
+                     me->GetHealthPercent(),
+                     me->GetPowerType() == POWER_MANA ? me->GetPowerPercent(POWER_MANA) : 0.0f);
+        }
+        return true;
+    };
+
+    if (me->GetHealthPercent() < CB_HEALTHSTONE_HEALTH_PERCENT && use(FindCarriedHealthstone(), "health"))
+        return true;
+
+    if (me->GetPowerType() != POWER_MANA)
+        return false;
+
+    uint32 const deficit = me->GetMaxPower(POWER_MANA) - me->GetPower(POWER_MANA);
+
+    // Only the best gem carried. The cooldown is shared, so a smaller gem used early is the larger
+    // one given up.
+    for (uint32 itemId : s_manaGemItems)
+    {
+        if (Item* pGem = FindCarriedItemById(me, itemId))
+        {
+            if (deficit >= GetItemRestoreMax(pGem->GetProto()))
+                return use(pGem, "mana");
+            break;
+        }
+    }
+
+    if (me->GetHealthPercent() < CB_RUNE_HEALTH_FLOOR)
+        return false;
+
+    for (uint32 itemId : s_manaRuneItems)
+    {
+        Item* pRune = FindCarriedItemById(me, itemId);
+        if (!pRune || deficit < GetItemRestoreMax(pRune->GetProto()))
+            continue;
+
+        uint32 const cost = GetItemSelfDamageMax(pRune->GetProto());
+        uint32 const left = me->GetHealth() > cost ? me->GetHealth() - cost : 0;
+        if (left * 100.0f < me->GetMaxHealth() * CB_RUNE_HEALTH_LEFT_PERCENT)
+            continue;
+
+        return use(pRune, "mana");
+    }
 
     return false;
 }

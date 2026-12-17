@@ -1156,10 +1156,33 @@ void Group::CountTheRoll(Rolls::iterator& rollI)
             ObjectGuid maxguid  = (*roll->playerVote.begin()).first;
             Player* player;
 
+            // A party bot that had to vote before a person answered can end up needing alongside
+            // them. A person's need always beats a bot's, so the bot's is not rolled.
+            bool personNeeded = false;
+            for (auto const& vote : roll->playerVote)
+            {
+                if (vote.second != ROLL_NEED)
+                    continue;
+
+                Player const* pVoter = ObjectAccessor::FindPlayerNotInWorld(vote.first);
+                if (!pVoter || !pVoter->IsBot())
+                {
+                    personNeeded = true;
+                    break;
+                }
+            }
+
             for (Roll::PlayerVote::const_iterator itr = roll->playerVote.begin(); itr != roll->playerVote.end(); ++itr)
             {
                 if (itr->second != ROLL_NEED)
                     continue;
+
+                if (personNeeded)
+                {
+                    Player const* pVoter = ObjectAccessor::FindPlayerNotInWorld(itr->first);
+                    if (pVoter && pVoter->IsBot())
+                        continue;
+                }
 
                 uint8 randomN = urand(1, 100);
                 SendLootRoll(itr->first, randomN, ROLL_NEED, *roll);

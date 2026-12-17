@@ -21,6 +21,21 @@
 #include <vector>
 
 class Creature;
+class WorldObject;
+
+// Totems a fight wants a shaman to give a slot to, beyond Tremor. A mask, because one fight can
+// want several and each lives in a different slot: Fire Resistance is a water totem, Frost
+// Resistance a fire totem, Nature Resistance and Grounding air totems (SPELL_EFFECT_SUMMON_TOTEM
+// slots 3, 1 and 4 in spell_template). One shaman has one totem of each element, and a totem
+// reaches that shaman's own party only, so a resist named here is chosen instead of Mana Spring
+// or Searing for the parties the flag says, not stacked on top of them.
+enum DungeonTotemWant : uint8
+{
+    DT_TOTEM_FIRE_RESISTANCE    = 0x01,
+    DT_TOTEM_FROST_RESISTANCE   = 0x02,
+    DT_TOTEM_NATURE_RESISTANCE  = 0x04,
+    DT_TOTEM_GROUNDING          = 0x08,
+};
 
 // What a party bot is told about the instance it is standing in.
 //
@@ -110,6 +125,100 @@ struct DungeonCreatureTactic
     //
     // Zero, which is every creature without an entry, leaves both on the group's target.
     float petHoldFloorPercent;
+
+    // A creature that must survive the fight and is left loose rather than held, so nothing else
+    // stops the group's area damage from killing it. Every area spell that already stands down
+    // for a sheep stands down for this too.
+    bool keepAreaDamageOff;
+
+    // Every heal this creature casts has to be stopped, not merely the ones a bot happens to be
+    // standing next to. The group keeps two bots with a ready interrupt within reach of it ahead of
+    // each heal, and nobody spends an interrupt elsewhere while guarding it.
+    bool interruptEveryHeal;
+
+    // rangedStandoff for the healer alone, and allowed past the thirty yards a damage dealer's
+    // spells reach, because a healer only has to reach the tank, not this creature. Baron
+    // Rivendare's Unholy Aura is the case: thirty yards, so a ranged damage dealer cannot clear it
+    // and still cast, and a healer at forty can. Zero leaves the healer on rangedStandoff.
+    float healerStandoff;
+
+    // The anchor binds the tank alone; the melee damage dealers chase the creature as usual.
+    //
+    // For an anchor that is about where the creature stands rather than where melee is thrown.
+    // Baron Rivendare's is the case: the tank holds him against the north wall so that the far
+    // side of his room is outside his aura, and a rogue told to stand on the tank's spot would be
+    // standing in front of his Cleave.
+    bool anchorTankOnly;
+
+    // Where the healer stands for this fight. All three zero, which is every creature without an
+    // entry, leaves the healer on the standoff search.
+    //
+    // A standoff search looks eighteen yards around the healer for ground that is clear of the
+    // creature and in reach of the tank, and in a room barely wider than the radius it is clearing
+    // it finds nothing: Baron's healer logged "found nowhere to stand" for a whole attempt and
+    // spent it inside the aura. The one spot that works is across the room, measured and named.
+    // Only taken while it is still outside healerStandoff from the creature and in heal reach of
+    // the tank, so a fight that has moved falls back on the search rather than walking the healer
+    // somewhere useless.
+    float healerSpotX;
+    float healerSpotY;
+    float healerSpotZ;
+
+    // How far in front of this creature its frontal attacks reach. Everybody it is not facing --
+    // which is everybody but its own victim -- keeps out of its front half inside this range.
+    //
+    // A breath is the reason, and nothing in the spell data a bot reads tells it where the breath
+    // goes: Gyth carries three twenty yard cones on top of his melee, and a ranged bot that
+    // happens to stand on the tank's side of him eats every one of them. Zero, which is every
+    // creature without an entry, leaves positioning alone.
+    float frontalConeRange;
+
+    // Tremor Totem for this fight, whatever the instance as a whole wants. A dungeon with one fear
+    // boss in it is not a dungeon that should give up Strength of Earth everywhere else, and the
+    // map-wide flag above cannot say "only here".
+    bool wantsTremorTotem;
+
+    // A second tank builds threat on this creature even while another tank holds it, so that when
+    // the holder is taken out of the fight the creature turns to a tank rather than to whoever is
+    // next. General Drakkisath's Conflagration confuses his victim for ten seconds; the guides'
+    // answer, and the only one the group has, is an off-tank already second on his threat list.
+    bool offTankSecondOnThreat;
+
+    // The class whose crowd control keeps one of these out of the fight while the group kills
+    // another, and the group leaves the held one alone -- no single target, no area spell, no
+    // cleave -- until the kill order reaches it. Zero, every creature without it, controls nothing.
+    //
+    // Drakkisath's two Chromatic Elite Guards are the case: tanked together beside him they are
+    // two Mortal Strikes on the off-tank and two Knockdowns, which is more than three healers carry
+    // through his Conflagration. A warlock's Fear holds one, Death Coil when it is already on a
+    // healer. Both are fearable; he is not.
+    uint8 spareControlClass;
+
+    // DungeonTotemWant bits for this fight alone, the per-creature twin of the map's mask in the
+    // same way wantsTremorTotem above is. Swapped in over whatever stands in the slot while this
+    // creature is fighting nearby, and swapped back out once it is not.
+    //
+    // A bit with no matching bit in tankPartyTotems is a raid mechanic: every party's shaman
+    // drops it, because the thing it answers reaches the whole room. A bit set in both is the
+    // main tank's subgroup's job, and any other party that is standing in the same mechanic.
+    uint8 wantedTotems;
+
+    // Subset of wantedTotems that exists to keep the tank alive rather than the raid. Zero, the
+    // default, means every wanted totem is for every party.
+    uint8 tankPartyTotems;
+
+    // wantsTremorTotem for the tank's party only. False, the default, means the fear reaches
+    // every party and every shaman drops Tremor. A ten yard roar on the melee is the true case;
+    // a roar that fills the room stays false.
+    bool tremorForTankParty;
+};
+
+// An aura that hurts whoever stands near the person carrying it. Everybody else keeps this far
+// from a carrier.
+struct DungeonSpreadAura
+{
+    uint32 spellId;
+    float radius;
 };
 
 // A patch of ground worth holding, and the bounds of it.
@@ -143,6 +252,18 @@ struct DungeonHoldLine
     // worst in the instance. Zero, which is any zone without one, leaves a bot that has left the
     // zone alone -- the rule then binds only what is already standing on the spot.
     float recoverRadius;
+
+    // Bring a bot that is outside the zone to the leader once the leader is fighting inside it.
+    //
+    // For an event that shuts the group in when it starts. Blackrock Spire's stadium closes its
+    // gate behind whoever triggers it, so a bot still drinking in the corridor at that moment is
+    // on the wrong side of a door for the whole of the event, and no walking rule gets it back.
+    bool gatherStragglers;
+
+    // And never above this height, where non-zero. Blackrock Spire stacks floors: the Hall of
+    // Blackhand runs over the Rookery, so a zone drawn on the Rookery floor would otherwise pen
+    // in a bot fighting twenty yards overhead.
+    float maxZ;
 };
 
 struct DungeonTactics
@@ -277,10 +398,75 @@ struct DungeonTactics
     // while a boss is up turns "the tank goes too" into a boss with nobody on it.
     bool interceptSparesTank;
 
+    // Creatures no bot is to crowd control, whoever else says it is a good idea. For an add whose
+    // being alive is the threat rather than its damage: Baron Rivendare heals from every Mindless
+    // Skeleton still standing, so a shackled one is worse than one left loose.
+    std::vector<uint32> neverControlEntries;
+
+    // Gameobject traps a bot must not walk into, by entry. The radius is read off the trap itself.
+    //
+    // Blackrock Spire's Rookery Eggs are the case: two hundred and seventy one of them, each a
+    // three yard proximity trap that hatches whelps on any player who steps near it, laid across
+    // the Rookery floor and the stadium's dragon pens. A follow or a chase routed straight across
+    // that floor hatches a dozen at a time.
+    std::vector<uint32> trapEntries;
+
+    // Auras the group spreads out from. See DungeonSpreadAura.
+    std::vector<DungeonSpreadAura> spreadAuras;
+
+    // Creatures that stand in stealth until they strike, worth revealing before the pull.
+    std::vector<uint32> stealthedEntries;
+
+    // Creatures whose evading fails the encounter. While one is fighting the group, nobody may
+    // drop its threat altogether -- no Feign Death, no Vanish -- because a mob with nobody left on
+    // its threat list evades, and in the Blackrock stadium any one of the event's summons evading
+    // ends the event.
+    std::vector<uint32> evadeFailEntries;
+
+    // DungeonTotemWant bits for the whole instance. Weaker than a creature's: a map-wide
+    // resistance totem only takes the slot from the defaults that have nobody to benefit them, so
+    // a caster group keeps Mana Spring on trash and gives it up for the boss that names it.
+    uint8 wantedTotems;
+
+    // Creatures that are the business of whoever they are hitting and of nobody else. The rest of
+    // the group never goes to that member's aid against one -- no peel, no assist, no focus -- and
+    // the member they are hitting kills them ahead of the group's target.
+    //
+    // Darkmaster Gandling is the case. His Shadow Portal drops a random member into one of six
+    // rooms, shuts its door and summons three or four Risen Guardians on them, and the door opens
+    // again only once every Guardian is dead. They are non-elite at a third of a normal health bar,
+    // so the member can kill them alone, and has to: a tank answering the defend rule walks off
+    // Gandling towards a room it cannot enter, and a damage dealer left on the group's target walks
+    // back towards Gandling with the Guardians on its back and the door still shut.
+    std::vector<uint32> selfDefenceOnlyEntries;
+
+    float GetFrontalConeRange(uint32 creatureEntry) const;
+    bool WantsTremorFor(uint32 creatureEntry) const;
+    uint8 GetWantedTotemsFor(uint32 creatureEntry) const;
+    // The subset of GetWantedTotemsFor that the main tank's party drops, and that another party
+    // drops only while it is standing in the same mechanic. See tankPartyTotems.
+    uint8 GetTankPartyTotemsFor(uint32 creatureEntry) const;
+    bool TremorForTankParty(uint32 creatureEntry) const;
+    bool IsSecondOnThreatWanted(uint32 creatureEntry) const;
+    // The class that holds a spare one of these, or zero. See spareControlClass.
+    uint8 GetSpareControlClass(uint32 creatureEntry) const;
+    bool IsTrapEntry(uint32 goEntry) const;
+    // The spread radius for this aura, or zero when it is not one to spread from.
+    float GetSpreadRadius(uint32 spellId) const;
+    bool IsStealthedEntry(uint32 creatureEntry) const;
+    bool IsEvadeFailEntry(uint32 creatureEntry) const;
+
     float GetRangedStandoff(uint32 creatureEntry) const;
+    float GetHealerStandoff(uint32 creatureEntry) const;
+    bool IsNeverControlled(uint32 creatureEntry) const;
 
     // The anchor for this creature, if it has one. False leaves the caller's positioning alone.
     bool GetFightAnchor(uint32 creatureEntry, float& x, float& y, float& z, float& radius) const;
+    bool IsAnchorTankOnly(uint32 creatureEntry) const;
+
+    // The healer's spot for this creature, if it has one.
+    bool GetHealerSpot(uint32 creatureEntry, float& x, float& y, float& z) const;
+    bool IsInterceptEntry(uint32 creatureEntry) const;
     bool IsFocusFirst(uint32 creatureEntry) const;
 
     // This creature's place in the kill order, counting from one, or zero for one that is not on
@@ -300,6 +486,10 @@ struct DungeonTactics
     float GetHealWatchPercent(uint32 creatureEntry) const;
     bool IsSummonedAdd(uint32 creatureEntry) const;
     bool IsIgnoredByParty(uint32 creatureEntry) const;
+    bool IsSelfDefenceOnly(uint32 creatureEntry) const;
+    bool IsKeptFromAreaDamage(uint32 creatureEntry) const;
+    bool MustInterruptEveryHeal(uint32 creatureEntry) const;
+    bool HasHealerToInterrupt() const;
 
     // Whether a patch of ground laid down by this spell is one to walk out of.
     bool IsGroundHazard(uint32 spellId) const;
@@ -318,9 +508,47 @@ struct DungeonTactics
 // pointers into it outlive any bot.
 DungeonTactics const* GetDungeonTactics(uint32 mapId);
 
+// The tactics a shaman's totem choice reads: GetDungeonTactics, or failing that an entry that
+// carries totem wants and nothing else. Those are kept out of GetDungeonTactics because the mere
+// presence of an entry switches on rules elsewhere -- IsWorthALongCooldownCC saves every long
+// crowd control for a listed summon -- and a raid written down for its resistances alone has
+// not had that policy decided for it.
+DungeonTactics const* GetTotemTactics(uint32 mapId);
+
 // Whether a creature on a focusFirst list is stationary support -- a totem or a ward -- that a bot
 // may walk up to without pulling anything, rather than a pack member that merely has kill priority.
 // The approach-anyway exemptions in the movement checks apply only to these.
 bool IsPassiveSupportCreature(Creature const* pCreature);
+
+// The armed traps around a point, as spheres a route must stay out of.
+//
+// Here rather than in the bot AI because three places plan routes and all three need it: the
+// chase and follow generators, which hold the finished path, and the bot's own reachability test,
+// which every spot search goes through.
+struct DungeonTrapField
+{
+    struct Trap
+    {
+        float x;
+        float y;
+        float z;
+        float radius;
+    };
+
+    std::vector<Trap> traps;
+
+    // Every armed trap the map's tactics name, within range of the centre. Empty on any map
+    // without trap entries, which costs one table lookup.
+    void Collect(WorldObject const* pCenter, float range);
+    bool Empty() const { return traps.empty(); }
+
+    // Whether walking straight from a to b brings the walker inside a trap's radius plus margin.
+    //
+    // A trap the walker started out nearer to than that is only refused for getting nearer
+    // still, judged from (startX, startY, startZ), so a route away from one is always allowed.
+    bool LegTouches(float startX, float startY, float startZ,
+                    float ax, float ay, float az, float bx, float by, float bz,
+                    float margin, float* pHitX = nullptr, float* pHitY = nullptr) const;
+};
 
 #endif

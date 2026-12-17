@@ -105,12 +105,12 @@ ChatCommand * ChatHandler::getCommandTable()
         { "talents",    SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleHarnessTalentsCommand,      "", nullptr },
         { "threat",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleHarnessThreatCommand,       "", nullptr },
         { "despawn",    SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleHarnessDespawnCommand,      "", nullptr },
+        { "respawn",    SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleHarnessRespawnCommand,      "", nullptr },
         { "respawndelay", SEC_ADMINISTRATOR,    true,  &ChatHandler::HandleHarnessRespawnDelayCommand, "", nullptr },
         { "select",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleHarnessSelectCommand,       "", nullptr },
         { "enemy",      SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleHarnessEnemyCommand,        "", nullptr },
         { "dynobj",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleHarnessDynObjCommand,       "", nullptr },
         { "gossip",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleHarnessGossipCommand,       "", nullptr },
-        { "respawn",    SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleHarnessRespawnCommand,      "", nullptr },
         { "cover",      SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleHarnessCoverCommand,        "", nullptr },
         { "ground",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleHarnessGroundCommand,       "", nullptr },
         { "gobject",    SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleHarnessGObjectCommand,      "", nullptr },
@@ -187,6 +187,7 @@ ChatCommand * ChatHandler::getCommandTable()
         { "unequip",    SEC_ADMINISTRATOR,      false, &ChatHandler::HandlePartyBotUnequipCommand,     "", nullptr },
         { "remove",     SEC_ADMINISTRATOR,      false, &ChatHandler::HandlePartyBotRemoveCommand,      "", nullptr },
         { "removeall",  SEC_ADMINISTRATOR,      false, &ChatHandler::HandlePartyBotRemoveAllCommand,   "", nullptr },
+        { "wipe",       SEC_ADMINISTRATOR,      false, &ChatHandler::HandlePartyBotWipeCommand,        "", nullptr },
         { nullptr,      0,                      false, nullptr,                                        "", nullptr },
     };
 
@@ -535,8 +536,7 @@ ChatCommand * ChatHandler::getCommandTable()
         { "additem",         SEC_GAMEMASTER,    false, &ChatHandler::HandleGroupAddItemCommand,        "", nullptr },
         { "revive",          SEC_GAMEMASTER,    false, &ChatHandler::HandleGroupReviveCommand,         "", nullptr },
         { "replenish",       SEC_GAMEMASTER,    false, &ChatHandler::HandleGroupReplenishCommand,      "", nullptr },
-        { "summon",          SEC_GAMEMASTER,    false, &ChatHandler::HandleGroupSummonCommand,         "", nullptr },
-        { nullptr,           0,                 false, nullptr,                                        "", nullptr }
+        { "summon",          SEC_GAMEMASTER,    false, &ChatHandler::HandleGroupSummonCommand,         "", nullptr },        { nullptr,           0,                 false, nullptr,                                        "", nullptr }
     };
 
     static ChatCommand honorCommandTable[] =

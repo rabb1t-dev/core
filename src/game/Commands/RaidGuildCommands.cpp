@@ -23,6 +23,7 @@
 #include "World.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "Database/DatabaseEnv.h"
 #include "Database/DBCStores.h"
 #include "SharedDefines.h"
 #include "Util.h"
@@ -30,6 +31,7 @@
 #include "ItemEvaluator.h"
 #include "PlayerBotMgr.h"
 #include "CombatBotBaseAI.h"
+#include "BotProvisions.h"
 #include "GameObject.h"
 #include "Packets/Loot.h"
 #include "Maps/GridNotifiers.h"
@@ -95,6 +97,30 @@ namespace
             handler->PSendSysMessage("RaidGuild: no raidguild_stat_weight row for class %u spec "
                 "'%s'; gear will be scored against another row for the class.",
                 uint32(classId), spec.c_str());
+    }
+
+    // GenerateFreePlayerName only asks the name cache and the online players, which is enough for
+    // a bot that is never saved but not for a roster row: add rejects a name that fails the
+    // reserved and profanity checks or is already on the roster, and provision refuses one the
+    // characters table already holds even when the cache has lost it.
+    bool GenerateMemberName(std::string& name)
+    {
+        for (uint32 attempt = 0; attempt < 50; ++attempt)
+        {
+            name = sObjectMgr.GenerateFreePlayerName();
+            if (!normalizePlayerName(name) || ObjectMgr::CheckPlayerName(name, true) != CHAR_NAME_SUCCESS)
+                continue;
+            if (sRaidGuildMgr.FindMember(name))
+                continue;
+
+            std::string escapedName = name;
+            CharacterDatabase.escape_string(escapedName);
+            std::unique_ptr<QueryResult> taken(CharacterDatabase.PQuery(
+                "SELECT `guid` FROM `characters` WHERE `name` = '%s'", escapedName.c_str()));
+            if (!taken)
+                return true;
+        }
+        return false;
     }
 }
 
@@ -236,10 +262,32 @@ bool ChatHandler::HandleRaidGuildRemoveCommand(char* args)
     return true;
 }
 
-// .raidguild list
-// The whole roster and how much of it exists as characters.
-bool ChatHandler::HandleRaidGuildListCommand(char* /*args*/)
+// .raidguild list [randomname]
+// The whole roster and how much of it exists as characters. With randomname, instead one unused
+// name for a new member, drawn from the generator spawned party bots are named by.
+bool ChatHandler::HandleRaidGuildListCommand(char* args)
 {
+    if (char* option = ExtractArg(&args))
+    {
+        if (strcmp(option, "randomname") != 0)
+        {
+            SendSysMessage("Syntax: .raidguild list [randomname]");
+            SetSentErrorMessage(true);
+            return false;
+        }
+
+        std::string name;
+        if (!GenerateMemberName(name))
+        {
+            SendSysMessage("RaidGuild: no unused name came up, try again.");
+            SetSentErrorMessage(true);
+            return false;
+        }
+
+        PSendSysMessage("randomname name=%s", name.c_str());
+        return true;
+    }
+
     std::vector<RaidGuildMember> const& roster = sRaidGuildMgr.GetRoster();
 
     uint32 provisioned = 0;
@@ -641,17 +689,183 @@ bool ChatHandler::HandleRaidGuildResetBindsCommand(char* args)
 // Traveler's Backpack: sixteen slots and not soulbound.
 static constexpr uint32 RAIDGUILD_BAG_ENTRY = 4500;
 
-// .raidguild outfit [name]
+// Bring a potion stack back up to a full one, and answer how many the member carries after.
+//
+// StockProvisionConsumables only hands a stack over when none is carried, which is right at
+// summon and wrong for a restock button: a member down to one potion would be skipped and run dry
+// a pull later. Topping up to the stack rather than adding a stack also means pressing the button
+// twice changes nothing the second time.
+static uint32 TopUpPotion(Player* pPlayer, uint32 itemId, uint32 stack)
+{
+    if (!itemId)
+        return 0;
+
+    uint32 const have = pPlayer->GetItemCount(itemId);
+    if (have >= stack)
+        return have;
+
+    uint32 const missing = stack - have;
+    ItemPosCountVec dest;
+    if (pPlayer->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, missing) == EQUIP_ERR_OK)
+        pPlayer->StoreNewItem(dest, itemId, true, Item::GenerateItemRandomPropertyId(itemId));
+
+    return pPlayer->GetItemCount(itemId);
+}
+
+RaidGuildOutfitResult OutfitBotForLevel(Player* pPlayer, CombatBotBaseAI* pAI, bool reset, bool topTier)
+{
+    auto countEmpty = [](Player* pPlayer)
+    {
+        uint32 empty = 0;
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+            if (slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD &&
+                !pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                empty++;
+        return empty;
+    };
+
+    RaidGuildOutfitResult result;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        if (slot == EQUIPMENT_SLOT_BODY || slot == EQUIPMENT_SLOT_TABARD)
+            continue;
+
+        Item* pItem = pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!pItem || (!reset && pItem->GetProto()->Quality > ITEM_QUALITY_NORMAL))
+            continue;
+
+        pPlayer->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
+        result.cleared++;
+    }
+
+    uint32 const emptyBefore = countEmpty(pPlayer);
+    pAI->EquipRandomGearInEmptySlots(pAI->GetStatWeights(), topTier);
+
+    // A proficiency the fill has just learned starts its skill at one.
+    pPlayer->UpdateSkillsToMaxSkillsForLevel();
+
+    // A member keeps what it wins, so it needs room to carry it: a full backpack sends the
+    // next win to the mailbox, which a bot never opens.
+    for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
+    {
+        if (pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, bag))
+            continue;
+
+        uint16 dest = 0;
+        if (pPlayer->CanEquipNewItem(bag, dest, RAIDGUILD_BAG_ENTRY, false) == EQUIP_ERR_OK &&
+            pPlayer->EquipNewItem(dest, RAIDGUILD_BAG_ENTRY, true))
+            result.bags++;
+    }
+
+    pAI->EquipOrUseNewItem();
+    pAI->ApplyProvisionEnchants();
+    result.empty = countEmpty(pPlayer);
+    result.filled = emptyBefore - result.empty;
+    return result;
+}
+
+// One chosen item put on a member, in the slot it is worn in, with whatever was there moved to the
+// bags. Empty on success, otherwise why not.
+static std::string EquipChosenItem(Player* pPlayer, uint32 itemId)
+{
+    ItemPrototype const* pProto = sObjectMgr.GetItemPrototype(itemId);
+    if (!pProto)
+        return "there is no such item";
+
+    uint8 const slot = pPlayer->FindEquipSlot(pProto, NULL_SLOT, true);
+    if (slot == NULL_SLOT)
+        return "it has no slot to wear that in";
+
+    if (Item* pOld = pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+    {
+        ItemPosCountVec dest;
+        uint8 bagSlot = 0;
+        if (pPlayer->CanStoreItem(NULL_BAG, NULL_SLOT, dest, pOld, bagSlot, false) != EQUIP_ERR_OK)
+            return "there is no bag room for what it wears there now";
+
+        pPlayer->RemoveItem(INVENTORY_SLOT_BAG_0, slot, true);
+        pPlayer->StoreItem(dest, pOld, true);
+    }
+
+    uint16 dest = 0;
+    InventoryResult const result = pPlayer->CanEquipNewItem(slot, dest, itemId, false);
+    if (result != EQUIP_ERR_OK)
+        return "it cannot wear that (inventory result " + std::to_string(uint32(result)) + ")";
+
+    if (!pPlayer->EquipNewItem(dest, itemId, true))
+        return "equipping it failed";
+
+    pPlayer->SaveToDB();
+    return std::string();
+}
+
+// .raidguild outfit [name] [reset] [top]
+// .raidguild outfit <name> item <entry>
+// .raidguild outfit [name] restock
+//
+// The second form puts that one item on the member instead of filling gaps, for a pick the
+// optimiser would not make by itself: a main hand to go with a held off-hand just won.
+//
+// The third refills consumables and nothing else: whatever the member is missing, then health and
+// mana potions up to a full stack. Summon does this once and a long run spends it, so this is the
+// way back without dismissing and re-summoning. It is allowed in combat, unlike a refit.
+
 // Dresses summoned members for their level. White gear comes off, every empty slot is filled with
 // the best item in the level band for the member's spec, and every empty bag slot gets a bag.
 // Anything better than white stays where it is, so this only ever fills gaps and is safe to run on
 // a member that has earned gear.
+//
+// `reset` takes everything worn off first, whatever its quality, and destroys it rather than
+// bagging it: kept in a bag, a second copy of a ring would simply be put back on by the optimiser
+// afterwards. That is for a member whose gear was chosen by older, worse rules. Bags are untouched.
+//
+// At max level the default is the pre-raid set: blue at most, item level 64 at most, which is the
+// five man dungeon blues. Anything above that is `top`.
+//
+// `top` dresses as the best geared character of the level rather than a typical one, for the member
+// the raid leans on: the best piece in each slot, blue wherever there is one, and item level up to
+// the band above. Not remembered, so a later reset of that member has to say it again.
 bool ChatHandler::HandleRaidGuildOutfitCommand(char* args)
 {
     std::string only;
-    if (char* nameStr = ExtractArg(&args))
+    bool reset = false;
+    bool topTier = false;
+    bool restock = false;
+    uint32 chosenItem = 0;
+    for (char* arg = ExtractArg(&args); arg; arg = ExtractArg(&args))
     {
-        only = nameStr;
+        if (strcmp(arg, "reset") == 0)
+        {
+            reset = true;
+            continue;
+        }
+
+        if (strcmp(arg, "restock") == 0)
+        {
+            restock = true;
+            continue;
+        }
+
+        if (strcmp(arg, "item") == 0)
+        {
+            char* idStr = ExtractArg(&args);
+            chosenItem = idStr ? uint32(atoi(idStr)) : 0;
+            if (!chosenItem)
+            {
+                SendSysMessage("Syntax: .raidguild outfit <name> item <entry>");
+                SetSentErrorMessage(true);
+                return false;
+            }
+            continue;
+        }
+
+        if (strcmp(arg, "top") == 0)
+        {
+            topTier = true;
+            continue;
+        }
+
+        only = arg;
         normalizePlayerName(only);
 
         if (!sRaidGuildMgr.FindMember(only))
@@ -662,15 +876,35 @@ bool ChatHandler::HandleRaidGuildOutfitCommand(char* args)
         }
     }
 
-    auto countEmpty = [](Player* pPlayer)
+    if (chosenItem)
     {
-        uint32 empty = 0;
-        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-            if (slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD &&
-                !pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-                empty++;
-        return empty;
-    };
+        RaidGuildMember const* pMember = only.empty() ? nullptr : sRaidGuildMgr.FindMember(only);
+        Player* pPlayer = pMember ? sRaidGuildMgr.FindSummonedMember(*pMember) : nullptr;
+        if (!pPlayer || !pPlayer->IsInWorld())
+        {
+            SendSysMessage("RaidGuild: name a summoned member to put the item on.");
+            SetSentErrorMessage(true);
+            return false;
+        }
+
+        if (pPlayer->IsInCombat())
+        {
+            PSendSysMessage("RaidGuild: '%s' is in combat.", only.c_str());
+            SetSentErrorMessage(true);
+            return false;
+        }
+
+        std::string const error = EquipChosenItem(pPlayer, chosenItem);
+        if (!error.empty())
+        {
+            PSendSysMessage("RaidGuild: cannot put %u on '%s', %s.", chosenItem, only.c_str(), error.c_str());
+            SetSentErrorMessage(true);
+            return false;
+        }
+
+        PSendSysMessage("outfit name=%s item=%u equipped=1", only.c_str(), chosenItem);
+        return true;
+    }
 
     uint32 outfitted = 0;
     uint32 skipped = 0;
@@ -687,6 +921,25 @@ bool ChatHandler::HandleRaidGuildOutfitCommand(char* args)
             if (!only.empty())
                 PSendSysMessage("RaidGuild: '%s' is not in the world.", member.name.c_str());
             skipped++;
+            continue;
+        }
+
+        // Restock puts consumables in the bags and touches nothing worn, so unlike a refit it
+        // is fine mid-run: the moment a healer runs dry is the moment it is wanted. The bags are
+        // also all it needs, so it does not ask for stat weights.
+        if (restock)
+        {
+            pAI->StockProvisionConsumables();
+
+            uint32 const level = pPlayer->GetLevel();
+            uint32 const health = TopUpPotion(pPlayer, GetBotHealthPotion(level), CB_POTION_STACK_SIZE);
+            uint32 const mana = pPlayer->GetPowerType() == POWER_MANA ?
+                TopUpPotion(pPlayer, GetBotManaPotion(level), CB_POTION_STACK_SIZE) : 0;
+            uint32 const fire = TopUpPotion(pPlayer, GetBotFireProtectionPotion(level), CB_POTION_STACK_SIZE);
+
+            PSendSysMessage("outfit name=%s level=%u restocked=1 mana=%u health=%u fire=%u",
+                member.name.c_str(), level, mana, health, fire);
+            outfitted++;
             continue;
         }
 
@@ -707,42 +960,10 @@ bool ChatHandler::HandleRaidGuildOutfitCommand(char* args)
             continue;
         }
 
-        uint32 cleared = 0;
-        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-        {
-            if (slot == EQUIPMENT_SLOT_BODY || slot == EQUIPMENT_SLOT_TABARD)
-                continue;
-
-            Item* pItem = pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-            if (!pItem || pItem->GetProto()->Quality > ITEM_QUALITY_NORMAL)
-                continue;
-
-            pPlayer->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
-            cleared++;
-        }
-
-        uint32 const emptyBefore = countEmpty(pPlayer);
-        pAI->EquipRandomGearInEmptySlots(pWeights);
-
-        // A member keeps what it wins, so it needs room to carry it: a full backpack sends the
-        // next win to the mailbox, which a bot never opens.
-        uint32 bags = 0;
-        for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
-        {
-            if (pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, bag))
-                continue;
-
-            uint16 dest = 0;
-            if (pPlayer->CanEquipNewItem(bag, dest, RAIDGUILD_BAG_ENTRY, false) == EQUIP_ERR_OK &&
-                pPlayer->EquipNewItem(dest, RAIDGUILD_BAG_ENTRY, true))
-                bags++;
-        }
-
-        pAI->EquipOrUseNewItem();
-        uint32 const emptyAfter = countEmpty(pPlayer);
-
+        RaidGuildOutfitResult const result = OutfitBotForLevel(pPlayer, pAI, reset, topTier);
         PSendSysMessage("outfit name=%s level=%u cleared=%u filled=%u empty=%u bags=%u",
-            member.name.c_str(), pPlayer->GetLevel(), cleared, emptyBefore - emptyAfter, emptyAfter, bags);
+            member.name.c_str(), pPlayer->GetLevel(), result.cleared, result.filled, result.empty,
+            result.bags);
         outfitted++;
     }
 

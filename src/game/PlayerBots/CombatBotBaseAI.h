@@ -104,6 +104,18 @@ static constexpr float CB_HEAL_CRITICAL_CAP_PERCENT = 50.0f;
 // into a tank at fifty five percent.
 static constexpr float CB_HEAL_RATION_DYING_PERCENT = 25.0f;
 
+// The opening of a pull, during which a healer leaves everyone but the tank alone until the tank
+// leads its threat. Healing threat lands on every creature fighting the member healed, and on a
+// fresh pull the tank has nothing on most of them yet: the Rage Talon Captain's pack in Blackrock
+// Spire wiped the group twice that way, the leader pulling at range and taking a Fire Blast, two
+// heals on him a second before the pack reached the tank, and the healers holding five of the six
+// mobs within two seconds of their arrival. The window bounds a mob the tank never reaches; the
+// health floor is where the member is in more danger than the healer.
+static constexpr time_t CB_HEAL_OPENING_WINDOW_SECONDS = 10;
+static constexpr uint32 CB_CONSUMABLE_RETRY_MS = 20000;
+static constexpr float CB_HEAL_OPENING_DANGER_PERCENT = 45.0f;
+static constexpr float CB_HEAL_OPENING_THREAT_MARGIN = 250.0f;
+
 // The ceiling on any in-combat heal, whatever the caller asked for.
 //
 // This is the one that mattered most. Of 947 heals cast across a run, 555 landed on somebody
@@ -292,7 +304,10 @@ public:
     // With weights, each slot takes the best scoring item in the level band rather than a random
     // one, and PvP gear is left out. That is the form a roster member is outfitted with: it keeps
     // what it is given, so its kit should be chosen rather than drawn.
-    void EquipRandomGearInEmptySlots(StatWeights const* pBestFor = nullptr);
+    // topTier dresses a member the raid leans on, a main tank, as the best geared character of
+    // its level rather than a typical one: blues in every slot it can find one, and item level up
+    // to the level band above its own. Only meaningful with pBestFor.
+    void EquipRandomGearInEmptySlots(StatWeights const* pBestFor = nullptr, bool topTier = false);
     ItemPrototype const* SelectWeaponForSlot(std::vector<ItemPrototype const*> const& candidates,
                                              uint8 slot) const;
     void AutoEquipGear(uint32 option);
@@ -306,9 +321,24 @@ public:
     void LearnRoguePoisons();
 
     // Drink a health or mana potion mid fight. True when one went down, so the caller spends the
-    // tick on it.
-    bool TryUseRestorePotion();
+    // tick on it. The thresholds are the bars below which each kind is drunk.
+    bool TryUseRestorePotion(float healthPercent = CB_POTION_HEALTH_PERCENT,
+                             float manaPercent = CB_POTION_MANA_PERCENT);
+    // Greater Fire Protection. True when one was drunk, so the caller spends the tick on it.
+    // Shares the restore potions' cooldown, and does nothing while that absorb is already up.
+    bool TryUseFireProtectionPotion();
     bool UseProvisionConsumables();
+    // When each consumable was last used, since a refused use cannot be told from a good one.
+    std::map<uint32, uint32> m_consumableTriedAt;
+
+    // Healthstone, mana gem or rune mid fight. All three share one three minute cooldown that is
+    // separate from the potions', so this is a second restore per fight rather than a choice
+    // against the potion.
+    bool TryUseRecoveryStone();
+    Item* FindCarriedHealthstone() const;
+    // Uses a carried item on a target the way a player clicks it. False when it is missing or not
+    // ready, so the caller can fall through.
+    bool UseCarriedItemOn(uint32 itemId, Unit* pTarget);
 
     // Starting a heal before anybody needs it, and throwing it away if nobody comes to need it.
     bool BeginSpeculativeHeal();
@@ -335,6 +365,9 @@ public:
     Player* SelectBuffTarget(SpellEntry const* pSpellEntry) const;
     Player* SelectBuffTarget(SpellEntry const* pSingleSpellEntry, SpellEntry const* pGroupSpellEntry, SpellEntry const*& pSelectedSpellEntry) const;
     Player* SelectDispelTarget(SpellEntry const* pSpellEntry) const;
+    // A group member a creature has charmed in a way this hostile dispel takes off.
+    Player* SelectDominatedMember(SpellEntry const* pSpellEntry) const;
+    static bool IsFreeablyDominatedPlayer(Unit const* pUnit);
     bool IsWorthDispelling(Unit const* pTarget, SpellEntry const* pSpellEntry) const;
     bool IsValidBuffTarget(Unit const* pTarget, SpellEntry const* pSpellEntry) const;
     bool IsValidHealTarget(Unit const* pTarget, float healthPercent = 100.0f) const;
@@ -342,9 +375,15 @@ public:
     float GetManaAdjustedHealPercent(float requestedPercent) const;
     bool IsRationingHealsForTank() const;
     bool IsRationedOutOfHeals(Player const* pMember) const;
+    Player* GetHealerThreatTank(Player const* pExcept) const;
+    bool TankLacksThreatLeadOn(Unit* pEnemy, Player* pTank) const;
+    bool IsHeldForTankThreat(Player const* pMember) const;
     bool IsAlreadyHealing(ObjectGuid guid) const;
     bool IsAttackableHostileTarget(Unit const* pTarget) const;
     bool IsProtectedByCrowdControl(Unit const* pTarget) const;
+    // Control the instance asked for that the engine does not count as breakable: a Fear breaks
+    // on damage through a proc rather than an interrupt flag. False without dungeon tactics.
+    virtual bool IsHeldByTactics(Unit const* /*pTarget*/) const { return false; }
     bool IsValidHostileTarget(Unit const* pTarget) const;
     bool IsValidDispelTarget(Unit const* pTarget, SpellEntry const* pSpellEntry) const;
     bool FindAndPreHealTarget();
@@ -352,6 +391,13 @@ public:
     bool HealInjuredTarget(Unit* pTarget);
     bool HealInjuredTargetDirect(Unit* pTarget);
     bool HealInjuredTargetPeriodic(Unit* pTarget);
+    // What a heal would actually restore when cast by this bot, spell power and talents included,
+    // summed over every tick for a heal over time.
+    int32 EstimateHealAmount(Unit const* pTarget, SpellEntry const* pSpellEntry) const;
+    // Prayer of Healing, Chain Heal or Tranquility, when the damage is spread over enough of the
+    // group that one cast beats several single-target ones.
+    bool TryGroupHeal();
+    Unit* SelectChainHealTarget(uint32& injuredNeighbours) const;
     template <class T>
     SpellEntry const* SelectMostEfficientHealingSpell(Unit const* pTarget, std::set<SpellEntry const*, T>& spellList) const;
     template <class T>
@@ -400,12 +446,26 @@ public:
     // has no dungeon to have tactics for, is unaffected.
     virtual float GetTacticalStandoff(Unit const* /*pTarget*/) const { return 0.0f; }
 
+    // Where melee stands, as an angle added to the victim's facing. Pi is directly behind, which
+    // is right for Backstab and wrong for a tail swipe: Onyxia's rear is the ability that kills
+    // the people standing there. The default stays behind. A fight that cannot use the rear
+    // overrides it.
+    virtual float GetMeleeChaseAngle(Unit const* /*pVictim*/) const { return M_PI_F; }
+
+    // When the preferred angle would wake another pack, stand in front instead. Onyxia's front
+    // is the breath, so that fallback is refused and the flank is kept.
+    virtual bool MeleeFallsBackToFront(Unit const* /*pVictim*/) const { return true; }
+
     // Whether the bot is standing on ground its instance says to hold, and this destination would
     // take it off. False everywhere there is no such ground, which is almost everywhere.
     //
     // A hook for the same reason GetTacticalStandoff is one: the tactics table is a party bot's
     // business and these movement helpers are shared with the battleground bots.
     virtual bool WouldLeaveHeldGround(float /*x*/, float /*y*/, float /*z*/) const { return false; }
+
+    // Whether chasing this victim would pull the bot out of a stack it has been told to hold on its
+    // leader. Refused silently, unlike held ground, because in a stack it is asked every tick.
+    virtual bool RefusesChaseFromStack(Unit const* /*pVictim*/) const { return false; }
 
     // Creature entries this bot will close on even though waking them is a pull, because the
     // instance it is standing in says they have to die. Nothing by default; see PartyBotAI.
@@ -509,8 +569,12 @@ public:
     bool WouldSpellPullExtraEnemies(Unit const* pTarget, SpellEntry const* pSpellEntry) const;
 
     bool WouldFearPullExtraEnemies() const;
-    bool SummonShamanTotems();
+    // utilityOnly is the pre-pull form: no damage totem, no reactive swap, nothing short lived.
+    bool SummonShamanTotems(bool utilityOnly = false);
     bool IsBreakableCrowdControlInRange(float radius, Unit const* pAround = nullptr) const;
+    // An enemy the encounter needs alive and loose, which area damage has to avoid as it would a
+    // sheep. Only the party AI knows the dungeon's tactics.
+    virtual bool IsKeptFromAreaDamage(Unit const* /*pEnemy*/) const { return false; }
 
     // How much further from the target than the tank a bot has to be before it stops waiting. A
     // body length or so: enough that two bots walking in together do not both read as ahead, small
@@ -526,12 +590,74 @@ public:
 
     bool IsAheadOfTankOnPull(Unit const* pVictim) const;
 
-    // Who a totem dropped right now would actually reach.
+    // Which party this shaman is dropping totems for. A totem reaches its owner's subgroup and
+    // nobody else, so the choice is about that subgroup, not about whoever happens to be standing
+    // inside the pulse this tick.
+    enum TotemPartyKind : uint8
+    {
+        TOTEM_PARTY_SOLO = 0,
+        TOTEM_PARTY_TANK,
+        TOTEM_PARTY_MELEE,
+        TOTEM_PARTY_HEALER,
+        TOTEM_PARTY_CASTER,
+    };
+
+    // Who a totem dropped for this party is for.
+    //
+    // The beneficiary counts leave the shaman out, and they count the whole subgroup, not only
+    // the members inside 20 yards. It is always a mana user and an enhancement shaman is always
+    // melee, so counting it made "is there anyone for this totem" true in every group; what the
+    // shaman itself gets is carried separately in the two self fields. A tank standing at her
+    // head while this shaman is still on the flank is still the tank this party exists for.
+    //
+    // The pulse counts (fear, poison, disease) stay inside the aura radius, because a cleanse
+    // that cannot reach the debuff does nothing.
     struct TotemAudience
     {
+        // Everyone in the subgroup, the shaman included.
         uint32 members = 0;
+        // Others who hit things in melee, feral druids included: Strength of Earth, Grace of Air,
+        // Flametongue.
         uint32 melee = 0;
+        // Of those, the ones swinging a weapon. Windfury does nothing in cat or bear form.
+        uint32 weaponMelee = 0;
+        // Melee that is not a tank, which is what Strength of Earth is weighed against Stoneskin on.
+        uint32 meleeDps = 0;
         uint32 manaUsers = 0;
+        // Tanks in the subgroup, the shaman included, being hit or about to be.
+        uint32 tanksHit = 0;
+        bool selfMelee = false;
+        // The shaman's own mana is short enough that Mana Spring is worth it for itself alone.
+        bool selfWantsMana = false;
+        // Members inside the pulse under something a totem would clear: Tremor for fear, charm
+        // and sleep, the cleansing totems for poison and disease. Everyone, the shaman included.
+        uint32 tremorable = 0;
+        uint32 poisoned = 0;
+        uint32 diseased = 0;
+        TotemPartyKind party = TOTEM_PARTY_SOLO;
+        // This subgroup contains the raid's main tank. See GetGroupMainTank.
+        bool mainTankInParty = false;
+    };
+
+    // What the bosses fighting nearby want from a shaman, split by who has to stand in it.
+    // `raid` goes to every party. `tank` is the main tank's party, and any other party already
+    // standing in that mechanic. Tremor is split the same way.
+    struct FightTotemWants
+    {
+        uint8 raid = 0;
+        uint8 tank = 0;
+        bool raidTremor = false;
+        bool tankTremor = false;
+        // A member of this shaman's own subgroup is in the tank's mechanic (beside the tank, in
+        // the breath, or inside a short roar).
+        bool exposed = false;
+
+        uint8 For(bool tankParty, bool& tremor) const
+        {
+            bool const takeTank = tankParty || exposed;
+            tremor = raidTremor || (takeTank && tankTremor);
+            return uint8(raid | (takeTank ? tank : uint8(0)));
+        }
     };
     CombatBotRoles GetEffectiveRole(Player const* pTarget) const;
 
@@ -542,10 +668,38 @@ public:
     // Healing already in flight at this unit from anywhere in the group, this bot included.
     int32 GetIncomingHeals(Unit const* pTarget) const;
     TotemAudience SurveyTotemAudience() const;
-    SpellEntry const* SelectTotemForSlot(TotemSlot slot) const;
+    SpellEntry const* SelectTotemForSlot(TotemSlot slot, bool utilityOnly = false) const;
     bool IsTotemSpellCoveredByAnotherShaman(TotemSlot slot, SpellEntry const* pSpellEntry) const;
+    // DungeonTotemWant bits from the boss tactics of whatever is fighting near the shaman,
+    // split into raid mechanics and the tank party's job.
+    FightTotemWants GetFightTotemWants() const;
+    // GetFightTotemWants filtered to this shaman's own party.
+    uint8 MyFightTotemWants(bool& wantsTremor) const;
+    // Whether this player has this totem or another rank of it. Used so two shamans in one party
+    // split a slot instead of both laying the same totem.
+    bool ShamanKnowsTotem(Player const* pShaman, SpellEntry const* pSpell) const;
+    SpellEntry const* AssignTotemChoice(TotemSlot slot, SpellEntry const* const* choices, uint32 count) const;
+    // A totem only worth its slot while something calls for it, and so one to take back down once
+    // nothing does: Tremor, the cleansing totems, a boss's resistance totem.
+    bool IsReactiveTotem(SpellEntry const* pSpellEntry, uint8 fightWants) const;
+    // Replaces a standing totem when the group needs a different one right now: Tremor for a
+    // feared or charmed member, a cleansing totem for poison or disease on several, the
+    // resistance a boss calls for.
+    bool SwapInReactiveTotem();
+    // And back again, once whatever called for it has passed.
+    bool RestoreAfterReactiveTotem(bool utilityOnly);
+    // Takes up a totem the group has walked away from, so the empty slot is laid again here.
+    bool PickUpStrandedTotems();
+    // Average mana of the mana users in the shaman's party within totem reach, the shaman included.
+    float GetPartyManaPercent(uint32* pCount = nullptr) const;
+    uint32 CountEngagedEnemiesNear(Unit const* pCenter, float radius) const;
     SpellEntry const* SelectBlessingForTarget(Player const* pTarget) const;
+    bool HasOwnBlessingOn(Unit const* pTarget) const;
     Player* SelectBlessingTarget(SpellEntry const*& pSelectedSpellEntry) const;
+    // One cast of the party spell when several people in a subgroup are short, and the
+    // top single-target rank when the party spell cannot be cast. False when nobody
+    // in range still needs either.
+    bool TryCastPartyBuff(SpellEntry const* pSingle, SpellEntry const* pGroup);
     SpellCastResult CastWeaponBuff(SpellEntry const* pSpellEntry, EquipmentSlots slot);
     bool UseTrinketEffects(bool onlyToBreakCC = false);
     bool UseItemEffect(Item* pItem, bool onlyToBreakCC = false);
@@ -728,7 +882,15 @@ public:
         SpellEntry const* pPoisonCleansing;
         SpellEntry const* pDiseaseCleansing;
         SpellEntry const* pFireResistance;
+        SpellEntry const* pGrounding;
     } m_totems = {};
+
+    // Per totem slot. When this bot last put a totem down there, which is what keeps a chase from
+    // picking totems up and laying them again on every stop; and whether the totem standing there
+    // was a reactive swap, with when the reason for it was last seen, so it can be swapped back.
+    uint32 m_totemDroppedAt[TOTEM_SLOT_AIR + 1] = {};
+    bool m_totemSwappedIn[TOTEM_SLOT_AIR + 1] = {};
+    uint32 m_totemReasonSeenAt[TOTEM_SLOT_AIR + 1] = {};
     struct
     {
         SpellEntry const* pMight;
@@ -736,6 +898,7 @@ public:
         SpellEntry const* pKings;
         SpellEntry const* pSanctuary;
         SpellEntry const* pLight;
+        SpellEntry const* pSalvation;
     } m_blessings = {};
 
     std::vector<SpellEntry const*> m_spellListTaunt;
@@ -745,7 +908,7 @@ public:
     {
         struct
         {
-            SpellEntry const* spells[45];
+            SpellEntry const* spells[50];
         } raw;
         struct
         {
@@ -769,6 +932,11 @@ public:
             SpellEntry const* pHolyWrath;
             SpellEntry const* pTurnEvil;
             SpellEntry const* pHolyShield;
+            // The seals cast for the judgement they leave on the target rather than for their
+            // own effect. pSeal stays the damage seal.
+            SpellEntry const* pSealOfWisdom;
+            SpellEntry const* pSealOfLight;
+            SpellEntry const* pSealOfTheCrusader;
         } paladin;
         struct
         {
@@ -790,6 +958,8 @@ public:
             SpellEntry const* pWaterTotem;
             SpellEntry const* pManaTideTotem;
             SpellEntry const* pWeaponBuff;
+            SpellEntry const* pChainHeal;
+            SpellEntry const* pNaturesSwiftness;
         } shaman;
         struct
         {
@@ -810,6 +980,9 @@ public:
             SpellEntry const* pFreezingTrap;
             SpellEntry const* pScareBeast;
             SpellEntry const* pVolley;
+            SpellEntry const* pRapidFire;
+            SpellEntry const* pTrueshotAura;
+            SpellEntry const* pTranquilizingShot;
         } hunter;
         struct
         {
@@ -838,6 +1011,9 @@ public:
             SpellEntry const* pFlamestrike;
             SpellEntry const* pBlastWave;
             SpellEntry const* pCombustion;
+            SpellEntry const* pColdSnap;
+            SpellEntry const* pConjureManaGem;
+            SpellEntry const* pFireWard;
         } mage;
         struct
         {
@@ -866,6 +1042,11 @@ public:
             SpellEntry const* pFade;
             SpellEntry const* pShackleUndead;
             SpellEntry const* pSmite;
+            SpellEntry const* pPrayerOfHealing;
+            SpellEntry const* pPowerInfusion;
+            SpellEntry const* pFearWard;
+            SpellEntry const* pCureDisease;
+            SpellEntry const* pDesperatePrayer;
         } priest;
         struct
         {
@@ -894,6 +1075,11 @@ public:
             SpellEntry const* pCurseofTongues;
             SpellEntry const* pCurseofExhaustion;
             SpellEntry const* pLifeTap;
+            SpellEntry const* pHellfire;
+            SpellEntry const* pDarkPact;
+            SpellEntry const* pDrainSoul;
+            SpellEntry const* pCreateHealthstone;
+            SpellEntry const* pCreateSoulstone;
         } warlock;
         struct
         {
@@ -919,6 +1105,7 @@ public:
             SpellEntry const* pDisarm;
             SpellEntry const* pWhirlwind;
             SpellEntry const* pBattleShout;
+            SpellEntry const* pChallengingShout;
             SpellEntry const* pDemoralizingShout;
             SpellEntry const* pHamstring;
             SpellEntry const* pThunderClap;
@@ -963,6 +1150,7 @@ public:
             SpellEntry const* pSprint;
             SpellEntry const* pMainHandPoison;
             SpellEntry const* pOffHandPoison;
+            SpellEntry const* pFeint;
         } rogue;
         struct
         {
@@ -1013,6 +1201,7 @@ public:
             SpellEntry const* pMaul;
             SpellEntry const* pBash;
             SpellEntry const* pFeralCharge;
+            SpellEntry const* pTranquility;
         } druid;
     } m_spells;
 
@@ -1028,6 +1217,10 @@ public:
     mutable time_t m_lastPullLog = 0;
     mutable time_t m_lastFearLog = 0;
     mutable time_t m_lastSpellPullLog = 0;
+    // Last SummonPetIfNeeded cast that left no living pet. A dead hunter pet, and a load the
+    // server will refuse, are still true on the next tick, and Call Pet plays its whistle
+    // before that failure comes back.
+    time_t m_lastFailedPetSummon = 0;
     // When each ally was last dispelled by this bot. Bounded by party size, and written from a
     // const selector, hence mutable.
     mutable std::map<ObjectGuid, time_t> m_lastDispel;
@@ -1036,6 +1229,10 @@ public:
     // class rotation reaches for and which is defined on this class, can decline. A battleground bot
     // never sets it.
     bool m_holdPosition = false;
+    // Set by an encounter that places every bot itself (Onyxia): chases and the generic
+    // repositioning walks stand down while it is on. Recomputed every tick by that encounter.
+    bool m_encounterPinned = false;
+    bool IsMovementPinned() const { return m_holdPosition || m_encounterPinned; }
     bool m_equipCheckPending = false;
     uint8 m_visualHonorRank = 0;
     CombatBotRoles m_role = ROLE_INVALID;

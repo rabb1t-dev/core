@@ -33,7 +33,8 @@ enum eEmperor
 
     SPELL_HANDOFTHAURISSAN      = 17492,
     SPELL_AVATAROFFLAME         = 15636,
-    SPELL_IRONFOE               = 15642
+    SPELL_IRONFOE               = 15642,
+    SPELL_MOIRA_HEAL            = 15586
 };
 
 struct boss_emperor_dagran_thaurissanAI : public ScriptedAI
@@ -84,6 +85,15 @@ struct boss_emperor_dagran_thaurissanAI : public ScriptedAI
     void KilledUnit(Unit* pVictim) override
     {
         DoScriptText(SAY_SLAY, m_creature);
+    }
+
+    // The other half of Moira's moiraheal line: began counts her casts, this counts the ones that
+    // got through, so an interrupt that reported success and was not is visible.
+    void SpellHit(SpellCaster* /*pCaster*/, SpellEntry const* pSpell) override
+    {
+        if (pSpell->Id == SPELL_MOIRA_HEAL && sWorld.getConfig(CONFIG_BOOL_PARTY_BOT_COMBAT_LOG))
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] moiraheal landed emperor=%.0f%%",
+                     m_creature->GetHealthPercent());
     }
 
     void UpdateAI(uint32 const uiDiff) override
@@ -215,7 +225,14 @@ struct boss_moira_bronzebeardAI : public ScriptedAI
             if (Creature* pEmperor = m_pInstance->instance->GetCreature(m_pInstance->GetData64(DATA_EMPEROR)))
             {
                 if (pEmperor->IsAlive() && pEmperor->GetHealthPercent() != 100.0f)
-                    DoCastSpellIfCan(pEmperor, SPELL_HEAL);
+                {
+                    SpellCastResult const result = DoCastSpellIfCan(pEmperor, SPELL_HEAL);
+                    if (sWorld.getConfig(CONFIG_BOOL_PARTY_BOT_COMBAT_LOG))
+                        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                                 "[BotCombat] moiraheal began=%u result=%u emperor=%.0f%% dist=%.1f",
+                                 uint32(result == SPELL_CAST_OK), uint32(result),
+                                 pEmperor->GetHealthPercent(), m_creature->GetDistance(pEmperor));
+                }
             }
 
             m_uiHeal_Timer = 10000;

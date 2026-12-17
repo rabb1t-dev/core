@@ -18,6 +18,9 @@
 #include "Language.h"
 #include "Utilities/Random.h"
 #include "Spell.h"
+#include "MotionMaster.h"
+#include <algorithm>
+#include <mutex>
 
 INSTANTIATE_SINGLETON_1(PlayerBotMgr);
 
@@ -1402,8 +1405,15 @@ bool ChatHandler::HandlePartyBotAttackStartCommand(char* args)
                         // This is the movement exemption only, and it expires when the mob enters
                         // combat because that is when the bot no longer needs it. What the group is
                         // to kill is a separate, longer lived instruction, set below.
-                        pMember->SetAttackOrders(pTarget->GetObjectGuid());
                         pAI->SetGroupAttackOrder(pTarget->GetObjectGuid());
+
+                        // The kill target is the damage dealers'; a tank holding a boss the
+                        // instance wants held stays on it, as does one holding an add while
+                        // another tank has the ordered mob.
+                        if (pAI->KeepsBossOverOrder(pTarget) || pAI->KeepsHeldMobOverOrder(pTarget))
+                            continue;
+
+                        pMember->SetAttackOrders(pTarget->GetObjectGuid());
                         pAI->AttackStart(pTarget);
                     }
                 }
@@ -1957,14 +1967,97 @@ static bool IsWorthCopyingToPartyBots(GameObject const* pGo)
     return true;
 }
 
+// Make up the numbers on a summoning ritual the player has just started.
+//
+// Blackrock Spire's altar is the case: the Blackrock Altar (175706) is a world-spawned ritual
+// needing three participants, and its spell is what starts Pyroguard Emberseer's event. A player
+// with bots has nobody else to click it, so the encounter could not be started at all. The
+// player's click is taken as the instruction, and the nearest bots join until the count is met.
+//
+// Only an ownerless ritual. One a player created -- Ritual of Summoning, Ritual of Doom -- has its
+// own rules about who may join, and a bot joining a Ritual of Doom is a bot volunteering to be the
+// one it kills.
+static void PartyBotsJoinSummoningRitual(Player* pUser, GameObject* pGo, Group* pGroup)
+{
+    GameObjectInfo const* pInfo = pGo->GetGOInfo();
+    if (!pInfo || pGo->GetOwnerGuid() || !pInfo->summoningRitual.reqParticipants)
+        return;
+
+    // Deliberately wider than for a shrine. Everybody is standing round the altar rather than
+    // queued at a button, and the nearest bots are the ones taken.
+    float const range = INTERACTION_DISTANCE * 6.0f;
+
+    std::vector<std::pair<float, Player*>> candidates;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || pMember == pUser || !pMember->IsInWorld() || !pMember->IsAlive())
+            continue;
+
+        if (pMember->GetMap() != pGo->GetMap() || !pMember->IsWithinDist(pGo, range))
+            continue;
+
+        if (pMember->IsInCombat() || pGo->HasUniqueUser(pMember))
+            continue;
+
+        if (!dynamic_cast<PartyBotAI*>(pMember->AI()))
+            continue;
+
+        candidates.emplace_back(pMember->GetDistance(pGo), pMember);
+    }
+
+    std::sort(candidates.begin(), candidates.end(),
+              [](std::pair<float, Player*> const& a, std::pair<float, Player*> const& b)
+              {
+                  return a.first < b.first;
+              });
+
+    uint32 joined = 0;
+    for (auto const& candidate : candidates)
+    {
+        if (pGo->GetUniqueUseCount() >= pInfo->summoningRitual.reqParticipants)
+            break;
+        ++joined;
+
+        Player* pMember = candidate.second;
+
+        // Standing still and doing nothing else, which is what the channel it is about to start
+        // requires: the visual is broken by movement, and the ritual's own spell is cancelled if
+        // a participant drops out before it completes.
+        pMember->InterruptNonMeleeSpells(false);
+        if (!pMember->IsStopped())
+            pMember->StopMoving();
+        pMember->GetMotionMaster()->Clear(false, true);
+        pMember->GetMotionMaster()->MoveIdle();
+        pMember->SetFacingToObject(pGo);
+
+        pGo->Use(pMember);
+    }
+
+    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+             "[BotCombat] ritual leader='%s' go=%u joined=%u of %u candidates, users now %u of %u, "
+             "spell %u",
+             pUser->GetName(), pGo->GetEntry(), joined, uint32(candidates.size()),
+             pGo->GetUniqueUseCount(), pInfo->summoningRitual.reqParticipants,
+             pInfo->summoningRitual.spellId);
+}
+
 void PartyBotsCopyGameObjectUse(Player* pUser, GameObject* pGo)
 {
-    if (!pUser || !pGo || pUser->IsBot())
+    // Party bots never start a copy themselves. Asked of the AI rather than IsBot, which is also
+    // true of a harness-driven leader standing in for the player.
+    if (!pUser || !pGo || dynamic_cast<PartyBotAI*>(pUser->AI()))
         return;
 
     Group* pGroup = pUser->GetGroup();
     if (!pGroup)
         return;
+
+    if (pGo->GetGoType() == GAMEOBJECT_TYPE_SUMMONING_RITUAL)
+    {
+        PartyBotsJoinSummoningRitual(pUser, pGo, pGroup);
+        return;
+    }
 
     if (!IsWorthCopyingToPartyBots(pGo))
         return;
@@ -2178,13 +2271,17 @@ static Player* FindGroupBot(Player* pCommander, std::string name)
 // and keyed by group id because that is what a party and a raid have in common. Nothing cleans this
 // up when a group breaks apart: a stale entry names a bot that is no longer a member, which the
 // lookup below already has to handle, and it is dropped the first time it is asked for.
+//
+// Guarded because maps update on a thread pool, so two groups on two maps reach this at once.
 static std::unordered_map<uint32 /*groupId*/, ObjectGuid> s_designatedPullers;
+static std::mutex s_designatedPullersLock;
 
 // The bot this group has been told to pull with, or nothing if the choice is still automatic. A
 // designation outlives the state of the bot it names, so all of it is checked again on the way out:
 // the bot can have left the group, logged out, or stopped being a bot since it was set.
 static Player* GetDesignatedPuller(Group* pGroup)
 {
+    std::lock_guard<std::mutex> guard(s_designatedPullersLock);
     auto itr = s_designatedPullers.find(pGroup->GetId());
     if (itr == s_designatedPullers.end())
         return nullptr;
@@ -2210,7 +2307,12 @@ static Player* SelectPuller(Group* pGroup, Player* pCommander)
 {
     Player* pHunter = nullptr;
     Player* pRangedPuller = nullptr;
+    Player* pRangedTank = nullptr;
     Player* pTank = nullptr;
+
+    // Among tanks, the main tank: the lowest guid, as every bot works it out. Group order gave
+    // Drakkisath to the second tank and left the main tank to pick up a guard.
+    auto const lower = [](Player* pA, Player* pB) { return !pB || pA->GetGUIDLow() < pB->GetGUIDLow(); };
 
     for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
     {
@@ -2225,7 +2327,11 @@ static Player* SelectPuller(Group* pGroup, Player* pCommander)
         if (pAI->GetRangedAttackSpellId())
         {
             if (pAI->m_role == ROLE_TANK)
-                return pMember;
+            {
+                if (lower(pMember, pRangedTank))
+                    pRangedTank = pMember;
+                continue;
+            }
 
             if (pMember->GetClass() == CLASS_HUNTER)
             {
@@ -2235,11 +2341,14 @@ static Player* SelectPuller(Group* pGroup, Player* pCommander)
             else if (!pRangedPuller)
                 pRangedPuller = pMember;
         }
-        else if (pAI->m_role == ROLE_TANK && !pTank)
+        else if (pAI->m_role == ROLE_TANK && lower(pMember, pTank))
         {
             pTank = pMember;
         }
     }
+
+    if (pRangedTank)
+        return pRangedTank;
 
     if (pHunter)
         return pHunter;
@@ -2401,7 +2510,10 @@ bool ChatHandler::HandlePartyBotSetPullerCommand(char* args)
 
         if (word == "none" || word == "clear" || word == "off" || word == "auto")
         {
-            s_designatedPullers.erase(pGroup->GetId());
+            {
+                std::lock_guard<std::mutex> guard(s_designatedPullersLock);
+                s_designatedPullers.erase(pGroup->GetId());
+            }
             SendSysMessage("Puller cleared; pull picks the best available bot again.");
             return true;
         }
@@ -2440,7 +2552,10 @@ bool ChatHandler::HandlePartyBotSetPullerCommand(char* args)
         }
     }
 
-    s_designatedPullers[pGroup->GetId()] = pPuller->GetObjectGuid();
+    {
+        std::lock_guard<std::mutex> guard(s_designatedPullersLock);
+        s_designatedPullers[pGroup->GetId()] = pPuller->GetObjectGuid();
+    }
 
     PartyBotAI* pPullerAI = GetPartyBotAI(pPuller);
     if (pPullerAI->GetRangedAttackSpellId())
@@ -2596,6 +2711,46 @@ bool ChatHandler::HandlePartyBotRemoveAllCommand(char* /*args*/)
     }
 
     PSendSysMessage("Removed %u party bot%s.", removed, removed == 1 ? "" : "s");
+    return true;
+}
+
+// Call the wipe: every party bot in the group still standing dies on the spot.
+//
+// For a fight the leader has already judged lost. Left alone, the bots fight it to the last man,
+// which is the slow way to the same wipe. Any self resurrection the death grants is declined, since
+// a soulstone or an Ankh spent here would only stand somebody back up inside the fight being
+// abandoned. From there the bots recover exactly as from any other wipe.
+bool ChatHandler::HandlePartyBotWipeCommand(char* /*args*/)
+{
+    Player* pPlayer = m_session ? m_session->GetPlayer() : nullptr;
+    if (!pPlayer)
+        return false;
+
+    Group* pGroup = pPlayer->GetGroup();
+    if (!pGroup)
+    {
+        SendSysMessage("You are not in a group.");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    uint32 killed = 0;
+
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || pMember == pPlayer || !pMember->AI() || !pMember->IsAlive())
+            continue;
+
+        if (!dynamic_cast<PartyBotAI*>(pMember->AI()))
+            continue;
+
+        pMember->DealDamage(pMember, pMember->GetHealth(), nullptr, DIRECT_DAMAGE, SPELL_SCHOOL_MASK_NORMAL, nullptr, false);
+        pMember->SetUInt32Value(PLAYER_SELF_RES_SPELL, 0);
+        ++killed;
+    }
+
+    PSendSysMessage("Wiped %u party bot%s.", killed, killed == 1 ? "" : "s");
     return true;
 }
 

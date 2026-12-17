@@ -16,7 +16,14 @@
 
 #include "DungeonTactics.h"
 #include "Creature.h"
+#include "GameObject.h"
+#include "Maps/GridNotifiers.h"
+#include "Maps/GridNotifiersImpl.h"
+#include "Maps/CellImpl.h"
 #include "SharedDefines.h"
+#include <algorithm>
+#include <cmath>
+#include <list>
 
 namespace
 {
@@ -294,7 +301,52 @@ enum MoltenCoreCreatures
 {
     NPC_FLAMEWAKER_PRIEST       = 11662,
     NPC_CORE_RAGER              = 11672,
+    NPC_MAGMADAR                = 11982,
+    NPC_GOLEMAGG                = 11988,
+    NPC_RAGNAROS                = 11502,
+    NPC_BARON_GEDDON            = 12056,
+    NPC_GARR                    = 12057,
+    NPC_SULFURON_HARBINGER      = 12098,
+    NPC_GEHENNAS                = 12259,
 };
+
+// The raids whose only entry so far is the totems their fights want. See GetTotemTactics.
+enum RaidTotemCreatures
+{
+    NPC_ONYXIA                  = 10184,
+    NPC_ONYXIAN_WHELP           = 11262,
+    NPC_ONYXIAN_WARDER          = 12129,
+
+    NPC_VAELASTRASZ             = 13020,
+    NPC_FIREMAW                 = 11983,
+    NPC_EBONROC                 = 14601,
+    NPC_FLAMEGOR                = 11981,
+
+    NPC_LORD_KRI                = 15511,
+    NPC_VISCIDUS                = 15299,
+    NPC_PRINCESS_HUHURAN        = 15509,
+    NPC_OURO                    = 15517,
+
+    NPC_GRAND_WIDOW_FAERLINA    = 15953,
+    NPC_MAEXXNA                 = 15952,
+    NPC_HEIGAN_THE_UNCLEAN      = 15936,
+    NPC_GROBBULUS               = 15931,
+    NPC_THADDIUS                = 15928,
+    NPC_THANE_KORTHAZZ          = 16064,
+    NPC_SAPPHIRON               = 15989,
+    NPC_KELTHUZAD               = 15990,
+};
+
+// A creature whose whole entry is the totems its fight wants: every positioning, control and
+// interrupt field left at the zero that means "leave it alone".
+DungeonCreatureTactic TotemTactic(uint32 creatureEntry, uint8 wantedTotems, bool wantsTremor = false)
+{
+    DungeonCreatureTactic tactic = {};
+    tactic.creatureEntry = creatureEntry;
+    tactic.wantsTremorTotem = wantsTremor;
+    tactic.wantedTotems = wantedTotems;
+    return tactic;
+}
 
 // Blackrock Depths.
 //
@@ -332,6 +384,249 @@ enum BlackrockDepthsSpells
 // Lord Roccor casts the same Ground Tremor (6524) as Atal'alarion, on a nine to fourteen second
 // repeat, so the same distance clears it.
 constexpr float BRD_GROUND_TREMOR_STANDOFF = ST_ATALALARION_STANDOFF;
+
+// Stratholme.
+//
+// Bosses enumerated from creature_template for map 329 and the event summons added by hand, since
+// half of them have no spawn row: Ramstein, Timmy, Balnazzar, The Unforgiven, the Black Guard
+// Sentries, Postmaster Malown, the Crimson Riflemen and the cadaver and scarab summons. Baron
+// Rivendare, Hearthsinger Forresten, Archivist Galford, Malor, Skul and Stonespine have no C++ at
+// all -- EventAI and spell lists only -- so a search of the script directory misses every one.
+//
+// Facts here read off the data rather than the guides:
+//
+//   Baron Rivendare carries Unholy Aura (17467) from spawn: 17466 every two seconds, a hundred and
+//   fifty shadow to everyone within radius index 10, thirty yards. That is seventy five a second
+//   on each member standing in it, and most of what drains a healer in this fight. Melee and a
+//   thirty yard caster cannot avoid it; a healer, at forty, can.
+//
+//   His Raise Dead (17473) is a twelve second periodic Death Pact (17471), a health leech of ten
+//   at multiplier two hundred whose only spell_script_target is Mindless Skeleton (11197): about
+//   two thousand health back per living skeleton, and the skeleton kills itself (EventAI
+//   1119701). Raise Dead is also what summons them: creature_spells_scripts 17473 casts 17475 to
+//   17480, one Mindless Skeleton at each of six fixed points round the wall of his room, on the
+//   fifteen second repeat of his spell list (104400). At health multiplier 0.11 they die to almost
+//   anything, and a shackled one is a skeleton kept alive to heal him, so they are intercepted by
+//   the damage dealers the moment they appear and never controlled. His Shadow
+//   Bolt lands on a random target and cannot be interrupted: his mechanic_immune_mask carries
+//   MECHANIC_INTERRUPT.
+//
+//   Crypt Scarabs (10577) despawn themselves on reaching five yards of their victim -- EventAI
+//   1057701, a repeatable range event with no condition. Nerub'enkan's four to eight at a time
+//   are a distraction that does no damage, which is why they are ignored below.
+//
+//   Grand Crusader Dathrohan becomes Balnazzar through UpdateEntry at forty percent, so the
+//   creature changes entry mid-fight, 10812 to 10813, with a full heal. Anything keyed to the boss
+//   needs both entries, and the two halves want different distances.
+//
+// What cannot go in this table, so the player has to drive it: the forty five minute Baron run
+// starts on the gauntlet gate; both rat traps drop their portcullises and spawn thirty plagued
+// critters when anybody or any pet steps within five and a half yards of them; the first
+// abomination pulled in the Slaughter Square closes the gauntlet portcullis behind the group and
+// walks one more abomination to the square's entrance every thirty five to forty five seconds; and
+// eleven Scarlet entries flee at fifteen percent, which nothing in the bots chases.
+enum StratholmeCreatures
+{
+    NPC_BROKEN_CADAVER           = 10383,
+    NPC_SKELETAL_GUARDIAN        = 10390,
+    NPC_THUZADIN_SHADOWCASTER    = 10398,
+    NPC_THUZADIN_NECROMANCER     = 10400,
+    NPC_VENOM_BELCHER            = 10417,
+    NPC_CRIMSON_CONJUROR         = 10419,
+    NPC_CRIMSON_INITIATE         = 10420,
+    NPC_CRIMSON_DEFENDER         = 10421,
+    NPC_CRIMSON_SORCERER         = 10422,
+    NPC_CRIMSON_PRIEST           = 10423,
+    NPC_CRIMSON_BATTLE_MAGE      = 10425,
+    NPC_CRIMSON_INQUISITOR       = 10426,
+    NPC_MAGISTRATE_BARTHILAS     = 10435,
+    NPC_BARONESS_ANASTARI        = 10436,
+    NPC_RAMSTEIN_THE_GORGER      = 10439,
+    NPC_BARON_RIVENDARE          = 10440,
+    NPC_SHRIEKING_BANSHEE        = 10463,
+    NPC_THE_UNFORGIVEN           = 10516,
+    NPC_CRYPT_SCARAB             = 10577,
+    NPC_ARCHIVIST_GALFORD        = 10811,
+    NPC_GRAND_CRUSADER_DATHROHAN = 10812,
+    NPC_BALNAZZAR                = 10813,
+    NPC_CANNON_MASTER_WILLEY     = 10997,
+    NPC_MALOR_THE_ZEALOUS        = 11032,
+    NPC_CRIMSON_RIFLEMAN         = 11054,
+    NPC_POSTMASTER_MALOWN        = 11143,
+    NPC_MINDLESS_SKELETON        = 11197,
+};
+
+// Outside the ten yard band, radius index 13: Anastari's Silence, Barthilas's Crowd Pummel,
+// Galford's Fire Nova, Malor's Ground Smash, The Unforgiven's Frost Nova, Malown's Wailing Dead,
+// and on the trash Arcane Explosion, Blast Wave and Frost Nova.
+constexpr float STRAT_TEN_YARD_AOE_STANDOFF = MARA_TEN_YARD_AOE_STANDOFF;
+
+// Outside radius index 9, twenty yards, with the same reasoning as ST_ATALALARION_STANDOFF: the
+// caster ladder falls back to twenty, fifteen and ten, all of which are inside.
+constexpr float STRAT_TWENTY_YARD_AOE_STANDOFF = ST_ATALALARION_STANDOFF;
+
+// Outside Balnazzar's Shadow Shock (17399), radius index 18, fifteen yards, every eleven seconds,
+// which also clears his eight yard Psychic Scream.
+constexpr float STRAT_BALNAZZAR_STANDOFF = 20.0f;
+
+// Outside Baron Rivendare's thirty yard Unholy Aura, for the healer only. See the note above the
+// enum: nobody casting thirty yard spells can stand out of it and still hit him.
+constexpr float STRAT_UNHOLY_AURA_STANDOFF = 32.0f;
+
+// Upper Blackrock Spire.
+//
+// The map is shared with Lower Blackrock Spire, which is why everything below is keyed to a UBRS
+// entry or to a measured patch of UBRS floor: nothing here may change how the lower half plays.
+// UBRS is everything above z 65 -- Dragonspire Hall at 71 to 82, Emberseer and the Rookery at 91,
+// the Hall of Blackhand, the stadium, the furnace and the Spire Throne at 110 to 117.
+//
+// Read off this server's world database and scripts rather than a guide, per AGENTS.md. Bosses
+// enumerated from creature_template first: Pyroguard Emberseer, Solakar Flamewreath, Gyth and
+// Warchief Rend Blackhand, General Drakkisath and Rookery Hatchers/Guardians are EventAI driven
+// from spell lists; The Beast is the only one with a script, boss_the_beast.cpp.
+enum BlackrockSpireCreatures
+{
+    NPC_PYROGUARD_EMBERSEER       = 9816,
+    NPC_BLACKHAND_DREADWEAVER     = 9817,
+    NPC_BLACKHAND_SUMMONER        = 9818,
+    NPC_RAGE_TALON_FLAMESCALE     = 10083,
+    NPC_LORD_VICTOR_NEFARIUS      = 10162,
+    NPC_SOLAKAR_FLAMEWREATH       = 10264,
+    NPC_BLACKHAND_ASSASSIN        = 10318,
+    NPC_GYTH                      = 10339,
+    NPC_GENERAL_DRAKKISATH        = 10363,
+    NPC_RAGE_TALON_CAPTAIN        = 10371,
+    NPC_RAGE_TALON_FIRE_TONGUE    = 10372,
+    NPC_WARCHIEF_REND_BLACKHAND   = 10429,
+    NPC_THE_BEAST                 = 10430,
+    NPC_CHROMATIC_WHELP           = 10442,
+    NPC_CHROMATIC_DRAGONSPAWN     = 10447,
+    NPC_SUMMONED_DREADWEAVER      = 10680,
+    NPC_SUMMONED_VETERAN          = 10681,
+    NPC_ROOKERY_HATCHER           = 10683,
+    NPC_BLACKHAND_DRAGON_HANDLER  = 10742,
+    NPC_CHROMATIC_ELITE_GUARD     = 10814,
+};
+
+enum BlackrockSpireSpells
+{
+    // Rage Talon Flamescale's and General Drakkisath's Flamestrikes. Both are a five yard patch
+    // (radius index 8) laid at a random member and left burning for eight seconds.
+    SPELL_UBRS_FLAMESTRIKE_FLAMESCALE  = 16102,
+    SPELL_UBRS_FLAMESTRIKE_DRAKKISATH  = 16419,
+
+    // Drakkisath's Conflagration, instant, on his victim. Three auras: a fire DoT, a ten second
+    // confuse (aura 5), and a periodic trigger of 16806 -- school damage in a five yard radius
+    // (index 8) around the carrier. So the confused tank wanders, and everybody it wanders into
+    // burns.
+    SPELL_UBRS_CONFLAGRATION           = 16805,
+};
+
+enum BlackrockSpireObjects
+{
+    // Rookery Egg. A gameobject trap, data2 radius 3, data3 spell 16474 (Create Rookery Spawner)
+    // and one charge, on 271 spawns: 198 across the Rookery floor at z 91, the rest in the
+    // stadium's two dragon pens east of the gate at z 111.
+    GO_ROOKERY_EGG                     = 175124,
+};
+
+// Outside Pyroguard Emberseer's Fire Nova (16079), instant, radius index 13, every eleven
+// seconds, and the Flamescale's and Fire Tongue's Fire Novas, the same ten yards.
+constexpr float UBRS_TEN_YARD_AOE_STANDOFF = MARA_TEN_YARD_AOE_STANDOFF;
+
+// Outside The Beast's Terrifying Roar (14100) and Flamebreak (16785), both radius index 13, ten
+// yards, and with a margin, because he moves: a ranged bot standing exactly at eleven is feared
+// by the first step he takes towards it.
+constexpr float UBRS_BEAST_STANDOFF = 14.0f;
+
+// Gyth's three breaths -- Corrosive Acid Breath 16359, Freeze 16350 and Flame Breath 16390 -- are
+// all radius index 9, twenty yards, aimed down his facing. Two yards of margin for his own size.
+// Drakkisath casts the same Flame Breath, so he uses this too.
+constexpr float UBRS_GYTH_BREATH_RANGE = 22.0f;
+
+// Scholomance.
+//
+// Read off this server's world database and scripts rather than a guide, per AGENTS.md, with the
+// bosses enumerated from creature_template first. Scripted: Vectus, The Ravenian, Ras
+// Frostwhisper, Lorekeeper Polkelt, Lord Alexei Barov, Jandice Barov, Instructor Malicia, Lady
+// Illucia Barov and Doctor Theolen Krastinov. EventAI from spell lists, and so invisible to a
+// search of the scripts: Darkmaster Gandling, Kirtonos the Herald, Rattlegore, Marduk Blackpool,
+// Kormok, Death Knight Darkreaver, Lord Blackwood and the Blood Steward of Kirtonos. Every spell
+// below was resolved by its effect, aura and radius in spell_template.
+enum ScholomanceCreatures
+{
+    NPC_DARKMASTER_GANDLING          = 1853,
+    NPC_SCHOLOMANCE_ADEPT            = 10469,
+    NPC_SCHOLOMANCE_ACOLYTE          = 10471,
+    NPC_SCHOLOMANCE_OCCULTIST        = 10472,
+    NPC_SCHOLOMANCE_NECROMANCER      = 10477,
+    NPC_RISEN_ABERRATION             = 10485,
+    NPC_RISEN_WARRIOR                = 10486,
+    NPC_DISEASED_GHOUL               = 10495,
+    NPC_NECROFIEND                   = 11551,
+    NPC_RISEN_CONSTRUCT              = 10488,
+    NPC_RISEN_BONEWARDER             = 10491,
+    NPC_SPECTRAL_TUTOR               = 10498,
+    NPC_SPECTRAL_RESEARCHER          = 10499,
+    NPC_SPECTRAL_TEACHER             = 10500,
+    NPC_JANDICE_BAROV                = 10503,
+    NPC_LORD_ALEXEI_BAROV            = 10504,
+    NPC_INSTRUCTOR_MALICIA           = 10505,
+    NPC_KIRTONOS_THE_HERALD          = 10506,
+    NPC_THE_RAVENIAN                 = 10507,
+    NPC_RAS_FROSTWHISPER             = 10508,
+    NPC_LADY_ILLUCIA_BAROV           = 10502,
+    NPC_LOREKEEPER_POLKELT           = 10901,
+    NPC_VECTUS                       = 10432,
+    NPC_MARDUK_BLACKPOOL             = 10433,
+    NPC_SCHOLOMANCE_HANDLER          = 11257,
+    NPC_DOCTOR_THEOLEN_KRASTINOV     = 11261,
+    NPC_ILLUSION_OF_JANDICE_BAROV    = 11439,
+    NPC_SCHOLOMANCE_DARK_SUMMONER    = 11582,
+    NPC_RISEN_GUARDIAN               = 11598,
+    NPC_RATTLEGORE                   = 11622,
+    NPC_DEATH_KNIGHT_DARKREAVER      = 14516,
+    NPC_KORMOK                       = 16118,
+    NPC_BONE_MINION                  = 16119,
+    NPC_BONE_MAGE                    = 16120,
+};
+
+enum ScholomanceSpells
+{
+    // Vectus's Flamestrike, a three second cast on his own position every thirty seconds that
+    // leaves a five yard persistent area (effect 27, radius index 8) burning where he stood.
+    SPELL_SCHOLO_FLAMESTRIKE_VECTUS    = 18399,
+
+    // Kormok's Bone Mages lay the same five yard Flamestrike as Blackrock Spire's Flamescale.
+    SPELL_SCHOLO_FLAMESTRIKE_BONE_MAGE = 16102,
+
+    // Diseased Ghoul's Cloud of Disease, laid where it dies: a five yard persistent area of
+    // nature damage. Twenty six ghouls, killed in melee, which is to say under the melee.
+    SPELL_SCHOLO_CLOUD_OF_DISEASE      = 17742,
+
+    // Lorekeeper Polkelt's Volatile Infection, on his victim every thirty two seconds from
+    // thirty eight in. A disease whose periodic trigger (24929, radius index 13, targets 22 and 30)
+    // deals 874 nature to every ally within ten yards of the carrier.
+    SPELL_SCHOLO_VOLATILE_INFECTION    = 24928,
+};
+
+// Outside a ten yard area round the caster, radius index 13, with the same reasoning as
+// STRAT_TEN_YARD_AOE_STANDOFF.
+constexpr float SCHOLO_TEN_YARD_AOE_STANDOFF = MARA_TEN_YARD_AOE_STANDOFF;
+
+// Outside a twenty yard area round the caster, radius index 9. See ST_ATALALARION_STANDOFF.
+constexpr float SCHOLO_TWENTY_YARD_AOE_STANDOFF = ST_ATALALARION_STANDOFF;
+
+// Outside a five yard area round the caster, radius index 8, with room for the caster to step.
+// The same number, for the same reason, as Solakar Flamewreath's War Stomp.
+constexpr float SCHOLO_FIVE_YARD_AOE_STANDOFF = 10.0f;
+
+// Lord Alexei Barov carries Baron Rivendare's Unholy Aura (17467), thirty yards, for the healer.
+constexpr float SCHOLO_UNHOLY_AURA_STANDOFF = STRAT_UNHOLY_AURA_STANDOFF;
+
+// Kirtonos's Wing Flap (12882) is a ten yard cone knockback down his facing (implicit target 24,
+// radius index 13) and his Swoop (18144) a five yard cone stun. Two yards for his size.
+constexpr float SCHOLO_KIRTONOS_CONE_RANGE = 12.0f;
 
 DungeonTactics const g_dungeonTactics[] =
 {
@@ -1361,6 +1656,20 @@ DungeonTactics const g_dungeonTactics[] =
                 // reserve should switch on: it is worth holding a global from the opening cast.
                 /* healsBelowPercent */ 100.0f,
             },
+
+            // Fire Resistance for the fights that are fire from end to end, read off school 2 in
+            // spell_template for each one's damage: Ragnaros's Wrath, Magma Blast and Lava
+            // Shield; Geddon's Living Bomb and Ignite Mana; Garr's Immolate and his Firesworn's
+            // Eruption; Golemagg's Pyroblast; Sulfuron's Flame Spear; Gehennas's Rain of Fire;
+            // and Magmadar's Lava Bomb, beside the Panic that already has Tremor on the earth
+            // slot. Lucifron (shadow) and Shazzrah (arcane) are left off.
+            TotemTactic(NPC_RAGNAROS, DT_TOTEM_FIRE_RESISTANCE),
+            TotemTactic(NPC_BARON_GEDDON, DT_TOTEM_FIRE_RESISTANCE),
+            TotemTactic(NPC_GARR, DT_TOTEM_FIRE_RESISTANCE),
+            TotemTactic(NPC_GOLEMAGG, DT_TOTEM_FIRE_RESISTANCE),
+            TotemTactic(NPC_SULFURON_HARBINGER, DT_TOTEM_FIRE_RESISTANCE),
+            TotemTactic(NPC_GEHENNAS, DT_TOTEM_FIRE_RESISTANCE),
+            TotemTactic(NPC_MAGMADAR, DT_TOTEM_FIRE_RESISTANCE, true),
         },
 
         // None, and this is the field it was tempting to use.
@@ -1387,6 +1696,21 @@ DungeonTactics const g_dungeonTactics[] =
         // The second half is worse than the wasted damage. Moving one is what resets the fight,
         // and a bot that has decided to fight a Rager is a bot that will chase it.
         /* ignoreEntries */ { NPC_CORE_RAGER },
+
+        /* groundHazardSpellIds */ {},
+        /* interceptEntries */ {},
+        /* interceptSparesTank */ false,
+        /* neverControlEntries */ {},
+        /* trapEntries */ {},
+        /* spreadAuras */ {},
+        /* stealthedEntries */ {},
+        /* evadeFailEntries */ {},
+
+        // Fire Resistance for the run, because the trash is fire as much as the bosses are --
+        // Firelords, Lava Surgers, Ancient Core Hounds. As a map-wide want it only displaces the
+        // water totems nobody in reach benefits from, so a melee group stands in it on trash and
+        // a caster group keeps Mana Spring until a boss above asks for the swap.
+        /* wantedTotems */ DT_TOTEM_FIRE_RESISTANCE,
     },
 
     {
@@ -1450,9 +1774,15 @@ DungeonTactics const g_dungeonTactics[] =
                 // Heal (15586) on the Emperor every ten seconds whenever he is below full. Her book
                 // is all script, spell_list_id 0, so this entry is the only record of the heal.
                 /* healsBelowPercent */ 100.0f,
-                // High, because the interrupts land on her too: a dozen Earth Shocks and Shield
-                // Bashes over a two minute fight are a third of her health on their own.
-                /* petHoldFloorPercent */ 70.0f,
+                // Not held. Holding her took the group's second warrior off the Emperor for the
+                // whole fight, and the interrupts on her Heal are what actually beat her; the
+                // fight is won by the damage that goes on him instead.
+                /* petHoldFloorPercent */ 0.0f,
+                // Loose beside the Emperor, so the group's area damage would otherwise finish her.
+                /* keepAreaDamageOff */ true,
+                // A Heal every ten seconds for as long as he is below full, and a group that only
+                // interrupted what came into melee reach stopped two of about twelve.
+                /* interruptEveryHeal */ true,
             },
         },
 
@@ -1488,6 +1818,1219 @@ DungeonTactics const g_dungeonTactics[] =
         // for the tank's threat before opening.
         /* interceptSparesTank */ true,
     },
+
+    {
+        MAP_STRATHOLME,
+        "Stratholme",
+
+        // Balnazzar settles it alone. In his second phase he carries all three things Tremor
+        // removes, each confirmed by mechanic rather than name: Psychic Scream (13704, mechanic 5)
+        // every twenty seconds, Sleep (12098, mechanic 10) on a random member every fifteen, and
+        // Domination (17405, mechanic 1, a charm) on whoever is second on his threat list every
+        // twenty five to thirty. The charm is not dispellable, so the totem is the only answer the
+        // group has to it.
+        //
+        // Hearthsinger Forresten's Enchanting Lullaby (16798) is another sleep, mechanic 10, and
+        // the Rockwing Screecher's Terrifying Howl a fear. Baroness Anastari's Possess (17244) is
+        // the exception worth knowing about: a charm with no mechanic and no dispel type, so Tremor
+        // does nothing for it. Her script ends it only when the possessed player drops below
+        // twenty five percent health.
+        /* wantsTremorTotem */ true,
+
+        // Ysida is caged and never fights, and Aurius is scripted. There is nobody to escort.
+        /* escortNpcEntries */ {},
+        /* escortGuardRadius */ 0.0f,
+
+        // Written in kill order.
+        /* focusFirst */
+        {
+            // A Ravaged Cadaver's death summons one (16324). It enters combat beside the corpse and
+            // four to eight seconds later casts Exploding Cadaver (16141): 765 to 1035 to
+            // everything within ten yards and kills itself. Health multiplier 0.1, so it dies to a
+            // single swing, and thirty four Ravaged Cadavers line the Undead side. This is also
+            // listed under interceptEntries below.
+            NPC_BROKEN_CADAVER,
+
+            // Each one alive at Baron Rivendare's next twelve second Death Pact tick is about two
+            // thousand health back on him, and each dies to a hit or two.
+            NPC_MINDLESS_SKELETON,
+
+            // The Scarlet healers, in order of how much they undo. The Initiate heals other mobs
+            // with Flash Heal and Renew on castTarget 17, friendly missing health. The Defender
+            // casts Holy Light on any friend missing three thousand within forty yards, carries
+            // Divine Shield and Hammer of Justice, and comes in nine spawns. The Priest heals only
+            // itself, once, at fifty percent.
+            NPC_CRIMSON_INITIATE,
+            NPC_CRIMSON_DEFENDER,
+            NPC_CRIMSON_PRIEST,
+
+            // Mana Burn (15785) on a random target within thirty yards every nine to fourteen
+            // seconds, 363 to 401 a time. Aimed at random rather than at the healer, but a healer
+            // burned twice in one pull is a healer out of the next one.
+            NPC_CRIMSON_INQUISITOR,
+
+            // Polymorph (13323) on a random member every twenty one to twenty six seconds.
+            NPC_CRIMSON_SORCERER,
+
+            // Soul Tap (16430) drains health and mana together, three hundred and fifty a tick
+            // every two seconds, and every necromancer brings a Skeletal Servant. Ahead of the
+            // Shadowcaster, whose Shadow Bolt is the ordinary caster damage in the ghoul packs.
+            NPC_THUZADIN_NECROMANCER,
+            NPC_THUZADIN_SHADOWCASTER,
+
+            // Skeletal Guardian is deliberately absent despite its Arcane Explosion. Some of its
+            // spawns are idle non-elites, which IsPassiveSupportCreature reads as a ward the
+            // group may walk up to, and in Stratholme that is a pull.
+        },
+
+        /* creatures */
+        {
+            {
+                NPC_BARONESS_ANASTARI,
+                // Silence (18327) and Banshee Curse (16867), both radius 13 and centred on her.
+                // The silence is every thirteen to eighteen seconds, and again each time a
+                // possession ends.
+                /* rangedStandoff */ STRAT_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                NPC_MAGISTRATE_BARTHILAS,
+                // Crowd Pummel (10887), a ten yard knockback around him every fifteen seconds.
+                // Furious Anger stacks on him every four seconds up to twenty five, so the fight
+                // is a race and a healer thrown across the street is time lost.
+                /* rangedStandoff */ STRAT_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                NPC_RAMSTEIN_THE_GORGER,
+
+                // Twenty five, which is more than Trample's ten needs. The difference is bought
+                // for the threat wipe rather than the area hit.
+                //
+                // Knockout (17307) lands on his victim every ten seconds: three hundred damage, a
+                // knockback, a stun, and modifyThreatPercent -100 with no restore. Every ten
+                // seconds he turns to whoever is second, at a damage multiplier of eleven. Ten
+                // yards gives the tank about a second to taunt him back before he reaches a
+                // caster; twenty five gives it three.
+                /* rangedStandoff */ STRAT_TWENTY_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                NPC_GRAND_CRUSADER_DATHROHAN,
+                // Crusader's Hammer (17286), a stun on everything within twenty yards of him,
+                // eight seconds in and every twelve after.
+                /* rangedStandoff */ STRAT_TWENTY_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                NPC_BALNAZZAR,
+                // Same fight, new entry. See STRAT_BALNAZZAR_STANDOFF. Twenty rather than
+                // Dathrohan's twenty five because the hammer is gone, and the casters closing in
+                // shortens how far Balnazzar walks when Domination and Sleep move his target.
+                /* rangedStandoff */ STRAT_BALNAZZAR_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                NPC_CANNON_MASTER_WILLEY,
+
+                // Nothing a distance answers. Knock Away only reaches the tank, and Shoot only
+                // fires while his victim is eight to twenty seven yards away.
+                /* rangedStandoff */ 0.0f,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+
+                // A hundred: never leave him for a rifleman. Celebras's shape, not Antu'sul's.
+                //
+                // Three Crimson Riflemen every ten seconds from five seconds in, each put in combat
+                // with the zone and lasting two hundred and forty seconds. They are level sixty
+                // non-elites at health multiplier one, which is a large share of what a five man
+                // deals per second, so a group that turns for each set never gets back to him.
+                // Their Shoot (17353) does eighteen to twenty four, which is cheap to ignore.
+                // JustDied does not despawn them and EnterEvadeMode does. The real answer is the
+                // Scarlet Cannon, which the player has to use: Cannon Fire (17278) lands ten yards
+                // across on their spawn point, and EventAI 1105402 kills any rifleman it hits.
+                /* burnBelowPercent */ 100.0f,
+                /* summonEntries */ { NPC_CRIMSON_RIFLEMAN },
+                /* healsBelowPercent */ 0.0f,
+            },
+            {
+                NPC_BARON_RIVENDARE,
+                // Nothing for ranged: the aura reaches thirty and so do their spells. The healer
+                // is the one member who can stand outside it and still do the job.
+                /* rangedStandoff */ 0.0f,
+                /* breakSightSpellId */ 0,
+
+                // On the floor just east of his own spawn point (4035.8, -3336.3), against the
+                // north wall: pulled from the door he barely moves, and the south west rim of the
+                // room ends up thirty four yards from him. Tanked mid-room, which is where the
+                // 2026-11-19 attempts fought him, nowhere in the room is both outside the aura and
+                // in heal reach of the tank. Measured with `.harness ground` and `.harness path`.
+                /* anchor */ 4037.2f, -3335.0f, 115.1f, 2.5f,
+
+                // The skeletons are intercepted instead. They are not gated: killing one only
+                // ever takes health away from him.
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ STRAT_UNHOLY_AURA_STANDOFF,
+                /* anchorTankOnly */ true,
+
+                // The south west rim, across the room from the anchor: about thirty four yards
+                // from him and thirty six from the tank. A yard and a half south of it is a raised
+                // lip that reads 118.8. Two of his six skeleton points are eight yards away, which
+                // is what the intercept is for.
+                /* healerSpot */ 4009.0f, -3358.0f, 115.1f,
+            },
+            {
+                NPC_ARCHIVIST_GALFORD,
+                // Fire Nova (17366), ten yards around him, every seven to twelve seconds.
+                /* rangedStandoff */ STRAT_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                NPC_MALOR_THE_ZEALOUS,
+                // Ground Smash (12734), a ten yard stun, cast whenever his victim is within eight.
+                // His Holy Light heals about five hundred against seven times an elite's health,
+                // which is not worth holding an interrupt for, so healsBelowPercent stays off.
+                /* rangedStandoff */ STRAT_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                NPC_THE_UNFORGIVEN,
+                // Frost Nova (14907), ten yards, every eleven to fourteen seconds, with four
+                // Vengeful Phantoms Frost Shocking alongside it. A rooted healer is not a dead one,
+                // but it is one that cannot step out of anything else.
+                /* rangedStandoff */ STRAT_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                NPC_POSTMASTER_MALOWN,
+                // Wailing Dead (7713), a ten yard all-stats curse, sixty five percent of the time
+                // every nineteen seconds.
+                /* rangedStandoff */ STRAT_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+
+            // Trash with an area effect on a repeat.
+            {
+                // Deafening Screech (3589), a silence on everything within twenty yards. It
+                // carries CF_ONLY_IN_MELEE, so it fires whenever the tank is on her, which is the
+                // whole fight. Nine of them.
+                NPC_SHRIEKING_BANSHEE,
+                STRAT_TWENTY_YARD_AOE_STANDOFF, 0, 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                // Venom Spit (16866), cast on the victim but with targets 22 and 15 at radius 9,
+                // so it lands on everything within twenty yards of the belcher. Seventy seven to
+                // a hundred and three and a poison, every fifteen seconds. Nine of them in the
+                // Slaughter Square, arriving one at a time.
+                NPC_VENOM_BELCHER,
+                STRAT_TWENTY_YARD_AOE_STANDOFF, 0, 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                // Arcane Explosion (11975), ten yards, every fourteen to eighteen seconds. Sixty
+                // spawns, plus five in each Scourge ambush the Scarlet deaths set off.
+                NPC_SKELETAL_GUARDIAN,
+                STRAT_TEN_YARD_AOE_STANDOFF, 0, 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                // Blast Wave (17145) and Arcane Explosion (15253), both ten yards, whenever
+                // anybody is within eight of it.
+                NPC_CRIMSON_BATTLE_MAGE,
+                STRAT_TEN_YARD_AOE_STANDOFF, 0, 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                // Frost Nova (12674), ten yards, whenever anybody is within ten.
+                NPC_CRIMSON_CONJUROR,
+                STRAT_TEN_YARD_AOE_STANDOFF, 0, 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+        },
+
+        // None, and two places that want one once they have been measured.
+        //
+        // The Slaughter Square is the clear case. Once the first abomination is pulled the
+        // instance script walks another one, at random, to (4037.2, -3473.7, 121.7) at the
+        // square's gauntlet entrance every thirty five to forty five seconds. The ground to hold is
+        // the entrance itself, where they arrive one at a time; a bot that chases into the square
+        // meets the rest. The Mindless Undead after Ramstein follow a fixed path through
+        // (3980, -3395) to (4012, -3419). Neither has been walked with `.harness ground`, and the
+        // Golemagg note in the Molten Core entry is why an unmeasured radius is not written here.
+        /* holdLines */ {},
+
+        // Crypt Scarabs, which despawn on reaching their victim. See the note above the enum.
+        // Nerub'enkan sends four to eight at a random member every six to ten seconds on the
+        // crypt branch of Raise Undead Scarab, and Crypt Crawlers send them too; every global
+        // spent on one, and every tank peel, is taken off the boss for nothing. The single Undead
+        // Scarab from the other branch is a real add and is left to the ordinary rules.
+        /* ignoreEntries */ { NPC_CRYPT_SCARAB },
+
+        // None. No creature in the instance lays a persistent area aura. Patchwork Horror's
+        // Disease Cloud is an aura on the Horror itself, twenty five nature every three seconds at
+        // five yards, which only reaches the melee.
+        /* groundHazardSpellIds */ {},
+
+        // The Broken Cadaver, which has to die before its cast rather than merely die. The whole
+        // window is four to eight seconds from the Ravaged Cadaver's death.
+        //
+        // And Baron's Mindless Skeletons, which have to die before his next Death Pact, twelve
+        // seconds after they appear. focusFirst alone did not do it: it only breaks ties, so the
+        // 2026-11-19 attempts had the melee on Baron under the player's order and the tank the
+        // only one to touch a skeleton, about six times a fight.
+        /* interceptEntries */ { NPC_BROKEN_CADAVER, NPC_MINDLESS_SKELETON },
+
+        // Both are a single swing of health. The cadaver turns up beside a corpse the group is
+        // already standing over, so the tank going for it would leave the rest of the pack loose
+        // for no gain; a tank going for a skeleton walks Baron, and his aura, onto the healer.
+        /* interceptSparesTank */ true,
+
+        // A shackled Mindless Skeleton is one Death Pact keeps for later: Astra spent four
+        // Shackle Undead casts on them in the 2026-11-16 attempt and went out of mana with him at
+        // sixty percent.
+        /* neverControlEntries */ { NPC_MINDLESS_SKELETON },
+    },
+
+    {
+        MAP_BLACKROCK_SPIRE,
+        "Blackrock Spire",
+
+        // No: one boss fears, and he carries his own flag below.
+        //
+        // Every UBRS creature's spell list was walked for a fear, charm, sleep or polymorph by
+        // aura and mechanic, and so was every spell EventAI casts on the map above z 60: nothing.
+        // The only one anywhere is The Beast's Terrifying Roar (14100), aura 7, which is cast
+        // from boss_the_beast.cpp and so is in no table. A run-wide Tremor would trade Strength of
+        // Earth away for fifteen fights to cover one.
+        /* wantsTremorTotem */ false,
+
+        /* escortNpcEntries */ {},
+        /* escortGuardRadius */ 0.0f,
+
+        // Written in kill order.
+        /* focusFirst */
+        {
+            // Rookery Hatchers, first of everything in the Rookery. Their book carries Disturb
+            // Rookery Egg (15746), effect 86, which hatches an egg from a distance -- every
+            // second one lives is whelps the group did not pull. They arrive two at a time in the
+            // first of Solakar's five waves and in random mixes with Rookery Guardians after.
+            NPC_ROOKERY_HATCHER,
+
+            // Blackhand Summoner, ahead of the rest of the Dragonspire Hall packs. Every sixteen
+            // to twenty four seconds it casts Summon Blackhand Veteran (15792) or Summon Blackhand
+            // Dreadweaver (15794), a five second cast of SPELL_EFFECT_SUMMON_WILD, and each one
+            // that lands is another elite in the pack.
+            NPC_BLACKHAND_SUMMONER,
+
+            // The stadium's Dragon Handler: Mend Dragon (16637) is an instant heal on a
+            // dragonspawn, so it cannot be interrupted, only killed.
+            NPC_BLACKHAND_DRAGON_HANDLER,
+
+            // Drakkisath's two guards before Drakkisath. Mortal Strike and a two second stun on
+            // whoever they are hitting, and immune to every control the group has except fear
+            // and stun (mechanic immune mask 537601024), so they are not left loose for long.
+            NPC_CHROMATIC_ELITE_GUARD,
+
+            // Dreadweavers carry Veil of Shadow (7068), a curse that takes seventy five percent
+            // off healing received, on whoever they please.
+            NPC_BLACKHAND_DREADWEAVER,
+            NPC_SUMMONED_DREADWEAVER,
+
+            // Flamescale: Fireball Volley over twenty yards and a Flamestrike under the group.
+            NPC_RAGE_TALON_FLAMESCALE,
+
+            // The Assassin goes for the cloth and Backstabs it. Out of stealth it is the next
+            // thing killed rather than the last.
+            NPC_BLACKHAND_ASSASSIN,
+
+            // The Chromatic Whelp is deliberately absent. Its template carries movement type
+            // zero, which IsPassiveSupportCreature reads as stationary support a damage dealer may
+            // walk up to, and a stadium wave is summoned at the dragon pens forty yards east of
+            // the hold line, among the eggs. Its volleys are casts and are interrupted.
+        },
+
+        /* creatures */
+        {
+            {
+                NPC_PYROGUARD_EMBERSEER,
+                // Fire Nova, ten yards round him every eleven seconds, on top of a stacking Flame
+                // Buffet on his victim.
+                /* rangedStandoff */ UBRS_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                NPC_RAGE_TALON_FLAMESCALE,
+                // Fire Nova 12470, instant, ten yards.
+                /* rangedStandoff */ UBRS_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                NPC_RAGE_TALON_FIRE_TONGUE,
+                // Fire Nova 16635, instant, ten yards, cast whenever its target is inside ten.
+                /* rangedStandoff */ UBRS_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                NPC_BLACKHAND_SUMMONER,
+                /* rangedStandoff */ 0.0f,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                // What its two summons arrive as: 15792 summons 10681 and 15794 summons 10680.
+                // Not gated -- there is no point in the Summoner's health past which a fresh elite
+                // stops mattering.
+                /* summonEntries */ { NPC_SUMMONED_VETERAN, NPC_SUMMONED_DREADWEAVER },
+            },
+            {
+                NPC_SOLAKAR_FLAMEWREATH,
+                // War Stomp (16727): a five yard stun, radius index 8, every sixteen to twenty one
+                // seconds. Ten keeps the casters and the healer out of it with room for him to
+                // step.
+                /* rangedStandoff */ 10.0f,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                NPC_GYTH,
+                /* rangedStandoff */ 0.0f,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                // Three breaths down his facing, all twenty yard cones, two of them instant: Acid
+                // Breath (a DoT and minus armour), Freeze (a stun) and a two second Flame Breath.
+                // Nothing interrupts the instants, so the only answer is to not be in front.
+                /* frontalConeRange */ UBRS_GYTH_BREATH_RANGE,
+            },
+            {
+                NPC_WARCHIEF_REND_BLACKHAND,
+                // Whirlwind, eight yards round him every eighteen seconds.
+                /* rangedStandoff */ 10.0f,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                // Cleave, which reaches the melee standing at his side as well as his victim.
+                /* frontalConeRange */ 8.0f,
+            },
+            {
+                NPC_THE_BEAST,
+                /* rangedStandoff */ UBRS_BEAST_STANDOFF,
+                /* breakSightSpellId */ 0,
+
+                // No fight spot. There used to be one against the east wall of his bowl, (139, -563),
+                // so Flamebreak's ten yard knockback would throw the melee into the wall rather
+                // than across the room. It sat on the far side of him from the entrance, so the
+                // tank ran past the boss to reach it and dragged him through the group on the way,
+                // which is the wrong trade for a throw the casters' standoff already covers. The
+                // tank holds him where he stands, as a player would.
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                /* frontalConeRange */ 0.0f,
+                // Terrifying Roar, a ten yard fear on a sixteen to eighteen second repeat,
+                // thirteen seconds into the fight. The melee and the tank are inside it every
+                // time, and a feared tank is a Beast loose on the casters. The casters at the
+                // standoff are not, so the totem is the tank party's and any party standing in
+                // the roar, not the whole raid's.
+                /* wantsTremorTotem */ true,
+                /* offTankSecondOnThreat */ false,
+                /* spareControlClass */ 0,
+                /* wantedTotems */ 0,
+                /* tankPartyTotems */ 0,
+                /* tremorForTankParty */ true,
+            },
+            {
+                NPC_GENERAL_DRAKKISATH,
+                // Thunderclap (15588), ten yards, cast only with somebody in melee.
+                /* rangedStandoff */ UBRS_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                // Cleave (15284) on whatever stands beside his victim, and Flame Breath (16390),
+                // now on his spell list: a two second cast at his victim hitting a twenty yard
+                // cone (implicit target 24, radius index 9) on a ten to twenty second repeat.
+                /* frontalConeRange */ UBRS_GYTH_BREATH_RANGE,
+                /* wantsTremorTotem */ false,
+                // Conflagration on his victim every so often is a ten second confuse, during
+                // which he turns to whoever is second. See offTankSecondOnThreat.
+                /* offTankSecondOnThreat */ true,
+            },
+            {
+                NPC_CHROMATIC_ELITE_GUARD,
+                /* rangedStandoff */ 0.0f,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                /* frontalConeRange */ 0.0f,
+                /* wantsTremorTotem */ false,
+                /* offTankSecondOnThreat */ false,
+                // Immune to snare, knockout, polymorph, banish, shackle and sap (mechanic mask
+                // 537601024) and to nothing else, so Fear and Death Coil both hold one.
+                /* spareControlClass */ CLASS_WARLOCK,
+            },
+            {
+                NPC_RAGE_TALON_CAPTAIN,
+                /* rangedStandoff */ 0.0f,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                // Arcing Smash (16169), a frontal cone, on top of Mortal Strike and a Knock Away.
+                /* frontalConeRange */ 10.0f,
+            },
+            {
+                NPC_CHROMATIC_DRAGONSPAWN,
+                /* rangedStandoff */ 0.0f,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                // Cleave, on every stadium wave from the second on.
+                /* frontalConeRange */ 8.0f,
+            },
+        },
+
+        /* holdLines */
+        {
+            // The stadium floor, west of centre.
+            //
+            // Measured with `.harness ground` at four yard spacing over x 100..228 by y
+            // -460..-380: the arena floor is flat at 110.9 from the entry gate at x 108 to the
+            // dragon pen gate at x 194, y -400 to -444, and the pens east of that gate hold
+            // seventy one of the Rookery Eggs. Every wave is summoned at (210, -420) in the east
+            // pen and walks in, and Gyth comes from the north-east pen. So the group holds the
+            // west two thirds of the floor and lets the event come to it: thirty yards from (150,
+            // -420) reaches x 180 and the full width of the arena, and stops fourteen yards short
+            // of the pen gate. Nothing chases a whelp back into the eggs.
+            //
+            // Every summon in the event fails it by evading -- OnCreatureEvade sets TYPE_STADIUM
+            // to FAIL for any summoned whelp, dragonspawn, handler, Gyth or Rend -- and a mob
+            // evades when it cannot reach anybody, which is what a group strung out between the
+            // pens and the floor gives it. See evadeFailEntries.
+            //
+            // Forty five of recovery, for Gyth's Knock Away and Rend's. The balcony the
+            // spectators and Nefarius stand on is at 122, above maxZ, and is nobody's ground.
+            //
+            // And the gate: area trigger 2026, radius twenty round (153.8, -419.8), starts the
+            // event and shuts the entry gate (164726) behind the group. A bot that was not on
+            // the floor at that moment is brought in rather than left outside a closed door.
+            { 150.0f, -420.0f, 110.9f, 30.0f, 108.0f, 45.0f, true, 116.0f },
+
+            // The Rookery's two egg-free patches, measured with `.harness ground` at three yard
+            // spacing over x 30..125 by y -350..-238 probing from z 94, against all 198 Rookery
+            // floor eggs.
+            //
+            // The floor is flat at 91.5 from x 45 to 108, bounded by a drop at x 111, and the
+            // eggs cover nearly all of it: the only ground at least six yards from every egg is
+            // the strip inside the Emberseer door (x 96..108, y -239..-268, twelve yards or more
+            // from the nearest) and a pocket in the south-east corner (x 99..108, y -320..-338,
+            // nine or more), twenty eight yards east of Father Flame. Solakar's waves are summoned
+            // at the north-west end and come to the group, so either patch is somewhere to stand
+            // and let them arrive.
+            //
+            // maxZ 95, because the Hall of Blackhand runs over the top of both at 98 to 111.
+            { 102.0f, -254.0f, 91.5f, 12.0f, 89.0f, 25.0f, false, 95.0f },
+            { 104.0f, -331.0f, 91.5f, 8.0f, 89.0f, 20.0f, false, 95.0f },
+        },
+
+        // Lord Victor Nefarius watches the stadium from the balcony at z 122 and never comes
+        // down. He is in the event's combat and unreachable, which is the worst combination
+        // for a bot's target pick.
+        /* ignoreEntries */ { NPC_LORD_VICTOR_NEFARIUS },
+
+        /* groundHazardSpellIds */
+        { SPELL_UBRS_FLAMESTRIKE_FLAMESCALE, SPELL_UBRS_FLAMESTRIKE_DRAKKISATH },
+
+        /* interceptEntries */ {},
+        /* interceptSparesTank */ false,
+        /* neverControlEntries */ {},
+
+        /* trapEntries */ { GO_ROOKERY_EGG },
+
+        // Conflagration's splash is five yards round the carrier. Eight leaves room for the
+        // carrier's confused wander between two looks.
+        /* spreadAuras */ { { SPELL_UBRS_CONFLAGRATION, 8.0f } },
+
+        // Blackhand Assassins stand in Sneak (22766, aura 16) beside the packs of the furnace and
+        // the Spire Throne -- twelve of them on the way to Drakkisath -- and open on whoever is
+        // nearest when the pack is pulled.
+        /* stealthedEntries */ { NPC_BLACKHAND_ASSASSIN },
+
+        // Read off instance_blackrock_spire::OnCreatureEvade: these five, when temporarily
+        // summoned, set TYPE_STADIUM to FAIL and despawn on evading.
+        /* evadeFailEntries */
+        {
+            NPC_CHROMATIC_WHELP, NPC_CHROMATIC_DRAGONSPAWN, NPC_BLACKHAND_DRAGON_HANDLER,
+            NPC_GYTH, NPC_WARCHIEF_REND_BLACKHAND,
+        },
+    },
+
+    {
+        MAP_SCHOLOMANCE,
+        "Scholomance",
+
+        // No: four fights want it and each carries its own flag. No trash spell list or EventAI
+        // cast on the map carries a fear, charm or sleep.
+        /* wantsTremorTotem */ false,
+
+        /* escortNpcEntries */ {},
+        /* escortGuardRadius */ 0.0f,
+
+        // Written in kill order.
+        /* focusFirst */
+        {
+            // Kormok's Bone Mages: elite, arriving at fifty and twenty five percent, with Frost
+            // Nova, Blast Wave and a Flamestrike under the group.
+            NPC_BONE_MAGE,
+
+            // Summon Risen Lackey (17618), a two second cast that is another body in the pack.
+            NPC_SCHOLOMANCE_DARK_SUMMONER,
+
+            // Dark Mending (17613), a three and a half second heal on another mob.
+            NPC_SCHOLOMANCE_ACOLYTE,
+
+            // Shadow Bolt Volley (14887), a three second cast over thirty yards, and Corpse
+            // Explosion on any member it kills.
+            NPC_SCHOLOMANCE_NECROMANCER,
+
+            // Counterspell on the casters, and below thirty percent it becomes a Dark Shade with
+            // three times the health that is immune to physical damage.
+            NPC_SCHOLOMANCE_OCCULTIST,
+
+            NPC_SCHOLOMANCE_ADEPT,
+
+            // Mana Burn (17630) on whoever has mana; the Tutor adds Silence and Image Projection.
+            NPC_SPECTRAL_TUTOR,
+            NPC_SPECTRAL_TEACHER,
+            NPC_SPECTRAL_RESEARCHER,
+
+            // The Viewing Room antechamber under the entrance bridge, and the crypt to Jandice:
+            // thirty nine of these four between z 104 and 105 in a forty by thirty yard hall, and
+            // thirty three more in the crypt. Most wander three to five yards from their spawns.
+            // All undead, so Shackle takes any of them.
+            //
+            // Risen Aberration first. Non-elite at three quarters health, but Fixate (12021) every
+            // seventeen to thirty three seconds puts it on someone other than the tank whatever
+            // the threat says, at a damage multiplier of 2.45 and run speed 1.71. School immune
+            // mask 124: only physical and holy land, so the casters leave it to the melee (see
+            // IsImmuneToMyDamage) and the melee kill it while its fixate is still on a cloth bar.
+            NPC_RISEN_ABERRATION,
+
+            // Web Explosion (15474) roots everybody near it, which is what stops the melee walking
+            // out of a Cloud of Disease.
+            NPC_NECROFIEND,
+
+            // Elite, 2.75 damage at a 1.4 second swing, and Cloud of Disease (17742, on
+            // groundHazardSpellIds) under the melee when it dies. Last, so it is the one left for
+            // the priest's Shackle until everything above is dead.
+            NPC_DISEASED_GHOUL,
+        },
+
+        /* creatures */
+        {
+            {
+                NPC_KIRTONOS_THE_HERALD,
+                // Curse of Tongues (12889), instant, fifty one percent slower casting on everybody
+                // within twenty yards of him (radius index 9).
+                /* rangedStandoff */ SCHOLO_TWENTY_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                /* frontalConeRange */ SCHOLO_KIRTONOS_CONE_RANGE,
+                // Dominate Mind (14515) on his victim, a two second cast, first at thirty four to
+                // forty eight seconds and every forty four to forty eight after. Mechanic 1 and a
+                // magic dispel, so it is interrupted first, removed by Tremor second and dispelled
+                // third. Its level cap reaches seventy five at his level, so it takes anybody.
+                /* wantsTremorTotem */ true,
+                // And while it holds he turns to whoever is next on his threat list.
+                /* offTankSecondOnThreat */ true,
+            },
+            {
+                NPC_DEATH_KNIGHT_DARKREAVER,
+                // Blood Leech (22644), health drained from everybody within ten yards of him.
+                /* rangedStandoff */ SCHOLO_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                // Cleave (15284).
+                /* frontalConeRange */ 8.0f,
+                // Dominate Mind (7645), a two second cast, mechanic 1 and a magic dispel: the same
+                // three answers as Kirtonos's.
+                /* wantsTremorTotem */ true,
+                /* offTankSecondOnThreat */ true,
+            },
+            {
+                NPC_RAS_FROSTWHISPER,
+                // Frostbolt Volley (8398), a two second cast over twenty yards, every fifteen
+                // seconds, and Chill Nova (18099), a ten yard knockback, every fourteen.
+                /* rangedStandoff */ SCHOLO_TWENTY_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                /* frontalConeRange */ 0.0f,
+                // Fear (26070), a one and a half second cast reaching forty five yards (radius
+                // index 11), so no standoff clears it. Every thirty seconds from forty five in.
+                /* wantsTremorTotem */ true,
+                /* offTankSecondOnThreat */ false,
+                /* spareControlClass */ 0,
+                // Every damaging spell he has is frost.
+                /* wantedTotems */ DT_TOTEM_FROST_RESISTANCE,
+            },
+            {
+                NPC_LADY_ILLUCIA_BAROV,
+                // Shadow Shock (20603), instant, seven hundred and thirty nine shadow to everybody
+                // within twenty yards of her every twelve seconds.
+                /* rangedStandoff */ SCHOLO_TWENTY_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                /* frontalConeRange */ 0.0f,
+                // Fear (6215) on her victim every thirty seconds. She is immune to interrupts
+                // (mechanic immune mask 650854363 carries 0x02000000), so the totem is the answer.
+                /* wantsTremorTotem */ true,
+            },
+            {
+                NPC_LORD_ALEXEI_BAROV,
+                // Veil of Shadow (17820), a one and a half second cast round him (radius index
+                // 14): seventy five percent off healing taken, and a curse.
+                /* rangedStandoff */ SCHOLO_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                // Unholy Aura, Baron Rivendare's, thirty yards. See STRAT_UNHOLY_AURA_STANDOFF.
+                /* healerStandoff */ SCHOLO_UNHOLY_AURA_STANDOFF,
+            },
+            {
+                NPC_INSTRUCTOR_MALICIA,
+                // Call of the Grave (17831) round her, five yards (radius index 8).
+                /* rangedStandoff */ SCHOLO_FIVE_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                // Her heals run on timers from the pull, not on her health: Flash Heal (10917, a
+                // second and a half) three times five seconds apart from twenty two seconds in and
+                // every thirty after, Healing Touch (9889, three and a half) every thirty from
+                // twenty five. Renew (10929) is instant, so it cannot be interrupted at all.
+                /* healsBelowPercent */ 100.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ true,
+            },
+            {
+                NPC_LOREKEEPER_POLKELT,
+                // Corrosive Acid (8245), a one and a half second cast round him, five yards.
+                /* rangedStandoff */ SCHOLO_FIVE_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                /* frontalConeRange */ 0.0f,
+                /* wantsTremorTotem */ false,
+                /* offTankSecondOnThreat */ false,
+                /* spareControlClass */ 0,
+                // Volatile Infection and Corrosive Acid are both nature.
+                /* wantedTotems */ DT_TOTEM_NATURE_RESISTANCE,
+            },
+            {
+                NPC_DOCTOR_THEOLEN_KRASTINOV,
+                /* rangedStandoff */ 0.0f,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                /* frontalConeRange */ 0.0f,
+                /* wantsTremorTotem */ false,
+                // Backhand (18103) on his victim every ten seconds: a stun, and the script takes
+                // all of that member's threat with it. He turns to whoever is second each time.
+                /* offTankSecondOnThreat */ true,
+            },
+            {
+                NPC_THE_RAVENIAN,
+                // Trample (15550), everybody within ten yards, every ten seconds.
+                /* rangedStandoff */ SCHOLO_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                // Cleave (20691) every seven seconds and Sundering Cleave (25174) every twenty.
+                /* frontalConeRange */ 8.0f,
+            },
+            {
+                NPC_RATTLEGORE,
+                // War Stomp (16727), a five yard stun round him.
+                /* rangedStandoff */ SCHOLO_FIVE_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                NPC_JANDICE_BAROV,
+                // Curse of Blood (16098), a two second cast, more damage taken by everybody within
+                // ten yards of her.
+                //
+                // Her illusions are on ignoreEntries below. Every twenty five seconds she vanishes
+                // for three, cuts her victim's threat by ninety nine percent and sends ten of them
+                // at random members; they are immune to magic damage, and all ten despawn the
+                // moment she has taken five hundred damage after reappearing. So the answer is her.
+                /* rangedStandoff */ SCHOLO_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                /* frontalConeRange */ 0.0f,
+                /* wantsTremorTotem */ false,
+                // The threat cut, every twenty five seconds.
+                /* offTankSecondOnThreat */ true,
+            },
+            {
+                NPC_VECTUS,
+                // Blast Wave (16046), ten yards round him, every twelve seconds. His Flamestrike
+                // is on groundHazardSpellIds below.
+                /* rangedStandoff */ SCHOLO_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                /* frontalConeRange */ 0.0f,
+                /* wantsTremorTotem */ false,
+                /* offTankSecondOnThreat */ false,
+                /* spareControlClass */ 0,
+                /* wantedTotems */ DT_TOTEM_FIRE_RESISTANCE,
+            },
+            {
+                NPC_MARDUK_BLACKPOOL,
+                /* rangedStandoff */ 0.0f,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                // Cleave (15754). His Shadow Bolt Volley reaches thirty yards and is instant, so
+                // there is nowhere to stand for it.
+                /* frontalConeRange */ 8.0f,
+            },
+            {
+                NPC_KORMOK,
+                /* rangedStandoff */ 0.0f,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                // Not gated: he does not heal, so nothing is undone by turning for an add. Summon
+                // Bone Minion (27690) is on his spell list; two Bone Mages at fifty percent and two
+                // more at twenty five come from EventAI.
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ { NPC_BONE_MAGE, NPC_BONE_MINION },
+            },
+            {
+                NPC_BONE_MAGE,
+                // Frost Nova (15063) and Blast Wave (17145), both ten yards round it.
+                /* rangedStandoff */ SCHOLO_TEN_YARD_AOE_STANDOFF,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+
+            // Trash with an area effect on a repeat.
+            {
+                // Consuming Shadows (17715), an aura pulsing 17716: five hundred shadow to
+                // everybody within five yards, every tick.
+                NPC_RISEN_BONEWARDER,
+                SCHOLO_FIVE_YARD_AOE_STANDOFF, 0, 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                // Thunderclap (15588), ten yards.
+                NPC_RISEN_WARRIOR,
+                SCHOLO_TEN_YARD_AOE_STANDOFF, 0, 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                // Blast Wave (17145), ten yards, and Arcane Blast's knockback.
+                NPC_SCHOLOMANCE_HANDLER,
+                SCHOLO_TEN_YARD_AOE_STANDOFF, 0, 0.0f, 0.0f, 0.0f, 0.0f,
+            },
+            {
+                NPC_RISEN_CONSTRUCT,
+                /* rangedStandoff */ 0.0f,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                // Arcing Smash (16169), a cone down its facing (implicit target 24).
+                /* frontalConeRange */ 10.0f,
+            },
+            {
+                NPC_SCHOLOMANCE_ADEPT,
+                /* rangedStandoff */ 0.0f,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                /* healerStandoff */ 0.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                // Cone of Cold (15244), ten yards down its facing.
+                /* frontalConeRange */ 12.0f,
+            },
+        },
+
+        // None measured. The Chamber of Summoning shuts its gate (175570) when Kirtonos is called,
+        // which is the case gatherStragglers exists for, but the room has not been walked with
+        // `.harness ground` and an unmeasured radius is not written here.
+        /* holdLines */ {},
+
+        /* ignoreEntries */ { NPC_ILLUSION_OF_JANDICE_BAROV },
+
+        /* groundHazardSpellIds */
+        {
+            SPELL_SCHOLO_FLAMESTRIKE_VECTUS, SPELL_SCHOLO_FLAMESTRIKE_BONE_MAGE,
+            SPELL_SCHOLO_CLOUD_OF_DISEASE,
+        },
+
+        /* interceptEntries */ {},
+        /* interceptSparesTank */ false,
+        /* neverControlEntries */ {},
+        /* trapEntries */ {},
+
+        // Ten yards of splash, two of margin, until the healer has cured it.
+        /* spreadAuras */ { { SPELL_SCHOLO_VOLATILE_INFECTION, 12.0f } },
+
+        /* stealthedEntries */ {},
+
+        // Kirtonos's EventAI 1050602 sets the encounter to FAIL on evade, and he is unsummoned.
+        /* evadeFailEntries */ { NPC_KIRTONOS_THE_HERALD },
+
+        /* wantedTotems */ 0,
+
+        // Gandling's Shadow Portal summons. See selfDefenceOnlyEntries.
+        /* selfDefenceOnlyEntries */ { NPC_RISEN_GUARDIAN },
+    },
+
+    {
+        MAP_ONYXIAS_LAIR,
+        "Onyxia's Lair",
+
+        // Not for the warders. Bellowing Roar (18431) is aura 7, mechanic 5, dispel 0, radius
+        // index 12 (100 yards, the whole room). A map-wide Tremor would give up Strength of Earth
+        // on the way in. The creature flag below covers the fight and nothing else.
+        /* wantsTremorTotem */ false,
+
+        /* escortNpcEntries */ {},
+        /* escortGuardRadius */ 0.0f,
+
+        // Warders are. Fire Nova (20203) is an instant 20 yard blast. One that is
+        // actually in the fight is killed before anyone goes back to her. Melee
+        // still wait out its first nova. Her aggro used to respawn every dead
+        // warder within 200 yards; that is gone, so a cleared tunnel stays cleared.
+        // Whelps are not in this list. Phase 3 summons one every one to ten seconds for the
+        // rest of the fight, and a focus entry would pin every damage dealer on that trickle.
+        // The offtank picks them up. Phase 2 switches ranged onto a loose one from
+        // UpdateOnyxiaFight, which can tell the air phase from the ground. A table cannot.
+        /* focusFirst */ { NPC_ONYXIAN_WARDER },
+
+        /* creatures */
+        {
+            {
+                NPC_ONYXIA,
+                // Wing Buffet (18500) is a 20 yard front cone. 28 keeps a caster outside that even
+                // if they drift toward her front. Melee and tanks do not use this: GetTacticalStandoff
+                // returns 0 for both, and their place is the side of the hitbox, not a standoff.
+                /* rangedStandoff */ 28.0f,
+                /* breakSightSpellId */ 0,
+                // No anchor. Her spot is the north rim. Whenever she is not standing there the
+                // main tank goes to that rim and she follows. See OnyxiaStepTankNorth.
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+                /* healsBelowPercent */ 0.0f,
+                /* petHoldFloorPercent */ 0.0f,
+                /* keepAreaDamageOff */ false,
+                /* interruptEveryHeal */ false,
+                // Inside heal range of a tank standing on her north side, and inside the 45 yards
+                // at which a shaman still counts her as this fight for Tremor.
+                /* healerStandoff */ 32.0f,
+                /* anchorTankOnly */ false,
+                /* healerSpot */ 0.0f, 0.0f, 0.0f,
+                // Flame Breath (18435), radius index 11, 45 yards, spell_cone +120. The tank still
+                // needs the number. Damage dealers do not take the generic "step to facing + pi"
+                // exit: that point is the middle of Tail Sweep. UpdateOnyxiaFight owns their feet,
+                // and StayOutOfFrontalCone skips her.
+                /* frontalConeRange */ 45.0f,
+                // Bellowing Roar, above. Not a dispel: the dispel field is 0.
+                /* wantsTremorTotem */ true,
+                // Knock Away (19633) drops the target's threat by 25 percent and hits whoever she
+                // is on. A second tank sitting on her threat becomes that target the first time it
+                // lands, she turns, and the breath goes across the raid. Offtanks take whelps.
+                /* offTankSecondOnThreat */ false,
+                /* spareControlClass */ 0,
+                // Flame Breath, Fireball (18392), the deep-breath links and Heated Ground are
+                // school 2. Engulfing Flames (20019) is not cast. The spell the script names
+                // SPELL_DEEPBREATH (23461) is not cast either.
+                //
+                // Fire Resistance is the water totem, so it replaces Mana Spring for the parties
+                // that eat the fire. On the ground the breath is the front cone and that is the
+                // tank's party. In the air, Fireball walks the raid and every party wants it;
+                // that promotion is a phase, which this mask cannot say, and the shaman reads it
+                // off her hover aura. Bellowing Roar stays a raid totem (the radius is the room)
+                // and is likewise only phase 3.
+                /* wantedTotems */ DT_TOTEM_FIRE_RESISTANCE,
+                /* tankPartyTotems */ DT_TOTEM_FIRE_RESISTANCE,
+                /* tremorForTankParty */ false,
+            },
+            {
+                NPC_ONYXIAN_WARDER,
+                // Fire Nova (20203), instant, 20 yards, every 12 seconds, centred on the warder.
+                // Casters and healers hold outside it; melee and tanks are exempt as above, and the
+                // tank is what walks the warder off the group. See PullWarderClearOfGroup.
+                /* rangedStandoff */ 22.0f,
+                /* breakSightSpellId */ 0,
+                /* anchor */ 0.0f, 0.0f, 0.0f, 0.0f,
+                /* burnBelowPercent */ 0.0f,
+                /* summonEntries */ {},
+            },
+        },
+
+        // The platform, from the script's own coordinates, not from a diagram.
+        //
+        // Centre (-28, -215) sits between the north and south air waypoints. 46 yards reaches the
+        // whelp spawns (-30, -254) and (-30, -177) and does not reach the evade line at her X of
+        // -95. minZ -90.5 is the platform: the heated-ground pits are -92 to -96, so a chase that
+        // steps into one is refused. maxZ -80 is the ceiling: phase 2 flies at about -65, and a
+        // melee bot must not follow her off the floor. recoverRadius 70 brings back a fear that
+        // ran toward the tunnel.
+        /* holdLines */
+        {
+            { -28.0f, -215.0f, -88.0f, 46.0f, -90.5f, 70.0f, false, -80.0f },
+        },
+
+        /* ignoreEntries */ {},
+
+        // Heated Ground, east chain 22191 and west chain 22197, and every link through 22202.
+        // Cast when a deep breath starts, into the pits, not as a pulse across the platform.
+        // Lava Fissures are not in trapEntries. Their template radius is 0, and
+        // DungeonTrapField skips those, so listing them would do nothing. Phase 3 steps
+        // off the spawned objects themselves. See OnyxiaStepOffFissure.
+        /* groundHazardSpellIds */
+        {
+            22191, 22192, 22193, 22194, 22195, 22196,
+            22197, 22198, 22199, 22200, 22201, 22202,
+        },
+
+        /* interceptEntries */ {},
+        /* interceptSparesTank */ false,
+
+        // A fear on a whelp walks it into the eggs. They are killed, not controlled.
+        /* neverControlEntries */ { NPC_ONYXIAN_WHELP },
+    },
+};
+
+// Raids with nothing written down for them yet but the resistances their fights call for. Every
+// creature's want was read off the school of its damaging spells in spell_template (2 fire,
+// 3 nature, 4 frost), from the spell ids its script names -- none of these bosses has a spell list.
+// No map-wide want on any of them: their trash is mixed, and a boss entry swaps the totem in for
+// exactly the fight that needs it.
+//
+// Onyxia is not here. She has a full entry in g_dungeonTactics, and GetTotemTactics prefers that
+// the moment one exists. A second copy in this list would be a second source of truth.
+DungeonTactics MakeTotemOnlyTactics(uint32 mapId, char const* name,
+                                    std::vector<DungeonCreatureTactic> creatures)
+{
+    DungeonTactics tactics = {};
+    tactics.mapId = mapId;
+    tactics.name = name;
+    tactics.creatures = std::move(creatures);
+    return tactics;
+}
+
+DungeonTactics const g_totemOnlyTactics[] =
+{
+    // Vaelastrasz's Flame Breath, Fire Nova and Burning Adrenaline; Firemaw's Flame Buffet, a
+    // raid-wide stacking fire debuff; and the three drakes' Shadow Flame, which for all its name is
+    // school 2.
+    MakeTotemOnlyTactics(MAP_BLACKWING_LAIR, "Blackwing Lair",
+    {
+        TotemTactic(NPC_VAELASTRASZ, DT_TOTEM_FIRE_RESISTANCE),
+        TotemTactic(NPC_FIREMAW, DT_TOTEM_FIRE_RESISTANCE),
+        TotemTactic(NPC_EBONROC, DT_TOTEM_FIRE_RESISTANCE),
+        TotemTactic(NPC_FLAMEGOR, DT_TOTEM_FIRE_RESISTANCE),
+    }),
+
+    // Nature throughout: Lord Kri's Toxic Volley, Viscidus's Poison Bolt Volley and Toxin,
+    // Huhuran's Acid Spit and Noxious Poison, Ouro's Sand Blast and Quake.
+    MakeTotemOnlyTactics(MAP_AHN_QIRAJ_TEMPLE, "Temple of Ahn'Qiraj",
+    {
+        TotemTactic(NPC_LORD_KRI, DT_TOTEM_NATURE_RESISTANCE),
+        TotemTactic(NPC_VISCIDUS, DT_TOTEM_NATURE_RESISTANCE),
+        TotemTactic(NPC_PRINCESS_HUHURAN, DT_TOTEM_NATURE_RESISTANCE),
+        TotemTactic(NPC_OURO, DT_TOTEM_NATURE_RESISTANCE),
+    }),
+
+    // Sapphiron's Frost Breath, Icebolt and Chill and Kel'Thuzad's Frostbolts are frost. The
+    // nature fights are Maexxna's Poison Shock and Web Spray, Grobbulus's Slime Spray and Poison,
+    // Thaddius's Chain Lightning and charges, Heigan's Eruption and Plague Cloud -- school 3, not
+    // fire, whatever an eruption sounds like -- and Faerlina's Poison Bolt Volley, whose Rain of
+    // Fire beside it takes the water slot. Thane Korth'azz's Meteor is the Horsemen's fire.
+    MakeTotemOnlyTactics(MAP_NAXXRAMAS, "Naxxramas",
+    {
+        TotemTactic(NPC_SAPPHIRON, DT_TOTEM_FROST_RESISTANCE),
+        TotemTactic(NPC_KELTHUZAD, DT_TOTEM_FROST_RESISTANCE),
+        TotemTactic(NPC_MAEXXNA, DT_TOTEM_NATURE_RESISTANCE),
+        TotemTactic(NPC_GROBBULUS, DT_TOTEM_NATURE_RESISTANCE),
+        TotemTactic(NPC_THADDIUS, DT_TOTEM_NATURE_RESISTANCE),
+        TotemTactic(NPC_HEIGAN_THE_UNCLEAN, DT_TOTEM_NATURE_RESISTANCE),
+        TotemTactic(NPC_GRAND_WIDOW_FAERLINA, DT_TOTEM_NATURE_RESISTANCE | DT_TOTEM_FIRE_RESISTANCE),
+        TotemTactic(NPC_THANE_KORTHAZZ, DT_TOTEM_FIRE_RESISTANCE),
+    }),
 };
 
 } // namespace
@@ -1510,6 +3053,43 @@ bool DungeonTactics::GetFightAnchor(uint32 creatureEntry, float& x, float& y, fl
     return false;
 }
 
+bool DungeonTactics::IsAnchorTankOnly(uint32 creatureEntry) const
+{
+    for (auto const& tactic : creatures)
+        if (tactic.creatureEntry == creatureEntry)
+            return tactic.anchorTankOnly;
+
+    return false;
+}
+
+bool DungeonTactics::GetHealerSpot(uint32 creatureEntry, float& x, float& y, float& z) const
+{
+    for (auto const& tactic : creatures)
+    {
+        if (tactic.creatureEntry != creatureEntry)
+            continue;
+
+        if (tactic.healerSpotX == 0.0f && tactic.healerSpotY == 0.0f && tactic.healerSpotZ == 0.0f)
+            return false;
+
+        x = tactic.healerSpotX;
+        y = tactic.healerSpotY;
+        z = tactic.healerSpotZ;
+        return true;
+    }
+
+    return false;
+}
+
+bool DungeonTactics::IsInterceptEntry(uint32 creatureEntry) const
+{
+    for (uint32 entry : interceptEntries)
+        if (entry == creatureEntry)
+            return true;
+
+    return false;
+}
+
 float DungeonTactics::GetRangedStandoff(uint32 creatureEntry) const
 {
     for (auto const& tactic : creatures)
@@ -1517,6 +3097,24 @@ float DungeonTactics::GetRangedStandoff(uint32 creatureEntry) const
             return tactic.rangedStandoff;
 
     return 0.0f;
+}
+
+float DungeonTactics::GetHealerStandoff(uint32 creatureEntry) const
+{
+    for (auto const& tactic : creatures)
+        if (tactic.creatureEntry == creatureEntry)
+            return tactic.healerStandoff;
+
+    return 0.0f;
+}
+
+bool DungeonTactics::IsNeverControlled(uint32 creatureEntry) const
+{
+    for (uint32 entry : neverControlEntries)
+        if (entry == creatureEntry)
+            return true;
+
+    return false;
 }
 
 uint32 DungeonTactics::GetBreakSightSpell(uint32 creatureEntry) const
@@ -1560,6 +3158,9 @@ DungeonHoldLine const* DungeonTactics::GetHoldLineAt(float x, float y, float z) 
     for (auto const& line : holdLines)
     {
         if (z < line.minZ)
+            continue;
+
+        if (line.maxZ != 0.0f && z > line.maxZ)
             continue;
 
         float const dx = x - line.x;
@@ -1611,6 +3212,18 @@ DungeonHoldLine const* DungeonTactics::GetHoldLineToRecover(float x, float y, fl
 DungeonTactics const* GetDungeonTactics(uint32 mapId)
 {
     for (auto const& tactics : g_dungeonTactics)
+        if (tactics.mapId == mapId)
+            return &tactics;
+
+    return nullptr;
+}
+
+DungeonTactics const* GetTotemTactics(uint32 mapId)
+{
+    if (DungeonTactics const* pTactics = GetDungeonTactics(mapId))
+        return pTactics;
+
+    for (auto const& tactics : g_totemOnlyTactics)
         if (tactics.mapId == mapId)
             return &tactics;
 
@@ -1681,6 +3294,180 @@ float DungeonTactics::GetHealWatchPercent(uint32 creatureEntry) const
     return 0.0f;
 }
 
+float DungeonTactics::GetFrontalConeRange(uint32 creatureEntry) const
+{
+    for (auto const& tactic : creatures)
+        if (tactic.creatureEntry == creatureEntry)
+            return tactic.frontalConeRange;
+
+    return 0.0f;
+}
+
+bool DungeonTactics::WantsTremorFor(uint32 creatureEntry) const
+{
+    for (auto const& tactic : creatures)
+        if (tactic.creatureEntry == creatureEntry)
+            return tactic.wantsTremorTotem;
+
+    return false;
+}
+
+uint8 DungeonTactics::GetWantedTotemsFor(uint32 creatureEntry) const
+{
+    for (auto const& tactic : creatures)
+        if (tactic.creatureEntry == creatureEntry)
+            return tactic.wantedTotems;
+
+    return 0;
+}
+
+uint8 DungeonTactics::GetTankPartyTotemsFor(uint32 creatureEntry) const
+{
+    for (auto const& tactic : creatures)
+        if (tactic.creatureEntry == creatureEntry)
+            return tactic.tankPartyTotems;
+
+    return 0;
+}
+
+bool DungeonTactics::TremorForTankParty(uint32 creatureEntry) const
+{
+    for (auto const& tactic : creatures)
+        if (tactic.creatureEntry == creatureEntry)
+            return tactic.tremorForTankParty;
+
+    return false;
+}
+
+bool DungeonTactics::IsSecondOnThreatWanted(uint32 creatureEntry) const
+{
+    for (auto const& tactic : creatures)
+        if (tactic.creatureEntry == creatureEntry)
+            return tactic.offTankSecondOnThreat;
+
+    return false;
+}
+
+uint8 DungeonTactics::GetSpareControlClass(uint32 creatureEntry) const
+{
+    for (auto const& tactic : creatures)
+        if (tactic.creatureEntry == creatureEntry)
+            return tactic.spareControlClass;
+
+    return 0;
+}
+
+bool DungeonTactics::IsTrapEntry(uint32 goEntry) const
+{
+    for (uint32 entry : trapEntries)
+        if (entry == goEntry)
+            return true;
+
+    return false;
+}
+
+float DungeonTactics::GetSpreadRadius(uint32 spellId) const
+{
+    for (auto const& aura : spreadAuras)
+        if (aura.spellId == spellId)
+            return aura.radius;
+
+    return 0.0f;
+}
+
+bool DungeonTactics::IsStealthedEntry(uint32 creatureEntry) const
+{
+    for (uint32 entry : stealthedEntries)
+        if (entry == creatureEntry)
+            return true;
+
+    return false;
+}
+
+bool DungeonTactics::IsEvadeFailEntry(uint32 creatureEntry) const
+{
+    for (uint32 entry : evadeFailEntries)
+        if (entry == creatureEntry)
+            return true;
+
+    return false;
+}
+
+void DungeonTrapField::Collect(WorldObject const* pCenter, float range)
+{
+    traps.clear();
+
+    if (!pCenter || !pCenter->IsInWorld())
+        return;
+
+    DungeonTactics const* pTactics = GetDungeonTactics(pCenter->GetMapId());
+    if (!pTactics || pTactics->trapEntries.empty())
+        return;
+
+    for (uint32 entry : pTactics->trapEntries)
+    {
+        std::list<GameObject*> found;
+        MaNGOS::AllGameObjectsWithEntryInRange check(pCenter, entry, range);
+        MaNGOS::GameObjectListSearcher<MaNGOS::AllGameObjectsWithEntryInRange> searcher(found, check);
+        Cell::VisitGridObjects(pCenter, searcher, range);
+
+        for (GameObject const* pGo : found)
+        {
+            // A spent egg despawns on its one charge, so whatever is still spawned is armed.
+            if (!pGo->isSpawned() || pGo->GetGoType() != GAMEOBJECT_TYPE_TRAP)
+                continue;
+
+            float const radius = float(pGo->GetGOInfo()->trap.radius);
+            if (radius <= 0.0f)
+                continue;
+
+            traps.push_back({ pGo->GetPositionX(), pGo->GetPositionY(), pGo->GetPositionZ(), radius });
+        }
+    }
+}
+
+bool DungeonTrapField::LegTouches(float startX, float startY, float startZ,
+                                  float ax, float ay, float az, float bx, float by, float bz,
+                                  float margin, float* pHitX, float* pHitY) const
+{
+    float const dx = bx - ax;
+    float const dy = by - ay;
+    float const dz = bz - az;
+    float const lengthSq = dx * dx + dy * dy + dz * dz;
+
+    for (Trap const& trap : traps)
+    {
+        // The trap's own test is a sphere -- AnyPlayerInObjectRangeCheck, three dimensional --
+        // so this is too, which is what lets a route on the floor above an egg through.
+        float const sx = startX - trap.x;
+        float const sy = startY - trap.y;
+        float const sz = startZ - trap.z;
+        float const startDist = sqrt(sx * sx + sy * sy + sz * sz);
+        float const limit = std::min(trap.radius + margin, startDist - 0.05f);
+
+        float t = 0.0f;
+        if (lengthSq > 0.0f)
+        {
+            t = ((trap.x - ax) * dx + (trap.y - ay) * dy + (trap.z - az) * dz) / lengthSq;
+            t = std::max(0.0f, std::min(1.0f, t));
+        }
+
+        float const cx = ax + dx * t - trap.x;
+        float const cy = ay + dy * t - trap.y;
+        float const cz = az + dz * t - trap.z;
+        if ((cx * cx + cy * cy + cz * cz) >= limit * limit)
+            continue;
+
+        if (pHitX)
+            *pHitX = trap.x;
+        if (pHitY)
+            *pHitY = trap.y;
+        return true;
+    }
+
+    return false;
+}
+
 bool DungeonTactics::IsGroundHazard(uint32 spellId) const
 {
     for (uint32 id : groundHazardSpellIds)
@@ -1694,6 +3481,42 @@ bool DungeonTactics::IsIgnoredByParty(uint32 creatureEntry) const
 {
     for (uint32 entry : ignoreEntries)
         if (entry == creatureEntry)
+            return true;
+
+    return false;
+}
+
+bool DungeonTactics::IsSelfDefenceOnly(uint32 creatureEntry) const
+{
+    for (uint32 entry : selfDefenceOnlyEntries)
+        if (entry == creatureEntry)
+            return true;
+
+    return false;
+}
+
+bool DungeonTactics::IsKeptFromAreaDamage(uint32 creatureEntry) const
+{
+    for (auto const& tactic : creatures)
+        if (tactic.creatureEntry == creatureEntry)
+            return tactic.keepAreaDamageOff;
+
+    return false;
+}
+
+bool DungeonTactics::MustInterruptEveryHeal(uint32 creatureEntry) const
+{
+    for (auto const& tactic : creatures)
+        if (tactic.creatureEntry == creatureEntry)
+            return tactic.interruptEveryHeal;
+
+    return false;
+}
+
+bool DungeonTactics::HasHealerToInterrupt() const
+{
+    for (auto const& tactic : creatures)
+        if (tactic.interruptEveryHeal)
             return true;
 
     return false;

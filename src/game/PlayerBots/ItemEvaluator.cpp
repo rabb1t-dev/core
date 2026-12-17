@@ -29,6 +29,8 @@
 #include "Database/DBCEnums.h"
 #include "Database/DatabaseEnv.h"
 #include "Log.h"
+#include "World.h"
+#include "QuestDef.h"
 #include "Policies/SingletonImp.h"
 
 #include <algorithm>
@@ -98,6 +100,34 @@ namespace
             || (mask & SPELL_SCHOOL_MASK_MAGIC) == SPELL_SCHOOL_MASK_MAGIC;
     }
 
+    // The schools a spec's damage spells are in. A warlock of every spec here is a Shadow Bolt
+    // caster, which is what left Anastari Heirloom's shadow damage scored at zero and passed on
+    // by the warlock it drops for. Healing specs get the school of their damage filler.
+    uint32 SpecDamageSchools(uint8 classId, std::string const& spec)
+    {
+        switch (classId)
+        {
+            case CLASS_PRIEST:
+                return spec.find("shadow") != std::string::npos ? SPELL_SCHOOL_MASK_SHADOW : SPELL_SCHOOL_MASK_HOLY;
+            case CLASS_PALADIN:
+                return SPELL_SCHOOL_MASK_HOLY;
+            case CLASS_SHAMAN:
+                return SPELL_SCHOOL_MASK_NATURE | SPELL_SCHOOL_MASK_FIRE;
+            case CLASS_MAGE:
+                if (spec.find("fire") != std::string::npos)
+                    return SPELL_SCHOOL_MASK_FIRE;
+                if (spec.find("arcane") != std::string::npos)
+                    return SPELL_SCHOOL_MASK_FROST | SPELL_SCHOOL_MASK_ARCANE;
+                return SPELL_SCHOOL_MASK_FROST;
+            case CLASS_WARLOCK:
+                return SPELL_SCHOOL_MASK_SHADOW;
+            case CLASS_DRUID:
+                return SPELL_SCHOOL_MASK_NATURE | SPELL_SCHOOL_MASK_ARCANE;
+            default:
+                return 0;
+        }
+    }
+
     std::string WeightKey(uint8 classId, std::string const& spec)
     {
         return std::to_string(uint32(classId)) + ":" + spec;
@@ -109,6 +139,7 @@ INSTANTIATE_SINGLETON_1(ItemEvaluator);
 void ItemEvaluator::Load()
 {
     m_weights.clear();
+    LoadItemSources();
 
     std::unique_ptr<QueryResult> result(WorldDatabase.Query(
         "SELECT `class`, `spec`,"
@@ -163,6 +194,7 @@ void ItemEvaluator::Load()
         w.hit_cap = fields[30].GetFloat();
         w.sphit_cap = fields[31].GetFloat();
         w.weapon_skill_cap = fields[32].GetFloat();
+        w.spdmg_schools = SpecDamageSchools(w.classId, w.spec);
 
         m_weights[WeightKey(w.classId, w.spec)] = w;
         ++count;
@@ -170,6 +202,211 @@ void ItemEvaluator::Load()
     while (result->NextRow());
 
     sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, ">> Loaded %u raidguild_stat_weight rows", count);
+}
+
+void ItemEvaluator::LoadItemSources()
+{
+    m_sources.clear();
+    m_questStarterFactions.clear();
+
+    uint32 const patch = sWorld.GetWowPatch();
+
+    // Every loot table a character can collect from. Negative mincountOrRef is a reference
+    // row, whose items are listed in reference_loot_template under their own entry.
+    static char const* const lootTables[] =
+    {
+        "creature_loot_template", "gameobject_loot_template", "item_loot_template",
+        "reference_loot_template", "pickpocketing_loot_template", "skinning_loot_template",
+        "fishing_loot_template",
+    };
+    uint32 dropped = 0;
+    for (char const* table : lootTables)
+    {
+        std::unique_ptr<QueryResult> result(WorldDatabase.PQuery(
+            "SELECT DISTINCT `item` FROM `%s` WHERE `mincountOrRef` > 0 AND `patch_min` <= %u AND `patch_max` >= %u",
+            table, uint32(patch), uint32(patch)));
+        if (!result)
+            continue;
+
+        do
+        {
+            m_sources[result->Fetch()[0].GetUInt32()].open = true;
+            ++dropped;
+        }
+        while (result->NextRow());
+    }
+
+    // Made by a profession. A create-item spell nobody can learn is a script or a test spell,
+    // and the item it names is no easier to come by for existing.
+    uint32 crafted = 0;
+    for (uint32 spellId = 1; spellId < sSpellMgr.GetMaxSpellId(); ++spellId)
+    {
+        SpellEntry const* pSpell = sSpellMgr.GetSpellEntry(spellId);
+        if (!pSpell)
+            continue;
+
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            if (pSpell->Effect[i] != SPELL_EFFECT_CREATE_ITEM || !pSpell->EffectItemType[i])
+                continue;
+
+            SkillLineAbilityMapBounds const bounds = sSpellMgr.GetSkillLineAbilityMapBoundsBySpellId(spellId);
+            if (bounds.first == bounds.second)
+                continue;
+
+            m_sources[uint32(pSpell->EffectItemType[i])].open = true;
+            ++crafted;
+        }
+    }
+
+    uint32 sold = 0;
+    if (std::unique_ptr<QueryResult> result{WorldDatabase.Query(
+            "SELECT DISTINCT v.`item`, ct.`faction` FROM `npc_vendor` v"
+            " JOIN `creature_template` ct ON ct.`entry` = v.`entry`"
+            " UNION SELECT DISTINCT vt.`item`, ct.`faction` FROM `npc_vendor_template` vt"
+            " JOIN `creature_template` ct ON ct.`vendor_id` = vt.`entry`")})
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            std::vector<uint32>& factions = m_sources[fields[0].GetUInt32()].vendorFactions;
+            uint32 const faction = fields[1].GetUInt32();
+            if (std::find(factions.begin(), factions.end(), faction) == factions.end())
+                factions.push_back(faction);
+            ++sold;
+        }
+        while (result->NextRow());
+    }
+
+    uint32 rewarded = 0;
+    for (auto const& itr : sObjectMgr.GetQuestTemplates())
+    {
+        Quest const* pQuest = itr.second.get();
+        auto add = [&](uint32 itemId)
+        {
+            if (!itemId)
+                return;
+            std::vector<uint32>& quests = m_sources[itemId].quests;
+            if (std::find(quests.begin(), quests.end(), pQuest->GetQuestId()) == quests.end())
+                quests.push_back(pQuest->GetQuestId());
+            ++rewarded;
+        };
+
+        for (uint32 itemId : pQuest->RewChoiceItemId)
+            add(itemId);
+        for (uint32 itemId : pQuest->RewItemId)
+            add(itemId);
+    }
+
+    for (auto const& itr : sObjectMgr.GetCreatureQuestRelationsMap())
+    {
+        CreatureInfo const* pInfo = sObjectMgr.GetCreatureTemplate(itr.first);
+        if (!pInfo)
+            continue;
+
+        std::vector<uint32>& factions = m_questStarterFactions[itr.second];
+        if (std::find(factions.begin(), factions.end(), pInfo->faction) == factions.end())
+            factions.push_back(pInfo->faction);
+    }
+
+    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, ">> Indexed item sources: %u items, %u drop rows, %u crafts, %u vendor rows, %u quest rewards",
+        uint32(m_sources.size()), dropped, crafted, sold, rewarded);
+}
+
+namespace
+{
+    bool IsHostileFaction(Player const* pPlayer, uint32 factionTemplateId)
+    {
+        FactionTemplateEntry const* pOurs = pPlayer->GetFactionTemplateEntry();
+        FactionTemplateEntry const* pTheirs = sObjectMgr.GetFactionTemplateEntry(factionTemplateId);
+        if (!pOurs || !pTheirs)
+            return false;
+
+        return pTheirs->IsHostileTo(*pOurs) || pOurs->IsHostileTo(*pTheirs);
+    }
+}
+
+bool ItemEvaluator::IsQuestReachable(Player const* pPlayer, uint32 questId) const
+{
+    Quest const* pQuest = sObjectMgr.GetQuestTemplate(questId);
+    if (!pQuest)
+        return false;
+
+    if (pQuest->GetRequiredRaces() && !(pQuest->GetRequiredRaces() & pPlayer->GetRaceMask()))
+        return false;
+
+    if (pQuest->GetRequiredClasses() && !(pQuest->GetRequiredClasses() & pPlayer->GetClassMask()))
+        return false;
+
+    auto const itr = m_questStarterFactions.find(questId);
+    if (itr == m_questStarterFactions.end())
+        return true;
+
+    for (uint32 faction : itr->second)
+        if (!IsHostileFaction(pPlayer, faction))
+            return true;
+
+    return false;
+}
+
+bool ItemEvaluator::CanObtain(Player const* pPlayer, ItemPrototype const* pProto,
+                              std::set<uint32> const& claimedQuests, uint32* pQuestId) const
+{
+    if (pQuestId)
+        *pQuestId = 0;
+
+    if (!pPlayer || !pProto)
+        return false;
+
+    auto const itr = m_sources.find(pProto->ItemId);
+    if (itr == m_sources.end())
+        return true;
+
+    ItemSources const& sources = itr->second;
+    if (sources.open)
+        return true;
+
+    for (uint32 faction : sources.vendorFactions)
+        if (!IsHostileFaction(pPlayer, faction))
+            return true;
+
+    for (uint32 questId : sources.quests)
+    {
+        if (claimedQuests.count(questId) || !IsQuestReachable(pPlayer, questId))
+            continue;
+
+        Quest const* pQuest = sObjectMgr.GetQuestTemplate(questId);
+        if (pQuestId && !pQuest->IsRepeatable())
+            *pQuestId = questId;
+        return true;
+    }
+
+    return false;
+}
+
+uint32 ItemEvaluator::SourceQuestOf(Player const* pPlayer, ItemPrototype const* pProto,
+                                    std::set<uint32> const& claimedQuests) const
+{
+    uint32 questId = 0;
+    CanObtain(pPlayer, pProto, claimedQuests, &questId);
+    return questId;
+}
+
+uint8 ItemEvaluator::ItemSetClass(uint32 setId)
+{
+    switch (setId)
+    {
+        case 181: case 517: return CLASS_MAGE;      // Magister's, Sorcerer's
+        case 182: case 514: return CLASS_PRIEST;    // Devout, Virtuous
+        case 183: case 518: return CLASS_WARLOCK;   // Dreadmist, Deathmist
+        case 184: case 512: return CLASS_ROGUE;     // Shadowcraft, Darkmantle
+        case 185: case 513: return CLASS_DRUID;     // Wildheart, Feralheart
+        case 186: case 515: return CLASS_HUNTER;    // Beaststalker, Beastmaster
+        case 187: case 519: return CLASS_SHAMAN;    // The Elements, The Five Thunders
+        case 188: case 516: return CLASS_PALADIN;   // Lightforge, Soulforge
+        case 189: case 511: return CLASS_WARRIOR;   // Valor, Heroism
+        default:            return 0;
+    }
 }
 
 bool ItemEvaluator::HasWeights(uint8 classId, std::string const& spec) const
@@ -211,7 +448,15 @@ StatWeights const* ItemEvaluator::GetWeights(uint8 classId, std::string const& s
 
 float ItemEvaluator::Score(ResolvedStats const& s, StatWeights const& w) const
 {
-    return s.avg_hit * w.avg_hit
+    // The best of the spec's schools rather than their sum: a spec casting two schools
+    // spends each cast in one of them.
+    int32 schoolDamage = 0;
+    for (uint32 school = SPELL_SCHOOL_HOLY; school <= SPELL_SCHOOL_ARCANE; ++school)
+        if (w.spdmg_schools & (1 << school))
+            schoolDamage = std::max(schoolDamage, s.spdmg_school[school]);
+
+    return float(schoolDamage) * w.spdmg
+         + s.avg_hit * w.avg_hit
          + s.dps * w.dps
          + s.speed * w.speed
          + float(s.armor) * w.armor
@@ -270,6 +515,8 @@ namespace
         dest.ranged_ap += src.ranged_ap;
 
         dest.spdmg += src.spdmg;
+        for (uint32 school = 0; school < 7; ++school)
+            dest.spdmg_school[school] += src.spdmg_school[school];
         dest.sppen += src.sppen;
         dest.sphit += src.sphit;
         dest.spcrit += src.spcrit;
@@ -485,6 +732,12 @@ void ItemEvaluator::ApplySpell(ResolvedStats& stats, SpellEntry const* pSpell) c
             {
                 if (IsAllSchoolsMagic(misc))
                     stats.spdmg += amount;
+                else
+                {
+                    for (uint32 school = SPELL_SCHOOL_HOLY; school <= SPELL_SCHOOL_ARCANE; ++school)
+                        if (uint32(misc) & (1 << school))
+                            stats.spdmg_school[school] += amount;
+                }
                 break;
             }
             case SPELL_AURA_MOD_HEALING_DONE:
@@ -1001,6 +1254,19 @@ uint32 ItemEvaluator::OptimizeEquipment(Player* pPlayer, StatWeights const& weig
         return itr->second;
     };
 
+    // An off-hand weapon swings for half its damage before talents, and never carries an
+    // instant strike: Sinister Strike, Backstab, Mortal Strike and Whirlwind all hit with the
+    // main hand. Summing the hands as equals made every arrangement of two one-handers score
+    // the same, so whichever order they arrived in was kept, and a sword rogue fought with its
+    // dagger in the main hand.
+    float const offHandShare =
+        0.5f * (1.0f + float(pPlayer->GetTotalAuraModifier(SPELL_AURA_MOD_OFFHAND_DAMAGE_PCT)) / 100.0f);
+
+    auto isWeapon = [](Item* pItem)
+    {
+        return pItem && pItem->GetProto() && pItem->GetProto()->Class == ITEM_CLASS_WEAPON;
+    };
+
     // The number this pass maximises. Not the sum of per-slot scores: caps mean the total is
     // worth less than its parts once a stat runs past the point of usefulness, and set
     // bonuses mean it can be worth more.
@@ -1015,12 +1281,25 @@ uint32 ItemEvaluator::OptimizeEquipment(Player* pPlayer, StatWeights const& weig
         uint32 setCounts[EQUIPMENT_SLOT_END] = {};
         uint32 setsSeen = 0;
 
-        for (Item* pItem : a)
+        bool const dualWielding = isWeapon(a[EQUIPMENT_SLOT_MAINHAND]) &&
+                                  isWeapon(a[EQUIPMENT_SLOT_OFFHAND]);
+
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
         {
+            Item* pItem = a[slot];
             if (!pItem)
                 continue;
 
-            AddStats(total, resolved[pItem]);
+            if (dualWielding && slot == EQUIPMENT_SLOT_OFFHAND)
+            {
+                ResolvedStats offHand = resolved[pItem];
+                offHand.avg_hit *= offHandShare;
+                offHand.dps *= offHandShare;
+                offHand.speed *= offHandShare;
+                AddStats(total, offHand);
+            }
+            else
+                AddStats(total, resolved[pItem]);
 
             uint32 const setId = pItem->GetProto()->ItemSet;
             if (!setId)
@@ -1101,6 +1380,22 @@ uint32 ItemEvaluator::OptimizeEquipment(Player* pPlayer, StatWeights const& weig
         // better in mail than in nothing.
         if (candidates[slot].empty())
             candidates[slot].swap(wearable);
+
+        // Backstab and Ambush refuse anything but a dagger in the main hand, and a dagger spec
+        // is built around them, so no weight can trade that away. Only when a dagger is there
+        // to hold.
+        if (slot == EQUIPMENT_SLOT_MAINHAND && pPlayer->GetClass() == CLASS_ROGUE &&
+            weights.spec.find("dagger") != std::string::npos)
+        {
+            auto const isDagger = [](Item* pItem)
+            {
+                return pItem->GetProto()->Class == ITEM_CLASS_WEAPON &&
+                       pItem->GetProto()->SubClass == ITEM_SUBCLASS_WEAPON_DAGGER;
+            };
+            if (std::any_of(candidates[slot].begin(), candidates[slot].end(), isDagger))
+                candidates[slot].erase(std::remove_if(candidates[slot].begin(), candidates[slot].end(),
+                    [&](Item* pItem) { return !isDagger(pItem); }), candidates[slot].end());
+        }
 
         // Best first, and ties broken on guid rather than left to whatever order the bags
         // happened to be walked in. Two members offered the same gear have to reach the same
