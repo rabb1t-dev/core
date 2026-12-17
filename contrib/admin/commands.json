@@ -3838,8 +3838,8 @@
    "group": "raidguild",
    "security": 6,
    "console": true,
-   "args": "",
-   "desc": "Every raid guild member and their spec."
+   "args": "[randomname]",
+   "desc": "Every raid guild member and their spec, or one unused random bot name."
   },
   {
    "name": "raidguild provision",

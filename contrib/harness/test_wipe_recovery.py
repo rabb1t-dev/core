@@ -6,6 +6,11 @@ recovered by the surviving healer, with nobody releasing. A full wipe leaves nob
 to cast anything, so bots have to release and get themselves back on their feet,
 which is the case that used to leave the whole group on the floor permanently.
 
+A third case is the one a player actually lives through: the leader dies with the group and
+releases. The bots should then stay ghosts, walk back behind the leader's ghost at the same
+ghost speed, and stand up at their own bodies once the leader has, rather than rising on their
+own and being fetched back to the graveyard alive.
+
 Run on the server host, with VMANGOS_SOAP_USER and VMANGOS_SOAP_PASSWORD set to a
 GM account: python3 test_wipe_recovery.py
 """
@@ -32,6 +37,22 @@ HOME = (-600, -2515, 92, 1)
 
 # Must exceed PartyBot.DeathRecoveryTimeout plus a margin for the ten second cast.
 RECOVERY_TIMEOUT = 180.0
+
+# Where the leader-led wipe happens: two hundred yards of clean mesh from the Crossroads
+# graveyard that HOME sits beside, which is far enough that a bot going its own way and a bot
+# following the leader end up in different places.
+WIPE_SPOT = (-800.0, -2550.0, 95.0, 1)
+
+# Death.Ghost.RunSpeed.World on the dev server, as a rate against normal running.
+GHOST_SPEED = 3.0
+
+# How near the leader a following ghost has to be to count as with them. Bots stand four yards
+# back; the slack is for the half second it takes them to notice the leader moved.
+WITH_LEADER = 25.0
+
+# The step the leader's ghost is moved in. Well inside the eighty yards a bot will trail before
+# giving up on the leader, so the walk tests following and not the fallback.
+LEG = 25.0
 
 
 def bots(harness):
@@ -196,13 +217,237 @@ def test_full_wipe(harness):
     return failures
 
 
-def main():
-    harness = Harness.from_env()
-    harness.login(LEADER)
-    harness.execute(LEADER, f"character level {LEADER} 60")
+def position(info):
+    return float(info["x"]), float(info["y"]), float(info["z"])
+
+
+def distance(a, b):
+    return sum((p - q) ** 2 for p, q in zip(a, b)) ** 0.5
+
+
+def ghosts(harness, names):
+    """Fresh info for each bot, keyed by name. A bot mid teleport reads as missing."""
+    return {n: i for n in names if (i := harness.info(n))}
+
+
+def check_ghost_speed(info, who):
+    speed = float(info.get("runspeed", "nan"))
+    if abs(speed - GHOST_SPEED) > 0.01:
+        return f"{who} runs at {speed:.2f} as a ghost, expected {GHOST_SPEED:.2f}"
+    return None
+
+
+def kill_and_release_leader(harness):
+    """Kill the leader and press release for it. Returns an error string, or None.
+
+    A death is JUST_DIED until the next world update turns it into a corpse, and release is
+    refused before then, exactly as it is for a client.
+    """
+    harness.execute(LEADER, "die")
+    deadline = time.time() + 10.0
+    while time.time() < deadline:
+        if int(harness.info(LEADER)["deathstate"]) == CORPSE:
+            harness.execute(LEADER, "release")
+            return None
+        time.sleep(0.2)
+    return "the leader never became a corpse to release"
+
+
+def test_wipe_with_leader(harness):
+    """The leader dies too and releases: the group goes back as ghosts, together.
+
+    The leader here is headless and cannot press release, so .harness exec release stands in
+    for the button. Its ghost is walked back in short legs, and at every leg every bot has to be
+    a ghost beside it; then the leader is stood up at its body and every bot has to rise at its
+    own, not at the graveyard.
+    """
+    members, error = setup(harness, ["priest", "dps", "dps"])
+    if error:
+        return [f"leader wipe setup: {error}"]
+    names = sorted(members)
+
+    # A near teleport lands on the next world update rather than inside the command, so the
+    # leader's position is read on every poll and never taken straight after the order.
+    harness.teleport(LEADER, *WIPE_SPOT)
+
+    def gathered(current):
+        spot = position(harness.info(LEADER))
+        if distance(spot, WIPE_SPOT[:3]) > 10.0:
+            return False
+        infos = ghosts(harness, current)
+        return len(infos) == len(names) and all(
+            distance(position(i), spot) < 30.0 for i in infos.values())
+
+    error = wait_until(harness, gathered, 60.0, "the bots to join the leader at the wipe spot")
+    if error:
+        return [f"leader wipe: {error}"]
+
+    corpses = {n: position(i) for n, i in ghosts(harness, names).items()}
+
+    error = kill(harness, names)
+    if error:
+        return [f"leader wipe: {error}"]
+    error = kill_and_release_leader(harness)
+    if error:
+        return [f"leader wipe: {error}"]
 
     failures = []
-    for test in (test_partial_wipe, test_full_wipe):
+    leader = harness.info(LEADER)
+    if int(leader["deathstate"]) != GHOST:
+        return [f"leader wipe: the leader did not release, deathstate {leader['deathstate']}"]
+    error = check_ghost_speed(leader, "the leader")
+    if error:
+        failures.append(f"leader wipe: {error}")
+
+    risen_early = set()
+
+    def watch(infos):
+        risen_early.update(n for n, i in infos.items() if int(i["deathstate"]) == ALIVE)
+
+    def all_beside_leader(_current):
+        here = position(harness.info(LEADER))
+        infos = ghosts(harness, names)
+        watch(infos)
+        return len(infos) == len(names) and all(
+            int(i["deathstate"]) == GHOST and int(i["map"]) == WIPE_SPOT[3] and
+            distance(position(i), here) < WITH_LEADER for i in infos.values())
+
+    error = wait_until(harness, all_beside_leader, 30.0,
+                       "every bot to release and stand beside the leader's ghost", interval=1.0)
+    if error:
+        return failures + [f"leader wipe: {error}"]
+
+    for name, info in ghosts(harness, names).items():
+        error = check_ghost_speed(info, name)
+        if error:
+            failures.append(f"leader wipe: {error}")
+
+    # A leader standing still at the graveyard is a group standing still at the graveyard. The
+    # old behaviour was to walk off and stand up at the bodies, so give that the time it took.
+    hold_until = time.time() + 15.0
+    while time.time() < hold_until:
+        if not all_beside_leader(None):
+            here = position(harness.info(LEADER))
+            where = {n: (i["deathstate"], round(distance(position(i), here)))
+                     for n, i in ghosts(harness, names).items()}
+            return failures + [f"leader wipe: bots left a stationary leader's ghost: {where}"]
+        time.sleep(1.0)
+
+    route = harness.path(LEADER, *WIPE_SPOT[:3])
+    if route["type"] != "NORMAL":
+        return failures + [f"leader wipe: no route back from the graveyard, {route['type']}"]
+
+    legs = []
+    walked = 0.0
+    for a, b in zip(route["points"], route["points"][1:]):
+        walked += distance(a, b)
+        if walked >= LEG:
+            legs.append(b)
+            walked = 0.0
+    legs.append(route["points"][-1])
+
+    # Near the end each bot hands over to its own run and stops anywhere inside its reclaim
+    # radius, which can leave it further from the leader than a follower stands. That is a bot
+    # that has arrived, and still has to be a ghost.
+    def keeping_up(_current):
+        here = position(harness.info(LEADER))
+        infos = ghosts(harness, names)
+        watch(infos)
+        return len(infos) == len(names) and all(
+            int(i["deathstate"]) == GHOST and int(i["map"]) == WIPE_SPOT[3] and
+            (distance(position(i), here) < WITH_LEADER or
+             distance(position(i), corpses[n]) < 42.0) for n, i in infos.items())
+
+    for i, (x, y, z) in enumerate(legs):
+        harness.teleport(LEADER, x, y, z, WIPE_SPOT[3])
+        error = wait_until(harness, keeping_up, 20.0,
+                           f"every bot to keep up with the leader at leg {i + 1} of {len(legs)}",
+                           interval=0.5)
+        if error:
+            return failures + [f"leader wipe: {error}"]
+
+    if risen_early:
+        failures.append(f"leader wipe: {sorted(risen_early)} rose before the leader did")
+
+    # At the bodies, still a group of ghosts. Every one is inside its reclaim radius by now and
+    # would stand up if it were deciding for itself.
+    time.sleep(5.0)
+    infos = ghosts(harness, names)
+    watch(infos)
+    if risen_early:
+        failures.append(f"leader wipe: {sorted(risen_early)} rose while the leader was a ghost")
+
+    harness.execute(LEADER, "revive")
+
+    def all_risen_at_bodies(_current):
+        infos = ghosts(harness, names)
+        return len(infos) == len(names) and all(
+            int(i["deathstate"]) == ALIVE for i in infos.values())
+
+    # The reclaim delay starts at release and is thirty seconds for a first death, usually spent
+    # by the end of the walk; it doubles for each recent death, up to two minutes.
+    error = wait_until(harness, all_risen_at_bodies, 150.0, "every bot to rise once the leader had",
+                       interval=1.0)
+    if error:
+        return failures + [f"leader wipe: {error}"]
+
+    for name, info in ghosts(harness, names).items():
+        off = distance(position(info), corpses[name])
+        if off > 45.0:
+            failures.append(f"leader wipe: {name} rose {off:.0f} yards from its body, "
+                            f"which is a spirit healer rather than a corpse run")
+        speed = float(info.get("runspeed", "nan"))
+        if abs(speed - 1.0) > 0.01:
+            failures.append(f"leader wipe: {name} kept a run speed of {speed:.2f} after rising")
+
+    # Twice over, because a rate that compounds on each release would only show on the second.
+    leader = harness.info(LEADER)
+    if abs(float(leader["runspeed"]) - 1.0) > 0.01:
+        failures.append(f"leader wipe: the leader kept a run speed of {leader['runspeed']} after rising")
+    error = kill_and_release_leader(harness) or check_ghost_speed(
+        harness.info(LEADER), "the leader on a second release")
+    if error:
+        failures.append(f"leader wipe: {error}")
+    harness.execute(LEADER, "revive")
+
+    return failures
+
+
+def main():
+    global LEADER
+    harness = Harness.from_env()
+
+    # --own-leader runs under a leader of its own, so this suite can share the server with one
+    # that holds Harnessbot. It is the last name in the corpse run suite's pool, on that pool's
+    # account for it: the first name in the pool is Harnessbot itself, and provisioning it means
+    # a level command that briefly takes another suite's leader out of the world.
+    args = sys.argv[1:]
+    if "--own-leader" in args:
+        args.remove("--own-leader")
+        import test_corpse_runs_live as pool
+        index = len(pool.LEADER_NAMES) - 1
+        LEADER = pool.LEADER_NAMES[index]
+        account = f"{pool.LEADER_ACCOUNT_PREFIX}{index}"
+        harness.run(f"account create {account} {pool.LEADER_PASSWORD}", allow_failure=True)
+        harness.run(f"account set gmlevel {account} 6", allow_failure=True)
+        if harness.info(LEADER) is None:
+            harness.run(f"character erase {LEADER}", allow_failure=True)
+            harness.run(f"harness createchar {account} {LEADER} "
+                        f"{pool.LEADER_RACE} {pool.LEADER_CLASS} 0", allow_failure=True)
+
+    harness.login(LEADER)
+    harness.execute(LEADER, f"character level {LEADER} 60")
+    # Changing level takes the character out of the world for a moment, and on a fresh login
+    # the first revive lands in that gap and finds nobody.
+    deadline = time.time() + 30.0
+    while harness.info(LEADER) is None and time.time() < deadline:
+        time.sleep(1.0)
+
+    only = args
+    failures = []
+    for test in (test_partial_wipe, test_full_wipe, test_wipe_with_leader):
+        if only and test.__name__ not in only:
+            continue
         print(f"running {test.__name__}")
         results = test(harness)
         print(f"  {'ok' if not results else 'failed'}")

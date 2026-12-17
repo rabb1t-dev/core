@@ -100,7 +100,10 @@ def summon_roster(harness, members, leader, bot, role="tank", spec="", subgroup=
 
     harness.run("raidguild provision")
     harness.login(leader, timeout=60)
-    harness.run(f"raidguild summon {leader}")
+    # Named, because a bare summon brings every provisioned member on the roster, and summon
+    # sets each one to the leader's level: a level 1 test leader takes the real raid to level 1.
+    summoned = " ".join(name for name, _, _ in members if name != leader)
+    harness.run(f"raidguild summon {leader} {summoned}")
 
     deadline = time.time() + 90.0
     while time.time() < deadline and harness.info(bot) is None:

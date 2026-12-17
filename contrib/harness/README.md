@@ -212,6 +212,12 @@ The command runs with **the caller's** access level, not the puppet's, so the ch
 driven does not need to be a GM. A leading dot is accepted and discarded. Output is relayed back
 to the caller.
 
+`release` is the one command here that is not a chat command: it presses Release Spirit, which is
+a client button and has no command behind it. Without it a headless leader can only ever lie
+unreleased, and the case a player actually lives through -- dying with the group and running back
+as a ghost -- cannot be staged. It is refused until the death has become a corpse, which takes one
+world update after `die`, exactly as it is for a client.
+
 ### `.harness info <character>`
 
 The state of a character and its group. Four kinds of line:
@@ -227,6 +233,9 @@ Fields worth knowing rather than guessing:
 
 - `deathstate` distinguishes a corpse still waiting for a resurrection (`CORPSE`) from a released
   ghost (`DEAD`). `alive=0` cannot express that difference, and all of wipe recovery turns on it.
+- `runspeed` and `swimspeed`, on the `movement` line, are the server's rates against normal. A
+  ghost reads as `Death.Ghost.RunSpeed.World` and drops to 1.00 on rising. They are the server's
+  copy, so they cannot show a real client that never acknowledged a speed change.
 - `teleporting` and `motion` say whether the AI is running at all. A bot stuck mid-teleport is not
   ticked, which from outside is identical to one that has decided to stand still.
 - `mhenchant` and `ohenchant` are the temporary enchant on each weapon, which is how shaman imbues
@@ -429,7 +438,7 @@ Run from the repo root on the server host. Times are for the dev box.
 | --- | --- | --- |
 | `test_corpse_runs_live.py` | A bot dies inside each of the 26 instances and gets back in unaided | ~4 min. `--only`, `--raids`, `--dungeons`, `--workers`, `--trace` |
 | `test_raid_wipe_recovery.py` | Each raid, filled to its player cap, wipes with nobody left standing and walks back | ~11 min. `--only`, `--size` |
-| `test_wipe_recovery.py` | The single-group version of the same thing | |
+| `test_wipe_recovery.py` | The single-group version of the same thing, plus a leader who dies with the group and releases: bots stay ghosts, follow the leader's ghost back at the ghost speed (`runspeed` on the `movement` line of `.harness info`) and rise at their bodies once the leader has | Name test functions to run a subset. `--own-leader` uses a leader other than Harnessbot |
 | `test_maraudon.py` | Maraudon's eight fixed bosses in turn, plus the ground hazard, each asserting the tactic it exists to exercise | `--only`, `--level`, `--keep` |
 | `test_combat_resurrection.py` | A bot killed mid-fight is raised before the fight ends, by a druid or by its own Ankh | ~5 min. `--only rebirth\|reincarnation` |
 | `test_threat_throttling.py` | Damage dealers let the tank open, then hold below the pull threshold while it keeps the target | ~5 min. `--size`, `--duration` |

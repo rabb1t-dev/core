@@ -316,14 +316,14 @@ class Harness:
         return {"summary": summary,
                 "hostiles": sorted(hostiles, key=lambda h: -h["threat"])}
 
-    def select(self, character, entry, range_yards=200.0):
-        """Point a character's selection at the nearest live creature of an entry.
+    def select(self, character, entry, range_yards=200.0, guid=0):
+        """Point a character's selection at the nearest live creature of an entry, or at guid.
 
         None when nothing of that entry is in range. A command arriving over SOAP has selected
         nothing, and `.partybot pull` reads a selection, so this is what makes a scripted pull
         of a real spawn possible at all.
         """
-        text = self.run(f"harness select {character} {entry} {range_yards:.0f}")
+        text = self.run(f"harness select {character} {entry} {range_yards:.0f} {int(guid)}")
         if "select none" in text:
             return None
         return _pairs(text)
