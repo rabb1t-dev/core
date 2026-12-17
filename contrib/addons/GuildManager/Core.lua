@@ -188,8 +188,21 @@ sender:SetScript("OnUpdate", function()
     GM.nextSend = GetTime() + SEND_INTERVAL
     GM.listenUntil = GetTime() + LISTEN_WINDOW
     GM.Trace("> " .. command)
-    SendChatMessage(command, "SAY")
+    SendChatMessage(command, GM.CommandChannel())
 end)
+
+-- The server reads a command off any chat channel, but a ghost cannot use /say, so while dead the
+-- command goes out on the group channel instead, which the dead can still talk in.
+function GM.CommandChannel()
+    if UnitIsDeadOrGhost("player") then
+        if GetNumRaidMembers() > 0 then
+            return "RAID"
+        elseif GetNumPartyMembers() > 0 then
+            return "PARTY"
+        end
+    end
+    return "SAY"
+end
 
 ----------------------------------------------------------------------------------------------------
 -- Receiving
@@ -242,7 +255,7 @@ receiver:SetScript("OnEvent", function()
         -- Each reply keeps the window open, so a long list is not cut off part way through.
         GM.listenUntil = GetTime() + LISTEN_WINDOW
         if word ~= "member" and word ~= "buildinfo" and word ~= "buildweights" and word ~= "gearitem" and
-           word ~= "carried" then
+           word ~= "carried" and word ~= "summoned" then
             GM.Trace("< " .. string.sub(text, 1, 90))
         end
         GM.Guard(word, handler, text)
@@ -297,6 +310,34 @@ GM:Handle("roster", function()
         GM.rosterByName[GM.roster[n].name] = GM.roster[n]
     end
     GM:Fire("roster")
+end)
+
+-- Who is in the world right now, without reading the rest of the roster again. The reply names
+-- only the members that are, so a member it leaves out is offline.
+local collectingOnline = nil
+
+function GM:RequestStatus()
+    collectingOnline = {}
+    self:Send(".raidguild status")
+end
+
+GM:Handle("summoned", function(text)
+    if not collectingOnline then
+        collectingOnline = {}
+    end
+    local name = GM.Lead(text, "name")
+    if name then
+        collectingOnline[name] = true
+    end
+end)
+
+GM:Handle("status", function()
+    local online = collectingOnline or {}
+    collectingOnline = nil
+    for n = 1, table.getn(GM.roster) do
+        GM.roster[n].online = online[GM.roster[n].name] == true
+    end
+    GM:Fire("online")
 end)
 
 -- Replies to roster edits, which are all answered by reading the roster again.
@@ -821,10 +862,11 @@ end
 
 local function BuildWindow()
     local frame = CreateFrame("Frame", "GuildManagerFrame", UIParent)
-    frame:SetWidth(800)
+    frame:SetWidth(890)
     frame:SetHeight(560)
-    -- Left of centre, to leave room beside it for the character sheet.
-    frame:SetPoint("CENTER", UIParent, "CENTER", -180, 20)
+    -- Left of centre, to leave room beside it for the character sheet. The extra width is the
+    -- Reset gear button; the right edge stays where it was so the sheet does not move.
+    frame:SetPoint("CENTER", UIParent, "CENTER", -225, 20)
     frame:SetBackdrop({
         bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
         edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
@@ -868,6 +910,12 @@ starter:SetScript("OnEvent", function()
         GM:ShowTab(1)
     end
 end)
+
+-- Revives the whole group, you included, and brings everybody to where you died.
+SLASH_GUILDMANAGERRALLY1 = "/rally"
+SlashCmdList["GUILDMANAGERRALLY"] = function()
+    GM:Send(".group revive here")
+end
 
 SLASH_GUILDMANAGER1 = "/guildmanager"
 SLASH_GUILDMANAGER2 = "/gman"

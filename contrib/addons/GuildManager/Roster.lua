@@ -7,8 +7,16 @@
 local GM = GuildManager
 
 local panel = CreateFrame("Frame", "GuildManagerRosterPanel", UIParent)
-local Roster = { selected = nil, filter = "all", gear = {}, pendingGear = {} }
+local Roster = { selected = nil, filter = "all", gear = {}, pendingGear = {}, settling = {} }
 GM.Roster = Roster
+
+-- The reply to a summon or a dismiss only says it has begun. A summoned member logs in on the bot
+-- manager's next update, a second or more later, and a dismissed one on its session's next update,
+-- so the roster read that follows the reply can still show the old state. The member is asked
+-- after until it shows the new one or the wait runs out.
+local SETTLE_POLL = 1.5
+local SETTLE_LIMIT = 15
+local GROUP_SETTLE = 1
 
 local LIST_WIDTH = 330
 local LIST_ROWS = 19
@@ -64,6 +72,10 @@ function Roster:Items()
 end
 
 local function StatusText(member)
+    local settling = Roster.settling[member.name]
+    if settling then
+        return settling.online and "|cffffd040arriving|r" or "|cffffd040leaving|r"
+    end
     if not member.provisioned then
         return "|cffff8040not created|r"
     end
@@ -229,6 +241,57 @@ GM:Handle("gear", function(text)
     end
 end)
 
+-- The reply to Gear up, Restock and Reset gear. A named line is one member. The trailing
+-- summary has no name. Reset gear is the only one of the three that replaces a whole set, so
+-- its summary is the line worth keeping; the others already said what they did per member.
+GM:Handle("outfit", function(text)
+    local name = GM.Lead(text, "name")
+    if not name then
+        local kind = Roster.outfitKind
+        Roster.outfitKind = nil
+        if kind == "reset" then
+            local members = GM.Field(text, "members") or "0"
+            local skipped = GM.Field(text, "skipped") or "0"
+            local msg = "Reset gear: " .. members .. " dressed"
+            if skipped ~= "0" then
+                msg = msg .. ", " .. skipped .. " skipped (offline or in combat)"
+            end
+            GM:SetStatus(msg .. ".")
+            if Roster.selected then
+                Roster:RequestGear(Roster.selected)
+            end
+        end
+        return
+    end
+    if GM.Field(text, "restocked") then
+        local msg = name .. " restocked: " .. (GM.Field(text, "mana") or "0") .. " mana and " ..
+                    (GM.Field(text, "health") or "0") .. " health potions"
+        local fire = GM.Field(text, "fire")
+        if fire then
+            msg = msg .. " and " .. fire .. " fire protection"
+        end
+        GM:SetStatus(msg .. ".")
+    end
+    local filled = tonumber(GM.Field(text, "filled") or "")
+    if filled ~= nil then
+        local empty = GM.Field(text, "empty")
+        local msg
+        if Roster.outfitKind == "reset" then
+            local cleared = GM.Field(text, "cleared") or "0"
+            msg = name .. ": replaced " .. cleared .. " pieces, " .. filled .. " slots filled"
+        else
+            msg = name .. " geared: " .. filled .. " slot" .. ((filled == 1) and "" or "s") .. " filled"
+        end
+        if empty and empty ~= "0" then
+            msg = msg .. ", " .. empty .. " left empty (nothing suitable in range)"
+        end
+        GM:SetStatus(msg .. ".")
+    end
+    if name == Roster.selected and Roster.outfitKind ~= "reset" then
+        Roster:RequestGear(name)
+    end
+end)
+
 local function ItemButton(parent, size)
     local button = CreateFrame("Button", nil, parent)
     button:SetWidth(size)
@@ -323,35 +386,95 @@ function Roster:DrawDetail()
     detail.empty:Hide()
     detail.body:Show()
 
-    local race = GM.RACES[member.race]
-    local class = GM.CLASSES[member.classId]
     detail.title:SetText(GM.ClassText(member.classId, member.name))
-    detail.subtitle:SetText((race and race.name or "?") .. " " .. (class and class.name or "?") ..
-                            "  " .. StatusText(member))
     GM.FitText(detail.roleButton, GM.ROLE_LABELS[member.role] or member.role)
     GM.FitText(detail.specButton, member.spec or "Default for role")
     GM.FitText(detail.groupButton, member.subgroup > 0 and ("Group " .. member.subgroup) or "Any")
     detail.renameBox:SetText("")
 
-    if member.online then
-        detail.summon:Disable()
-        detail.dismiss:Enable()
-        detail.respec:Enable()
-        detail.retire:Disable()
-        detail.rename:Disable()
-    else
-        if member.provisioned then
-            detail.summon:Enable()
-        else
-            detail.summon:Disable()
-        end
-        detail.dismiss:Disable()
-        detail.respec:Disable()
-        detail.retire:Enable()
-        detail.rename:Enable()
-    end
+    self:DrawState()
+end
 
+local function SetEnabled(button, enabled)
+    if enabled then
+        button:Enable()
+    else
+        button:Disable()
+    end
+end
+
+local function CountOnline()
+    local count = 0
+    for n = 1, table.getn(GM.roster) do
+        if GM.roster[n].online then
+            count = count + 1
+        end
+    end
+    return count
+end
+
+-- Every button whose use depends on the member's state. A member still arriving or leaving has
+-- none of them until the server says which it is.
+function Roster:DrawButtons()
+    local member = Selected()
+    if not member then
+        return
+    end
+    local settled = not self.settling[member.name]
+    local online = member.online and settled
+    local offline = not member.online and settled
+    SetEnabled(detail.summon, offline and member.provisioned)
+    SetEnabled(detail.dismiss, online)
+    SetEnabled(detail.respec, online)
+    SetEnabled(detail.gearup, online)
+    SetEnabled(detail.resetGear, CountOnline() > 0)
+    SetEnabled(detail.restock, online)
+    SetEnabled(detail.retire, offline)
+    SetEnabled(detail.rename, offline)
+    SetEnabled(detail.refreshGear, member.provisioned)
+end
+
+-- The parts of the detail that follow the member coming and going. Unlike DrawDetail it leaves
+-- the rename box alone, since it runs while someone may be typing in it.
+function Roster:DrawState()
+    local member = Selected()
+    if not member then
+        return
+    end
+    local race = GM.RACES[member.race]
+    local class = GM.CLASSES[member.classId]
+    detail.subtitle:SetText((race and race.name or "?") .. " " .. (class and class.name or "?") ..
+                            "  " .. StatusText(member))
+    self:DrawButtons()
     self:DrawGear()
+end
+
+function Roster:Expect(name, online)
+    self.settling[name] = { online = online, untilTime = GetTime() + SETTLE_LIMIT }
+    self:PollStatus(SETTLE_POLL)
+    self:RefreshState()
+end
+
+-- Drops what has settled or waited too long, and reports whether anything is still waited on.
+function Roster:Settle()
+    local now = GetTime()
+    local pending = false
+    for name, want in pairs(self.settling) do
+        local member = GM.rosterByName[name]
+        if not member or member.online == want.online or now > want.untilTime then
+            self.settling[name] = nil
+        else
+            pending = true
+        end
+    end
+    return pending
+end
+
+function Roster:PollStatus(delay)
+    local at = GetTime() + delay
+    if not self.nextStatus or at < self.nextStatus then
+        self.nextStatus = at
+    end
 end
 
 local function PickRole(anchor)
@@ -411,6 +534,21 @@ local function PickGroup(anchor)
         GM:Send(".raidguild set " .. member.name .. " subgroup " .. group)
     end)
 end
+
+StaticPopupDialogs["GUILDMANAGER_RESET_GEAR"] = {
+    text = "Reset gear on every summoned member? What they are wearing is replaced with a new " ..
+           "pre-raid set. Bags stay. Offline members and anyone in combat are left as they are.",
+    button1 = "Reset gear",
+    button2 = "Cancel",
+    OnAccept = function()
+        Roster.outfitKind = "reset"
+        GM:Send(".raidguild outfit reset")
+        GM:SetStatus("Resetting gear on every summoned member...")
+    end,
+    timeout = 0,
+    whileDead = 1,
+    hideOnEscape = 1,
+}
 
 StaticPopupDialogs["GUILDMANAGER_RETIRE"] = {
     text = "Retire %s? They leave the roster and the guild. The character and its gear are kept, " ..
@@ -489,6 +627,7 @@ local function BuildDetail()
         local member = Selected()
         if member then
             GM:Send(".raidguild summon " .. me .. " " .. member.name)
+            Roster:Expect(member.name, true)
         end
     end)
 
@@ -498,6 +637,7 @@ local function BuildDetail()
         local member = Selected()
         if member then
             GM:Send(".raidguild dismiss " .. member.name)
+            Roster:Expect(member.name, false)
         end
     end)
 
@@ -538,7 +678,10 @@ local function BuildDetail()
         end
     end)
 
-    local refresh = GM.Button(body, "Refresh gear", 96, 18)
+    -- Re-reads what this member wears and carries. It does not change either, which is why the
+    -- label says items rather than gear.
+    local refresh = GM.Button(body, "Refresh items", 110, 18)
+    detail.refreshGear = refresh
     refresh:SetPoint("TOPRIGHT", body, "TOPRIGHT", -12, -160)
     refresh:SetScript("OnClick", function()
         local member = Selected()
@@ -546,6 +689,63 @@ local function BuildDetail()
             Roster:RequestGear(member.name)
             Roster:DrawGear()
         end
+    end)
+
+    -- One command for the whole summoned roster. The server strips what they wear and dresses
+    -- them again from the pre-raid rules: blue at most, item level 64 at most. Bags are kept.
+    detail.resetGear = GM.Button(body, "Reset gear", 90, 18)
+    detail.resetGear:SetPoint("RIGHT", refresh, "LEFT", -6, 0)
+    detail.resetGear:SetScript("OnClick", function()
+        if CountOnline() == 0 then
+            GM:SetStatus("Summon the guild before resetting gear. Offline members are left as they are.")
+            return
+        end
+        StaticPopup_Show("GUILDMANAGER_RESET_GEAR")
+    end)
+    detail.resetGear:SetScript("OnEnter", function()
+        GameTooltip:SetOwner(this, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Reset gear", 1, 1, 1)
+        GameTooltip:AddLine("New pre-raid set for every summoned member. Replaces what they are wearing. Bags stay.", 0.9, 0.9, 0.9, 1)
+        GameTooltip:Show()
+    end)
+    detail.resetGear:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    -- Fills the empty slots of the selected member with the best in-band items for that spec and
+    -- never touches a slot that already holds something, so it is safe to press more than once.
+    -- It needs the member summoned, since armour cannot be changed on an offline character.
+    detail.gearup = GM.Button(body, "Gear up", 90, 18)
+    detail.gearup:SetPoint("RIGHT", detail.resetGear, "LEFT", -6, 0)
+    detail.gearup:SetScript("OnClick", function()
+        local member = Selected()
+        if not member or not member.provisioned then
+            return
+        end
+        if not member.online then
+            GM:SetStatus(member.name .. " must be summoned before it can be geared.")
+            return
+        end
+        Roster.outfitKind = nil
+        GM:Send(".raidguild outfit " .. member.name)
+        GM:SetStatus("Gearing " .. member.name .. " (filling empty slots)...")
+    end)
+
+    -- Summon stocks a member once and a long run spends it. This refills potions and any
+    -- missing consumables, touches nothing worn, and works mid-fight, so it only needs the member
+    -- to be in the world. The reply re-reads the inventory, which is what redraws the Carried row.
+    detail.restock = GM.Button(body, "Restock", 60, 18)
+    detail.restock:SetPoint("LEFT", detail.sheetButton, "RIGHT", 6, 0)
+    detail.restock:SetScript("OnClick", function()
+        local member = Selected()
+        if not member or not member.provisioned then
+            return
+        end
+        if not member.online then
+            GM:SetStatus(member.name .. " must be summoned before it can be restocked.")
+            return
+        end
+        Roster.outfitKind = nil
+        GM:Send(".raidguild outfit " .. member.name .. " restock")
+        GM:SetStatus("Restocking " .. member.name .. "...")
     end)
 
     local SIZE = 30
@@ -598,6 +798,15 @@ local function BuildAdder()
     adder:SetFrameStrata("DIALOG")
     adder:SetBackdrop(GM.BACKDROP)
     adder:EnableMouse(true)
+    adder:SetMovable(true)
+    adder:SetClampedToScreen(true)
+    adder:RegisterForDrag("LeftButton")
+    -- An open picker stays where it was anchored, so it would be left behind by the drag.
+    adder:SetScript("OnDragStart", function()
+        GM.HidePicker()
+        this:StartMoving()
+    end)
+    adder:SetScript("OnDragStop", function() this:StopMovingOrSizing() end)
     adder:Hide()
 
     local title = GM.Label(adder, "Add a guild member", "GameFontNormal")
@@ -605,8 +814,31 @@ local function BuildAdder()
 
     local nameLabel = GM.Label(adder, "Name", "GameFontNormalSmall")
     nameLabel:SetPoint("TOPLEFT", adder, "TOPLEFT", 16, -42)
-    adder.nameBox = GM.EditBox(adder, 150, 12)
+    adder.nameBox = GM.EditBox(adder, 134, 12)
     adder.nameBox:SetPoint("TOPLEFT", adder, "TOPLEFT", 90, -38)
+
+    -- Asked of the server so the name comes from the same generator spawned bots are named by and
+    -- is checked against the roster and the characters table before it is offered.
+    local randomName = GM.Button(adder, "Random", 58, 20)
+    randomName:SetPoint("LEFT", adder.nameBox, "RIGHT", 4, 0)
+    randomName:SetScript("OnClick", function()
+        adder.nameBox:ClearFocus()
+        adder.nameAsked = GetTime()
+        adder.note:SetText("Asking the server for a name...")
+        GM:Send(".raidguild list randomname")
+    end)
+
+    adder.note = GM.Label(adder, "", "GameFontHighlightSmall")
+    adder.note:SetPoint("TOPLEFT", adder, "TOPLEFT", 16, -168)
+    adder.note:SetWidth(268)
+
+    -- A server too old for randomname answers with something no handler here claims, or nothing.
+    adder:SetScript("OnUpdate", function()
+        if adder.nameAsked and GetTime() - adder.nameAsked > 10 then
+            adder.nameAsked = nil
+            adder.note:SetText("|cffff6060No name came back. Random names need the updated server.|r")
+        end
+    end)
 
     local function Picker(label, y, onClick)
         local text = GM.Label(adder, label, "GameFontNormalSmall")
@@ -681,7 +913,7 @@ local function BuildAdder()
         GM:Send(".raidguild add " .. name .. " " .. draft.race .. " " .. draft.classId .. " " ..
                 (draft.gender or 0) .. " " .. draft.role)
         GM:Send(".raidguild provision " .. name)
-        GM:SetStatus("Creating " .. name .. ". Summon them to dress them with .raidguild outfit.")
+        GM:SetStatus("Creating " .. name .. ". Summon them, then press Gear up to dress them.")
         Roster.selected = string.upper(string.sub(name, 1, 1)) .. string.lower(string.sub(name, 2))
         GM.HidePicker()
         adder:Hide()
@@ -694,6 +926,30 @@ local function BuildAdder()
         adder:Hide()
     end)
 end
+
+GM:Handle("randomname", function(text)
+    adder.nameAsked = nil
+    local name = GM.Lead(text, "name")
+    if name and adder.nameBox and adder:IsVisible() then
+        adder.nameBox:SetText(name)
+        adder.note:SetText("")
+    end
+end)
+
+-- A server from before randomname ignores the word and answers `.raidguild list` with the roster.
+GM:On("roster", function()
+    if adder.nameAsked then
+        adder.nameAsked = nil
+        adder.note:SetText("|cffff6060Random names need the updated server.|r")
+    end
+end)
+
+GM:On("error", function(text)
+    if adder.nameAsked and string.find(text, "^RaidGuild: no unused name") then
+        adder.nameAsked = nil
+        adder.note:SetText("|cffff6060No unused name came up, click Random again.|r")
+    end
+end)
 
 ----------------------------------------------------------------------------------------------------
 -- Layout and wiring
@@ -755,6 +1011,8 @@ local function BuildPanel()
     add:SetScript("OnClick", function()
         draft = { gender = 0 }
         adder.nameBox:SetText("")
+        adder.nameAsked = nil
+        adder.note:SetText("")
         DrawAdder()
         adder:Show()
     end)
@@ -770,11 +1028,20 @@ local function BuildPanel()
     BuildAdder()
 end
 
-function Roster:Refresh()
+function Roster:DrawList()
     local items = self:Items()
     self.list:SetItems(items)
     self.countText:SetText(table.getn(items) .. " of " .. table.getn(GM.roster))
+end
+
+function Roster:Refresh()
+    self:DrawList()
     self:DrawDetail()
+end
+
+function Roster:RefreshState()
+    self:DrawList()
+    self:DrawState()
 end
 
 BuildPanel()
@@ -785,8 +1052,59 @@ GM:On("roster", function()
     if Roster.selected and not GM.rosterByName[Roster.selected] then
         Roster.selected = nil
     end
+    Roster:Settle()
     Roster:Refresh()
     GM:SetStatus("Roster: " .. table.getn(GM.roster) .. " members.")
+end)
+
+GM:On("online", function()
+    Roster:Settle()
+    Roster:RefreshState()
+end)
+
+-- A summon or dismiss the server refused will never settle, so it stops being waited on.
+GM:On("error", function(text)
+    local _, _, name = string.find(text, "^RaidGuild: cannot summon '([^']+)'")
+    if not name then
+        _, _, name = string.find(text, "^RaidGuild: cannot dismiss '([^']+)'")
+    end
+    if name then
+        Roster.settling[name] = nil
+    elseif string.find(text, "^RaidGuild: cannot summon to ") then
+        for other, want in pairs(Roster.settling) do
+            if want.online then
+                Roster.settling[other] = nil
+            end
+        end
+    else
+        return
+    end
+    Roster:RefreshState()
+end)
+
+-- Summoned members join the group as they arrive and are taken out of it as they leave, so a
+-- change to the group is a sign that who is in the world may have changed too.
+local statusTimer = CreateFrame("Frame")
+statusTimer:RegisterEvent("PARTY_MEMBERS_CHANGED")
+statusTimer:RegisterEvent("RAID_ROSTER_UPDATE")
+statusTimer:SetScript("OnEvent", function()
+    if GM.frame:IsVisible() and table.getn(GM.roster) > 0 then
+        Roster.groupChanged = true
+        Roster:PollStatus(GROUP_SETTLE)
+    end
+end)
+statusTimer:SetScript("OnUpdate", function()
+    if not Roster.nextStatus or GetTime() < Roster.nextStatus or table.getn(GM.queue) > 0 then
+        return
+    end
+    local pending = Roster:Settle()
+    Roster.nextStatus = pending and (GetTime() + SETTLE_POLL) or nil
+    if pending or Roster.groupChanged then
+        Roster.groupChanged = nil
+        GM:RequestStatus()
+    else
+        Roster:RefreshState()
+    end
 end)
 
 GM:On("respec", function(text)
