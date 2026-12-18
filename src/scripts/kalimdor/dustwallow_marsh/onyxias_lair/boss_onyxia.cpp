@@ -167,7 +167,9 @@ struct boss_onyxiaAI : public ScriptedAI
         m_uiCleaveTimer        = 6000;
         m_uiWingBuffetTimer    = urand(10000, 20000);
         m_uiKnockAwayTimer     = urand(15000, 25000);
-        m_uiTailSweepTimer     = 5000;
+        // Era logs: Tail Sweep is a timer (first 17-23 s, then 15-21 s). 14 of 18 sweeps went off
+        // with nobody behind her, so it isn't held for a target.
+        m_uiTailSweepTimer     = urand(17000, 23000);
 
         m_uiFireballTimer      = 3000;
         m_uiMovementTimer      = 20000;
@@ -179,7 +181,7 @@ struct boss_onyxiaAI : public ScriptedAI
         m_uiSummonWhelpsTimer  = 5000;
         m_uiWhelpTimer         = 1000;
         m_uiSummonCount        = 0;
-        m_uiWhelpsToSummon     = 16;
+        m_uiWhelpsToSummon     = 22;   // Era: phase 2 waves of about 18-31 whelps
         m_bIsSummoningWhelps   = false;
 
         m_uiBellowingRoarTimer = 10000;
@@ -413,7 +415,7 @@ struct boss_onyxiaAI : public ScriptedAI
         if (m_uiTailSweepTimer < uiDiff)
         {
             if (DoCastSpellIfCan(m_creature, SPELL_TAILSWEEP) == CAST_OK)
-                m_uiTailSweepTimer = 3500;
+                m_uiTailSweepTimer = urand(15000, 21000);
         }
         else
             m_uiTailSweepTimer -= uiDiff;
@@ -480,7 +482,7 @@ struct boss_onyxiaAI : public ScriptedAI
                 {
                     m_creature->SummonCreature(NPC_ONYXIAN_WHELP, afSpawnLocations[0][0], afSpawnLocations[0][1], afSpawnLocations[0][2], 0.0f, TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 300000);
                     m_creature->SummonCreature(NPC_ONYXIAN_WHELP, afSpawnLocations[1][0], afSpawnLocations[1][1], afSpawnLocations[1][2], 0.0f, TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 300000);
-                    m_uiWhelpTimer = 1000;
+                    m_uiWhelpTimer = 1800;   // Era: a wave of about 20 arrives over about 18 s
                 }
                 else
                     m_uiWhelpTimer -= uiDiff;
@@ -489,8 +491,9 @@ struct boss_onyxiaAI : public ScriptedAI
             {
                 m_bIsSummoningWhelps = false;
                 m_uiSummonCount = 0;
-                m_uiWhelpsToSummon = 5 + urand(0, 2);
-                m_uiSummonWhelpsTimer = 30000;
+                // Era logs: waves about 90-110 s apart. It was 6-8 whelps every 30 s.
+                m_uiWhelpsToSummon = urand(18, 28);
+                m_uiSummonWhelpsTimer = urand(75000, 90000);
             }
         }
         else
@@ -566,7 +569,8 @@ struct boss_onyxiaAI : public ScriptedAI
                 case 0: m_creature->SummonCreature(NPC_ONYXIAN_WHELP, afSpawnLocations[0][0], afSpawnLocations[0][1], afSpawnLocations[0][2], 0.0f, TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 120000); break;
                 case 1: m_creature->SummonCreature(NPC_ONYXIAN_WHELP, afSpawnLocations[1][0], afSpawnLocations[1][1], afSpawnLocations[1][2], 0.0f, TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 120000); break;
             }
-            m_uiSummonWhelpsTimer = urand(1000, 10000);
+            // Era logs: 11-12 new whelps per phase 3, about one every 10 s. It was one every 1-10 s.
+            m_uiSummonWhelpsTimer = urand(5000, 15000);
         }
         else
             m_uiSummonWhelpsTimer -= uiDiff;
@@ -656,7 +660,10 @@ struct boss_onyxiaAI : public ScriptedAI
                 m_uiTransTimer = 0;
 
                 m_uiFlameBreathTimer   = urand(10000, 15000);
-                m_uiTailSweepTimer     = 5000;
+                m_uiTailSweepTimer     = urand(7000, 17000);   // Era: first phase 3 sweep 7.5-17 s after landing
+                // Phase 3 whelps start soon after landing, not when the phase 2 wave timer runs out.
+                m_uiSummonWhelpsTimer  = urand(5000, 15000);
+                m_bIsSummoningWhelps   = false;
                 m_uiCleaveTimer        = urand(7000, 12000);
                 m_uiWingBuffetTimer    = urand(10000, 20000);
                 m_uiKnockAwayTimer     = urand(10000, 20000);

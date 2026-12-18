@@ -29,6 +29,7 @@ set (game_SRCS
     HardcodedEvents.cpp
     HonorMgr.cpp
     InstanceStatistics.cpp
+    CombatEventLog.cpp
     ItemEnchantmentMgr.cpp
     LootMgr.cpp
     ObjectAccessor.cpp
@@ -270,6 +271,7 @@ set (game_SRCS
     HardcodedEvents.h
     HonorMgr.h
     InstanceStatistics.h
+    CombatEventLog.h
     ItemEnchantmentMgr.h
     Language.h
     LootMgr.h

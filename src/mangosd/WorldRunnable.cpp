@@ -34,6 +34,7 @@
 #include "TimePeriod.h"
 
 #include "Database/DatabaseEnv.h"
+#include "CombatEventLog.h"
 
 // Target server framerate is 1000/WORLD_SLEEP_CONST
 #define WORLD_SLEEP_CONST 50
@@ -127,6 +128,7 @@ void WorldRunnable::operator()()
     sBattleGroundMgr.DeleteAllBattleGrounds();
 
     sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "Unloading all maps...");
+    CombatEventLog::Shutdown();                             // flush before unloading, which is not combat
     sMapMgr.UnloadAll();                                    // unload all grids (including locked in memory)
 
     // End the database thread

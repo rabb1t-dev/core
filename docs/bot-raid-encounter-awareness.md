@@ -2126,6 +2126,17 @@ by so that fifty attempts aggregate into a rate.
 
 ### 6a - A structured event channel
 
+**Combat half: done and deployed** as `CombatEventLog` (`src/game/CombatEventLog.cpp`,
+`CombatEventLog.Enable` in `mangosd.conf`), loaded by `contrib/combatlog/ingest.py` into the
+same SQLite schema as the WarcraftLogs corpus of *6d*, so server and Era answer the same query.
+It records what happened (casts, damage, heals, auras, deaths, creature combat and encounter
+edges), which is half of what this section asks for. It deliberately does not go through `Log`,
+so `Log.h` stayed untouched and the `IsMachineReadableLog` work below was not needed for it.
+The other half, the bots' refusals and decisions, is still open: note that despite the "Done"
+below, no `LOG_BOTEVENTS` exists in the source as of December 2026. When it is built it should
+write the same kind of line into its own file and be ingested into an extra table keyed by
+the same report code and fight, so a refusal joins against the combat event it preceded.
+
 - A `LOG_BOTEVENTS` entry in `LogType`, wired in `Log::OpenWorldLogFiles` alongside the others as
   `LogFile.BotEvents` defaulting to `BotEvents.log`. Its own file rather than a prefix in
   `Server.log`, because the aggregate has to outlive the per-run archive and truncation that

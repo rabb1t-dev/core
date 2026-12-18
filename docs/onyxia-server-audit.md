@@ -69,3 +69,13 @@ Breath from 33% to 30% and cites no source.
 Classic Era runs Blizzard's own 1.12 encounter data on a modern engine. No published Classic
 change touches Onyxia's abilities. On that basis these differences are server errors, not an Era
 nerf. That can't be proven from logs alone.
+
+## Round 4 (2026-12-17): settled with positions
+
+- **Tail Sweep is a timer.** 14 of 18 sweeps went off with nobody behind her. Applied: first at
+  17-23 s, then 15-21 s, and 7-17 s after the phase 3 landing.
+- **Phase 3 whelps.** 11-12 new whelps per phase 3. Applied: one every 5-15 s from landing.
+- **Phase 2 whelps come in waves** of about 18-31, 90-110 s apart. Applied: waves of 18-28,
+  75-90 s between waves.
+
+Method: `contrib/wcl/wcldb.py` and the MC audit's round 4 section.

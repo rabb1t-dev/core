@@ -27,6 +27,7 @@
 #include "WorldPacket.h"
 #include "Opcodes.h"
 #include "Utilities/Random.h"
+#include "CombatEventLog.h"
 
 Unit* SpellCaster::SelectMagnetTarget(Unit* victim, Spell* spell, SpellEffectIndex eff)
 {
@@ -662,6 +663,9 @@ float SpellCaster::GetSpellResistChance(Unit const* victim, uint32 schoolMask, b
 
 void SpellCaster::SendSpellMiss(Unit const* target, uint32 spellId, SpellMissInfo missInfo) const
 {
+    if (CombatEventLog::On())
+        CombatEventLog::SpellMiss(this, target, spellId, missInfo);
+
     auto packet = std::make_unique<WorldPackets::Spell::SpellLogMiss>();
     packet->spellId = spellId;
     packet->casterGuid = GetObjectGuid();
@@ -674,6 +678,9 @@ void SpellCaster::SendSpellMiss(Unit const* target, uint32 spellId, SpellMissInf
 
 void SpellCaster::SendSpellDamageResist(Unit const* target, uint32 spellId) const
 {
+    if (CombatEventLog::On())
+        CombatEventLog::SpellResist(this, target, spellId);
+
     auto packet = std::make_unique<WorldPackets::Spell::ProcResist>();
     packet->casterGuid = GetObjectGuid();
     packet->targetGuid = target->GetObjectGuid();
@@ -684,6 +691,9 @@ void SpellCaster::SendSpellDamageResist(Unit const* target, uint32 spellId) cons
 
 void SpellCaster::SendSpellOrDamageImmune(Unit const* target, uint32 spellId) const
 {
+    if (CombatEventLog::On())
+        CombatEventLog::SpellImmune(this, target, spellId);
+
     auto packet = std::make_unique<WorldPackets::Spell::SpellOrDamageImmune>();
     packet->casterGuid = GetObjectGuid();
     packet->targetGuid = target->GetObjectGuid();
@@ -783,6 +793,10 @@ int32 SpellCaster::DealHeal(Unit* pVictim, uint32 addhealth, SpellEntry const* s
     if (IsPlayer() || pVictim->IsPlayer())
         pHealer->SendHealSpellLog(pVictim, spellProto->Id, addhealth, critical);
 
+    // Effective healing, as WarcraftLogs counts it; overheal is not recorded.
+    if (CombatEventLog::On())
+        CombatEventLog::Heal(pHealer ? pHealer : this, pVictim, spellProto->Id, gain, critical, false);
+
     return gain;
 }
 
@@ -808,6 +822,9 @@ void SpellCaster::EnergizeBySpell(Unit* pTarget, uint32 spellId, uint32 amount, 
 
 void SpellCaster::SendEnergizeSpellLog(Unit const* pTarget, uint32 spellId, uint32 amount, Powers powertype) const
 {
+    if (CombatEventLog::On())
+        CombatEventLog::Energize(this, pTarget, spellId, amount, uint32(powertype), false);
+
 #if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_9_4
     auto packet = std::make_unique<WorldPackets::Spell::SpellEnergizeLog>();
     packet->targetGuid = pTarget->GetObjectGuid();
@@ -821,6 +838,9 @@ void SpellCaster::SendEnergizeSpellLog(Unit const* pTarget, uint32 spellId, uint
 
 void SpellCaster::SendSpellNonMeleeDamageLog(SpellNonMeleeDamage const* log) const
 {
+    if (CombatEventLog::On())
+        CombatEventLog::SpellDamage(log);
+
     auto packet = std::make_unique<WorldPackets::Spell::SpellNonMeleeDamageLog>();
     packet->targetGuid = log->target->GetObjectGuid();
     packet->attackerGuid = log->attacker->GetObjectGuid();

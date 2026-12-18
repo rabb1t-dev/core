@@ -56,6 +56,7 @@
 #include "world/world_event_wareffort.h"
 #include "CreatureGroups.h"
 #include "Geometry.h"
+#include "CombatEventLog.h"
 
 Map::~Map()
 {
@@ -2307,6 +2308,9 @@ void DungeonMap::BindPlayerOrGroupOnEnter(Player* player)
 void DungeonMap::Update(uint32 t_diff)
 {
     Map::Update(t_diff);
+
+    if (CombatEventLog::On())
+        CombatEventLog::PollEncounter(this);
 }
 
 void DungeonMap::Remove(Player* player, bool remove)

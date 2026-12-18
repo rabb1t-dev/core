@@ -87,6 +87,7 @@
 #include "TransportMgr.h"
 #include "RealmZone.h"
 #include "IO/Multithreading/CreateThread.h"
+#include "CombatEventLog.h"
 
 #include <chrono>
 
@@ -1009,6 +1010,9 @@ void World::LoadConfigSettings(bool reload)
     // healer per second, plus one per ability any bot attempts, which is enough to reconstruct
     // a fight and far too much to keep on a live realm.
     setConfig(CONFIG_BOOL_PARTY_BOT_COMBAT_LOG, "PartyBot.CombatLog", false);
+
+    // Structured combat events for contrib/combatlog; read here so '.reload config' toggles it.
+    CombatEventLog::LoadConfig();
 
     setConfigMinMax(CONFIG_UINT32_SPELL_EFFECT_DELAY, "Spell.EffectDelay", 400, 0, 1000);
     setConfigMinMax(CONFIG_UINT32_SPELL_PROC_DELAY, "Spell.ProcDelay", 400, 0, 1000);

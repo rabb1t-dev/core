@@ -50,6 +50,7 @@
 #include "MovementPacketSender.h"
 #include "ZoneScript.h"
 #include "LoveIsInTheAir.h"
+#include "CombatEventLog.h"
 #include "Utilities/Random.h"
 
 using namespace Spells;
@@ -6006,6 +6007,8 @@ void Aura::PeriodicTick(SpellEntry const* sProto, AuraType auraType, uint32 data
             // to do procs on the tick, however
             if (target->GetHealth() == target->GetMaxHealth())
             {
+                if (CombatEventLog::On())
+                    CombatEventLog::Heal(pCaster, target, GetId(), 0, false, true);
                 uint32 procAttacker = PROC_FLAG_DEAL_HARMFUL_PERIODIC;
                 uint32 procVictim = PROC_FLAG_TAKE_HARMFUL_PERIODIC;
                 uint32 procEx = PROC_EX_NORMAL_HIT | PROC_EX_PERIODIC_POSITIVE;
@@ -6019,6 +6022,8 @@ void Aura::PeriodicTick(SpellEntry const* sProto, AuraType auraType, uint32 data
             int32 gain = target->ModifyHealth(pdamage);
             SpellPeriodicAuraLogInfo pInfo(this, pdamage, 0, 0, 0.0f);
             target->SendPeriodicAuraLog(&pInfo);
+            if (CombatEventLog::On())
+                CombatEventLog::Heal(pCaster, target, GetId(), gain, false, true);
 
             // Set trigger flag
             uint32 procAttacker = PROC_FLAG_DEAL_HARMFUL_PERIODIC;

@@ -60,6 +60,28 @@ of prose, and reading it is almost never what answers the question.
   ahead of the structured event channel: it can run against the `[BotCombat]` prose that already
   exists, and it is the cost control rather than a convenience.
 
+## After a wipe or a test run, query the combat databases first
+
+Two SQLite stores share one schema (`reports`, `fights`, `actors`, `events`, `spells`, view `ev`;
+see `contrib/combatlog/README.md`), so one query answers the same question for this server and
+for retail Classic Era, and the rows compare directly. **The first step after any wipe, failed
+stage or test run is a query here**, not `Server.log` or the bot tick log line by line.
+
+- **This server:** mangosd writes `~/server/logs/CombatEvents.tsv` on the Pi when
+  `CombatEventLog.Enable = 1` (on for the dev server; dungeons and raids only by default). The
+  database is `~/combatlog/server.sqlite` on the Pi, and the wrapper ingests what is new first:
+  `ssh -T rabb1t@192.168.1.10 '~/cdb fights'`, `~/cdb sql "SELECT ..."` (at most 40 rows, `--limit N`,
+  `dist(x1,y1,x2,y2)` in yards), `~/cdb ingest`. Every cast, damage/miss, heal, aura change,
+  death and creature combat edge, with positions and health percent.
+- **Classic Era (WarcraftLogs):** `contrib/wcl/wcldb.py` on the workstation, database
+  `~/.local/share/wcl/era.sqlite`. `python3 contrib/wcl/wcldb.py fights`, `... sql "SELECT ..."`,
+  `... ingest CODE`.
+- Compare boss fights by `fights.name` or `actors.npc_id`, never by `fights.boss`: it is the
+  creature entry on the server and the WarcraftLogs encounter id in Era.
+- The `[BotCombat]` prose is still the only record of what a bot *declined* to do and why. Reach
+  for it when the database shows what happened and the question is the bot's reasoning, and then
+  by the aggregation rule above, never raw.
+
 ## A missing log line is not a missing event
 
 Two ways the log lies by omission, both hit in one session.
@@ -87,6 +109,11 @@ the Pi is well under a minute; a full one is hours on that hardware.
 
 **Never spend a full rebuild on a change that buys no observable behaviour yet.** Batch it with
 something that needs the rebuild anyway.
+
+**Adding a source file to a `CMakeLists.txt` is a full rebuild too.** The re-run of cmake
+regenerates the precompiled header, and every object in `game` and `scripts` recompiles after it
+(about thirty minutes at `-j4` on the Pi, measured when `CombatEventLog.cpp` went in). Put new code
+in an existing `.cpp` when it is small, or batch the new file with other work.
 
 ## The host, the keys, the trees
 

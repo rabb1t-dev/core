@@ -116,7 +116,7 @@ struct boss_majordomoAI : public ScriptedAI
         // then every 26-31 s, each with a threat reset. See docs/molten-core-server-audit.md.
         Reflection_Timer = urand(25000, 30000);
         TPDomo_Timer = urand(16000, 21000);
-        TPRandom_Timer = urand(40000, 60000);
+        TPRandom_Timer = urand(26000, 30000);
         AddSpawn = false;
         AddCount = 8;
 
@@ -495,9 +495,10 @@ struct boss_majordomoAI : public ScriptedAI
         else Reflection_Timer -= diff;
 
         // Teleport spell timer
-        // The tank teleport on its own timer, as the Classic logs have it. The random-player
-        // teleport is kept on a separate timer at the rate the old coin flip gave it (about one
-        // every 50 s) until a log settles whether 1.12 had it at all.
+        // Two teleports on their own timers. Classic Era logs (WarcraftLogs, 7 raids): the tank
+        // Teleport is cast first at 16-19.5 s, then every 27.5-31 s. The random-player one is never
+        // logged as a cast, but players arrive in the pit first at 26-30 s, then every 25.5-32 s,
+        // 8-15 s after a tank teleport (docs/molten-core-server-audit.md, round 4).
         if (TPDomo_Timer < diff)
         {
             Unit* uTarget = m_creature->GetVictim();
@@ -515,7 +516,7 @@ struct boss_majordomoAI : public ScriptedAI
             if (uTarget && uTarget->IsPlayer() && DoCastSpellIfCan(uTarget, SPELL_TELEPORT_RANDOM) == CAST_OK)
             {
                 DoResetThreat();
-                TPRandom_Timer = urand(40000, 60000);
+                TPRandom_Timer = urand(25500, 32000);
             }
         }
         else TPRandom_Timer -= diff;

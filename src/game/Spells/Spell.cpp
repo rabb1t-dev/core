@@ -48,6 +48,7 @@
 #include "TradeData.h"
 #include "Geometry.h"
 #include "Anticheat.h"
+#include "CombatEventLog.h"
 #include "Utilities/Random.h"
 
 using namespace Spells;
@@ -4469,6 +4470,9 @@ static void WriteGuidHelper(WorldPacket& data, Object* pCaster)
 
 void Spell::SendSpellStart()
 {
+    if (CombatEventLog::On())
+        CombatEventLog::SpellStart(m_caster, m_targets.getUnitTarget(), m_spellInfo->Id, m_casttime);
+
     if (!IsNeedSendToClient())
         return;
 
@@ -4506,6 +4510,23 @@ void Spell::SendSpellStart()
 
 void Spell::SendSpellGo()
 {
+    // Every cast, including the triggered and invisible ones a client never sees as a cast bar:
+    // WarcraftLogs' Classic logs carry those too, and a boss's hidden periodic triggers are often
+    // exactly the mechanic in question. Per-target misses travel in this packet's target list.
+    if (CombatEventLog::On())
+    {
+        CombatEventLog::SpellGo(m_caster, m_targets.getUnitTarget(), m_spellInfo->Id);
+        if (Map* map = m_caster->FindMap())
+        {
+            for (auto const& ihit : m_UniqueTargetInfo)
+            {
+                uint32 miss = ihit.effectMask == 0 ? uint32(SPELL_MISS_IMMUNE2) : uint32(ihit.missCondition);
+                if (miss != SPELL_MISS_NONE)
+                    CombatEventLog::SpellMiss(m_caster, map->GetUnit(ihit.targetGUID), m_spellInfo->Id, miss);
+            }
+        }
+    }
+
     // not send invisible spell casting
     if (!IsNeedSendToClient())
     {

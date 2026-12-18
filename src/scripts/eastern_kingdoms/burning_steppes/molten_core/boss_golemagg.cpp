@@ -164,7 +164,7 @@ struct boss_golemaggAI : public ScriptedAI
 
     void ScheduleCombatEvents()
     {
-        m_CombatEvents.ScheduleEvent(EVENT_PYROBLAST,      Seconds(7));
+        m_CombatEvents.ScheduleEvent(EVENT_PYROBLAST,      Seconds(3));
         m_CombatEvents.ScheduleEvent(EVENT_GOLEMAGG_TRUST, Seconds(10));
     }
 
@@ -176,19 +176,15 @@ struct boss_golemaggAI : public ScriptedAI
             {
                 case EVENT_PYROBLAST:
                 {
-                    // Golemagg Pyroblasts a random player,
-                    // dealing Fire damage and leaving an additional Fire DOT on them.
-                    if (Unit* pTarget = m_creature->SelectAttackingTarget(ATTACKING_TARGET_RANDOM, 0))
-                    {
-                        if (DoCastSpellIfCan(pTarget, SPELL_PYROBLAST) == CAST_OK)
-                        {
-                            m_CombatEvents.Repeat(Seconds(7));
-                            return;
-                        }
-                    }
+                    // Golemagg Pyroblasts a random player, dealing Fire damage and leaving an
+                    // additional Fire DOT on them. Classic Era logs (WarcraftLogs, 8 kills): 17
+                    // Pyroblasts in 610 s, 0-6 a fight, gaps from 3 to 55 s, on targets at any range
+                    // (4-31 yd). That fits a roll every 3 s at about 8%, not a fixed 7 s timer.
+                    if (urand(0, 99) < 8)
+                        if (Unit* pTarget = m_creature->SelectAttackingTarget(ATTACKING_TARGET_RANDOM, 0))
+                            DoCastSpellIfCan(pTarget, SPELL_PYROBLAST);
 
-                    // Cast Failed: Try again in 1s
-                    m_CombatEvents.Repeat(Seconds(1));
+                    m_CombatEvents.Repeat(Seconds(3));
                     return;
                 }
                 case EVENT_EARTHQUAKE:

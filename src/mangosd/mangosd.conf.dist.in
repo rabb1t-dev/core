@@ -3089,6 +3089,45 @@ BattleBot.AutoEquip = 1
 BattleBot.AutoJoin = 0
 
 ###################################################################################################################
+#    Structured combat event log
+#
+#    CombatEventLog.Enable
+#        Writes every cast, damage, heal, aura change, death and creature combat edge in the chosen
+#        maps to a tab-separated file, one event per line, from a background thread. The file is
+#        loaded into SQLite by contrib/combatlog/ingest.py in the same schema as the WarcraftLogs
+#        store (contrib/wcl/wcldb.py), so a wipe can be asked about in SQL. Read again on
+#        '.reload config', so it can be switched on and off without a restart.
+#        Default: 0 (off)
+#                 1 (on)
+#
+#    CombatEventLog.Path
+#        File to append to. Rotated files get .1, .2, ... appended.
+#        Default: "" (CombatEvents.tsv in LogsDir)
+#
+#    CombatEventLog.Maps
+#        Which maps to record.
+#        Default: "" (every dungeon and raid map)
+#                 "all" (every map, the open world included)
+#                 "409,249" (only these map ids; add "instances" to keep the dungeon default too)
+#                 "-489" (a leading minus excludes a map)
+#
+#    CombatEventLog.MaxSizeMB
+#        Size at which the file is rotated. 0 never rotates.
+#        Default: 128
+#
+#    CombatEventLog.Keep
+#        Number of rotated files kept beside the live one; the oldest is deleted.
+#        Default: 4
+#
+###################################################################################################################
+
+CombatEventLog.Enable = 0
+CombatEventLog.Path = ""
+CombatEventLog.Maps = ""
+CombatEventLog.MaxSizeMB = 128
+CombatEventLog.Keep = 4
+
+###################################################################################################################
 #    Mail flooding mitigation
 ###################################################################################################################
 MailSpam.ExpireSecs = 0

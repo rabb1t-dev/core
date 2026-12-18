@@ -204,6 +204,47 @@ First cast and repeat, in seconds.
 - **Majordomo's random teleport.** See above.
 - **Lucifron's patrol, and the Double Attack/Thrash passives.**
 
+## Round 4: positions and procs (applied 2026-12-17)
+
+### How
+
+Era logs carry advanced combat logging on most events: x/y (yards × 100), facing (radians × 100,
+with y inverted relative to the facing angle) and health. The fights now live in a local SQLite store,
+`contrib/wcl/wcldb.py` (`~/.local/share/wcl/era.sqlite`):
+- 43 fights
+- about 470,000 events
+- Magmadar, Lucifron, Garr, Golemagg, Majordomo, Onyxia and some trash
+
+Each answer below is one query or short script over that store.
+
+### Findings
+
+| Item | Evidence | Applied |
+|---|---|---|
+| Majordomo random teleport | Never logged as a cast. Players arrive in the pit, apart from the tank teleports, first at 26-30 s and then every 25.5-32 s (29.5, 56.2, 81.8, 109.7 in one raid; 26.2, 52.0, 80.5 in another). That is 8-15 s after each tank Teleport. | First at 26-30 s, then 25.5-32 s (was 40-60 s). |
+| Golemagg Pyroblast | 17 casts in 610 s, 0-6 a fight, gaps 3-55 s. Targets were 4-31 yd from him, melee range included, so range isn't a condition. | A roll every 3 s at 8%, not a fixed 7 s. |
+| Onyxia Tail Sweep | 14 of 18 sweeps happened with nobody within 20 yd behind her (135° rear arc). Someone was behind only 3-11% of grounded time. | Unconditional timer: first 17-23 s, then 15-21 s; 7-17 s after the phase 3 landing (was 3.5 s). |
+| Onyxia phase 3 whelps | New whelps first seen in phase 3: 11 (all in the first 40 s) and 12 (spread over 100 s). | One every 5-15 s from landing (was 1-10 s). |
+| Onyxia phase 2 whelps | First-seen times come in waves of about 18-31, 90-110 s apart. | Waves of 18-28 (22 first), 75-90 s between waves, a pair every 1.8 s (was 6-8 every 30 s). |
+| Core Rager, Lava Reaver | Thrash (3391) procs: 153 Core Rager procs over 911 base swings; Lava Reaver 5 procs. | Thrash 8876 added. |
+| Molten Giant, Molten Destroyer | Same-instant extra swings on 24% and 28% of base swings, with no proc event. That is Golemagg's pattern (27%, with Double Attack). | Double Attack 18943 added. |
+| Lucifron patrol | Across 8 raids he is first seen at the pull inside a 13 × 22 yd box. The server's path spans about 120 × 60 yd. | Stationary at his spawn point. |
+| Garr Massive Eruption | Server: an add explodes every 20 s after 6 minutes. No Era fight reached 6 minutes, and no Firesworn died in 8 fights. | Unchanged. The 20483 damage override is still unsettled. |
+| Magmadar Lava Bomb | Lava Bomb leaves no source in the log; only its fire (Conflagration) does, first at 12.5 s. | Unchanged (server 12 s). |
+
+### Magmadar's Panic: the sources disagree
+
+Era casts Panic exactly once per fight: 8 fights from 7 raids, first at 6-11 s. No second cast comes
+in the remaining 52-82 s, and the cast and debuff events agree.
+
+BigWigs ("31-50, sometimes even higher") and DBM (37-66 s) measured on 2019 Classic would put a
+second Panic inside most of these fights. The server keeps 80-90 s, the Era behaviour. Settling it
+needs a Magmadar fight longer than about 90 s, and Era pugs don't produce one.
+
+**Decision (2026-12-17):** where the Era logs fall short, the 2019 Classic sources are the source of
+truth. Panic now repeats every 37-66 s (DBM, the wider of the two trackers), with the first cast
+still at 6-11 s. Migration 20261217230000.
+
 ## Confirmed correct (not exhaustive)
 
 Core Hound packs (5x5, revive at full in 10 s unless all die, 60 min respawn); Ancient Core Hound

@@ -60,6 +60,7 @@
 #include "MovementPacketSender.h"
 #include "Errors.h"
 #include "Utilities/Random.h"
+#include "CombatEventLog.h"
 
 #include <limits>
 
@@ -1145,6 +1146,8 @@ void Unit::Kill(Unit* pVictim, SpellEntry const* spellProto, bool durabilityLoss
     {
         pVictim->SetHealth(0);
         DEBUG_FILTER_LOG(LOG_FILTER_DAMAGE, "SET JUST_DIED");
+        if (CombatEventLog::On())
+            CombatEventLog::SetPendingKiller(this, spellProto ? spellProto->Id : 0);
         pVictim->SetDeathState(JUST_DIED);
 
         // World of Warcraft Client Patch 1.6.0 (2005-07-12)
@@ -3390,6 +3393,9 @@ bool Unit::AddSpellAuraHolder(SpellAuraHolder* holder)
                     if (pAuraCaster)
                     {
                         foundHolder->Refresh(pAuraCaster, this, holder);
+                        if (CombatEventLog::On() && !foundHolder->IsPassive())
+                            CombatEventLog::Aura(this, foundHolder->GetCasterGuid().GetRawValue(), foundHolder->GetId(),
+                                                 foundHolder->IsPositive(), CombatEventLog::AURA_REFRESH, foundHolder->GetStackAmount());
                         delete holder;
                         return false;
                     }
@@ -3400,6 +3406,9 @@ bool Unit::AddSpellAuraHolder(SpellAuraHolder* holder)
                 {
                     // can be created with >1 stack by some spell mods
                     foundHolder->ModStackAmount(holder->GetStackAmount());
+                    if (CombatEventLog::On() && !foundHolder->IsPassive())
+                        CombatEventLog::Aura(this, foundHolder->GetCasterGuid().GetRawValue(), foundHolder->GetId(),
+                                             foundHolder->IsPositive(), CombatEventLog::AURA_STACK, foundHolder->GetStackAmount());
                     delete holder;
                     return false;
                 }
@@ -3511,6 +3520,10 @@ bool Unit::AddSpellAuraHolder(SpellAuraHolder* holder)
     }
     // add aura, register in lists and arrays
     m_spellAuraHolders.insert(SpellAuraHolderMap::value_type(holder->GetId(), holder));
+
+    if (CombatEventLog::On() && !holder->IsPassive())
+        CombatEventLog::Aura(this, holder->GetCasterGuid().GetRawValue(), holder->GetId(), holder->IsPositive(),
+                             CombatEventLog::AURA_APPLY, holder->GetStackAmount());
 
     for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
         if (Aura* aur = holder->GetAuraByEffectIndex(SpellEffectIndex(i)))
@@ -4065,6 +4078,11 @@ void Unit::DeleteAuraHolder(SpellAuraHolder* holder)
 
 void Unit::RemoveSpellAuraHolder(SpellAuraHolder* holder, AuraRemoveMode mode)
 {
+    // A delete is an unload or despawn, which no client combat log shows either.
+    if (CombatEventLog::On() && mode != AURA_REMOVE_BY_DELETE && !holder->IsPassive())
+        CombatEventLog::Aura(this, holder->GetCasterGuid().GetRawValue(), holder->GetId(), holder->IsPositive(),
+                             CombatEventLog::AURA_REMOVE, 0);
+
     SpellCaster* caster = holder->GetRealCaster();
     bool isChanneled = holder->IsChanneled(); // cache for after the holder is deleted
 
@@ -4427,6 +4445,26 @@ void Unit::SendPeriodicAuraLog(SpellPeriodicAuraLogInfo const* pInfo, AuraType a
     Modifier* mod = aura->GetModifier();
     AuraType auraType = auraTypeOverride ? auraTypeOverride : mod->m_auraname;
 
+    // Periodic heals are logged where the tick is applied, which knows the effective amount.
+    if (CombatEventLog::On())
+    {
+        switch (auraType)
+        {
+            case SPELL_AURA_PERIODIC_DAMAGE:
+            case SPELL_AURA_PERIODIC_DAMAGE_PERCENT:
+                CombatEventLog::PeriodicDamage(aura->GetRealCasterGuid().GetRawValue(), aura->GetTarget(), aura->GetId(),
+                                               pInfo->damage, pInfo->absorb, pInfo->resist);
+                break;
+            case SPELL_AURA_OBS_MOD_MANA:
+            case SPELL_AURA_PERIODIC_ENERGIZE:
+                CombatEventLog::PeriodicEnergize(aura->GetRealCasterGuid().GetRawValue(), aura->GetTarget(), aura->GetId(),
+                                                 pInfo->damage, uint32(mod->m_miscvalue));
+                break;
+            default:
+                break;
+        }
+    }
+
     WorldPacket data(SMSG_PERIODICAURALOG, 30);
 #if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_8_4
     data << aura->GetTarget()->GetPackGUID();
@@ -4600,6 +4638,11 @@ void Unit::HandleTriggers(Unit* pVictim, uint32 procExtra, uint32 amount, uint32
 
 void Unit::SendAttackStateUpdate(CalcDamageInfo const* damageInfo) const
 {
+    if (CombatEventLog::On())
+        CombatEventLog::MeleeDamage(this, damageInfo->target, damageInfo->HitInfo, damageInfo->TargetState,
+                                    damageInfo->totalDamage, damageInfo->totalAbsorb, damageInfo->totalResist,
+                                    damageInfo->blocked_amount);
+
     auto packet = std::make_unique<WorldPackets::Combat::MeleeAttackingStateUpdate>();
     packet->hitInfo = damageInfo->HitInfo;
     packet->attackerGuid = GetObjectGuid();
@@ -4615,6 +4658,15 @@ void Unit::SendAttackStateUpdate(CalcDamageInfo const* damageInfo) const
 
 void Unit::SendAttackStateUpdate(uint32 hitInfo, Unit const* target, SpellSchoolMask damageSchoolMask, uint32 damage, uint32 absorbDamage, int32 resist, VictimState targetState, uint32 blockedAmount) const
 {
+    if (CombatEventLog::On())
+    {
+        // damage here is before mitigation; log what landed, as the packet below does
+        uint32 landed = damage + (resist < 0 ? uint32(-resist) : 0);
+        uint32 taken = absorbDamage + (resist > 0 ? uint32(resist) : 0) + blockedAmount;
+        landed = landed > taken ? landed - taken : 0;
+        CombatEventLog::MeleeDamage(this, target, hitInfo, targetState, landed, absorbDamage, resist, blockedAmount);
+    }
+
     auto packet = std::make_unique<WorldPackets::Combat::MeleeAttackingStateUpdate>();
     packet->hitInfo = hitInfo;
     packet->attackerGuid = GetObjectGuid();
@@ -6183,6 +6235,9 @@ void Unit::SetInCombatState(uint32 combatTimer, Unit* pEnemy)
 
     if (creatureNotInCombat)
     {
+        if (CombatEventLog::On())
+            CombatEventLog::CombatState(this, true);
+
         auto pCreature = ToCreature();
         pCreature->SetCombatStartPosition(GetPositionX(), GetPositionY(), GetPositionZ());
         OnEnterCombat(pEnemy, true);
@@ -6343,6 +6398,9 @@ void Unit::SetInCombatWithVictim(Unit* pVictim, bool touchOnly/* = false*/, uint
 
 void Unit::ClearInCombat()
 {
+    if (CombatEventLog::On() && IsCreature() && IsInCombat())
+        CombatEventLog::CombatState(this, false);
+
     m_combatTimer = 0;
     RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IN_COMBAT);
     RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_PET_IN_COMBAT);
@@ -7561,6 +7619,9 @@ void Unit::SetFly(bool enable)
 
 void Unit::SetDeathState(DeathState s)
 {
+    if (s == JUST_DIED && CombatEventLog::On() && m_deathState == ALIVE)
+        CombatEventLog::Death(this);
+
     if (s != ALIVE && s != JUST_ALIVED)
     {
         // should be before combat stop so threat is transferred in case of MC
@@ -11185,6 +11246,9 @@ void Unit::DisableSpline()
 
 void Unit::SendSpellGo(Unit* target, uint32 spellId) const
 {
+    if (CombatEventLog::On())
+        CombatEventLog::SpellGo(this, target, spellId);
+
     SpellCastTargets targets;
     targets.setUnitTarget(target);
 
