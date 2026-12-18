@@ -152,8 +152,11 @@ Era has several fights per boss (one per report); divide by `COUNT(DISTINCT code
 ## Files and disk
 
 - Raw events: `~/server/logs/CombatEvents.tsv` plus at most `Keep` rotated files of `MaxSizeMB`
-  each (640 MB at the defaults).
-- Database: `~/combatlog/server.sqlite`. Bookkeeping tables start with `_`; leave them alone.
+  each. The defaults (128 MB × 4) suit small disks. The Pi runs 1024 × 20 (about 20 GB, or about
+  400 hours of raid combat) because `~/server` is on the 256 GB NVMe at `/srv`.
+- Database: `~/combatlog/server.sqlite`. `~/combatlog` is a symlink to `/srv/vmangos/combatlog`
+  on the NVMe; keep it off the SD card the Pi boots from. Bookkeeping tables start with `_`; leave
+  them alone.
   Ingest is incremental (per-file inode and offset), so re-running only adds what is new, and a
   fight still in progress is stored with `ingested = 0` and finished on the next run.
 - To start over: delete the database and run `~/cdb ingest`, which reloads whatever raw files
