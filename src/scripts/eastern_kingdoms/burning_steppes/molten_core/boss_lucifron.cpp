@@ -38,9 +38,12 @@ struct boss_lucifronAI : public ScriptedAI
     void Reset() override
     {
         m_Events.Reset(); // wipe existing events or old timers are executed again on subsequent attempts
-        m_Events.ScheduleEvent(eEvents::EventImpendingDoom, Seconds(10));       // Zerix: 10s Initial Cast, Repeats every 20s.
-        m_Events.ScheduleEvent(eEvents::EventCurse, Seconds(20));               // Zerix: 20s Initial Cast, Repeats every 15s.
-        m_Events.ScheduleEvent(eEvents::EventShadowShock, Seconds(6));          // Zerix: 6s Initial Cast, Repeats every 6s.
+        // Classic Era logs (WarcraftLogs, 9 kills; docs/molten-core-server-audit.md): Impending Doom
+        // first 8-11 s then every 22.5-26 s, Curse first 11-14.5 s then every 22.5-26 s, Shadow Shock
+        // first 3-6.5 s then every 4.3-6.5 s.
+        m_Events.ScheduleEvent(eEvents::EventImpendingDoom, Milliseconds(urand(8000, 11500)));
+        m_Events.ScheduleEvent(eEvents::EventCurse, Milliseconds(urand(11000, 14500)));
+        m_Events.ScheduleEvent(eEvents::EventShadowShock, Milliseconds(urand(3000, 6500)));
 
         if (m_Instance && m_creature->IsAlive())
             m_Instance->SetData(TYPE_LUCIFRON, NOT_STARTED);
@@ -73,7 +76,7 @@ struct boss_lucifronAI : public ScriptedAI
                 case eEvents::EventImpendingDoom:
                 {
                     if (DoCastSpellIfCan(m_creature, eSpells::SpellImpendingDoom) == CAST_OK)
-                        m_Events.Repeat(Seconds(20));
+                        m_Events.Repeat(Milliseconds(urand(22500, 26000)));
                     else
                         m_Events.Repeat(Milliseconds(100));
                     break;
@@ -81,16 +84,21 @@ struct boss_lucifronAI : public ScriptedAI
                 case eEvents::EventCurse:
                 {
                     if (DoCastSpellIfCan(m_creature, eSpells::SpellCurse) == CAST_OK)
-                        m_Events.Repeat(Seconds(15));
+                        m_Events.Repeat(Milliseconds(urand(22500, 26000)));
                     else
                         m_Events.Repeat(Milliseconds(100));
                     break;
                 }
                 case eEvents::EventShadowShock:
                 {
-                    if (auto l_Target = me->SelectAttackingTarget(ATTACKING_TARGET_RANDOM, 0))
-                        if (DoCastSpellIfCan(l_Target, eSpells::SpellShadowShock) == CAST_OK)
-                            m_Events.Repeat(Seconds(6));
+                    // Only a target inside the spell's 20 yard range, and always rescheduled: the
+                    // event is consumed when it fires, so re-queuing on success alone lost Shadow
+                    // Shock for the rest of the fight after the first pick out of range.
+                    Unit* l_Target = me->SelectAttackingTarget(ATTACKING_TARGET_RANDOM, 0, eSpells::SpellShadowShock, SELECT_FLAG_IN_LOS);
+                    if (l_Target && DoCastSpellIfCan(l_Target, eSpells::SpellShadowShock) == CAST_OK)
+                        m_Events.Repeat(Milliseconds(urand(4300, 6500)));
+                    else
+                        m_Events.Repeat(Seconds(1));
                     break;
                 }
                 default: break;

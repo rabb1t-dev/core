@@ -118,8 +118,10 @@ struct boss_garrAI : ScriptedAI
 
     void ScheduleCombatEvents()
     {
-        m_CombatEvents.RescheduleEvent(EVENT_ANTIMAGICPULSE,   Seconds(15));
-        m_CombatEvents.RescheduleEvent(EVENT_MAGMASHACKLES,    Seconds(10));
+        // Classic Era logs (WarcraftLogs, 9 kills): Pulse first 14.5-16 s then every 16-21 s,
+        // Shackles first 6-10 s then every 11-15 s.
+        m_CombatEvents.RescheduleEvent(EVENT_ANTIMAGICPULSE,   Milliseconds(urand(14500, 16200)));
+        m_CombatEvents.RescheduleEvent(EVENT_MAGMASHACKLES,    Milliseconds(urand(6000, 9700)));
         m_CombatEvents.RescheduleEvent(EVENT_MASSIVE_ERUPTION, Minutes(6));
     }
 
@@ -134,7 +136,7 @@ struct boss_garrAI : ScriptedAI
                     // Garr lets out anti-magic pulses, removing a beneficial effect from players in the raid.
                     if (DoCastSpellIfCan(m_creature, SPELL_ANTIMAGICPULSE) == CAST_OK)
                     {
-                        m_CombatEvents.Repeat(Seconds(urand(15, 20)));
+                        m_CombatEvents.Repeat(Milliseconds(urand(16200, 21000)));
                         return;
                     }
 
@@ -147,7 +149,7 @@ struct boss_garrAI : ScriptedAI
                     // Garr reduces the movement speed of nearby enemies by 60% for 15 seconds.
                     if (DoCastSpellIfCan(m_creature, SPELL_MAGMASHACKLES) == CAST_OK)
                     {
-                        m_CombatEvents.Repeat(Seconds(urand(10, 15)));
+                        m_CombatEvents.Repeat(Milliseconds(urand(11300, 15000)));
                         return;
                     }
 
@@ -164,7 +166,10 @@ struct boss_garrAI : ScriptedAI
                         uint32 const randomIndex = urand(0, m_lFiresworn.size() - 1);
                         if (auto pRandomFiresworn = m_creature->GetMap()->GetCreature(m_lFiresworn[randomIndex]))
                         {
-                            if (!pRandomFiresworn->HasAuraType(SPELL_AURA_MOD_STUN))
+                            // Banished adds included: the trigger spell itself removes Banish and
+                            // grants immunity to it (20482: dispel mechanic 18, then mechanic
+                            // immunity 18), which is how a banish raid meets the soft enrage.
+                            if (pRandomFiresworn->IsAlive())
                             {
                                 DoScriptText(EMOTE_MASSIVE_ERUPTION, m_creature);
                                 m_creature->CastSpell(pRandomFiresworn, SPELL_ERUPTION_TRIGGER, true);

@@ -49,10 +49,11 @@ struct boss_gehennasAI : public ScriptedAI
 
     void Reset() override
     {
-        m_uiGehennasCurseTimer = urand(5 * IN_MILLISECONDS, 10 * IN_MILLISECONDS);
-        m_uiRainOfFireTimer = urand(6 * IN_MILLISECONDS, 12 * IN_MILLISECONDS);
-        m_uiShadowBoltRandomTimer = urand(3 * IN_MILLISECONDS, 6 * IN_MILLISECONDS);
-        m_uiShadowBoltTargetTimer = urand(3 * IN_MILLISECONDS, 6 * IN_MILLISECONDS);
+        // Classic Era logs (WarcraftLogs, 9 kills; docs/molten-core-server-audit.md).
+        m_uiGehennasCurseTimer = urand(6500, 11500);
+        m_uiRainOfFireTimer = urand(8500, 13500);
+        m_uiShadowBoltRandomTimer = urand(3300, 5500);
+        m_uiShadowBoltTargetTimer = urand(6500, 13500);
 
         if (m_pInstance && m_creature->IsAlive())
             m_pInstance->SetData(TYPE_GEHENNAS, NOT_STARTED);
@@ -80,7 +81,7 @@ struct boss_gehennasAI : public ScriptedAI
         if (m_uiRainOfFireTimer < uiDiff)
         {
             if (DoCastSpellIfCan(m_creature->SelectAttackingTarget(ATTACKING_TARGET_RANDOM, 0), SPELL_RAIN_OF_FIRE) == CAST_OK)
-                m_uiRainOfFireTimer = urand(6 * IN_MILLISECONDS, 12 * IN_MILLISECONDS);
+                m_uiRainOfFireTimer = urand(6500, 11500);
         }
         else
             m_uiRainOfFireTimer -= uiDiff;
@@ -89,7 +90,7 @@ struct boss_gehennasAI : public ScriptedAI
         if (m_uiGehennasCurseTimer < uiDiff)
         {
             if (DoCastSpellIfCan(m_creature, SPELL_GEHENNAS_CURSE) == CAST_OK)
-                m_uiGehennasCurseTimer = urand(25 * IN_MILLISECONDS, 30 * IN_MILLISECONDS);
+                m_uiGehennasCurseTimer = urand(27500, 32500);
         }
         else
             m_uiGehennasCurseTimer -= uiDiff;
@@ -98,7 +99,7 @@ struct boss_gehennasAI : public ScriptedAI
         if (m_uiShadowBoltRandomTimer < uiDiff)
         {
             if (DoCastSpellIfCan(m_creature->SelectAttackingTarget(ATTACKING_TARGET_RANDOM, 0), SPELL_SHADOW_BOLT_RANDOM) == CAST_OK)
-                m_uiShadowBoltRandomTimer = urand(3 * IN_MILLISECONDS, 6 * IN_MILLISECONDS);
+                m_uiShadowBoltRandomTimer = urand(4800, 8100);
         }
         else
             m_uiShadowBoltRandomTimer -= uiDiff;
@@ -107,7 +108,7 @@ struct boss_gehennasAI : public ScriptedAI
         if (m_uiShadowBoltTargetTimer < uiDiff)
         {
             if (DoCastSpellIfCan(m_creature->GetVictim(), SPELL_SHADOW_BOLT_TARGET) == CAST_OK)
-                m_uiShadowBoltTargetTimer = urand(3 * IN_MILLISECONDS, 6 * IN_MILLISECONDS);
+                m_uiShadowBoltTargetTimer = urand(5000, 14500);
         }
         else
             m_uiShadowBoltTargetTimer -= uiDiff;

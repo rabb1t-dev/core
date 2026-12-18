@@ -88,6 +88,7 @@ struct boss_majordomoAI : public ScriptedAI
     ObjectGuid m_addSpawns[8];
     uint32 Reflection_Timer;
     uint32 TPDomo_Timer;
+    uint32 TPRandom_Timer;
     uint32 AddCount;
     bool AddSpawn;
 
@@ -111,8 +112,11 @@ struct boss_majordomoAI : public ScriptedAI
     void Reset() override
     {
         m_creature->SetDefaultMovementType(IDLE_MOTION_TYPE);
-        Reflection_Timer =  30000;
-        TPDomo_Timer = 10000 + rand() % 20000;
+        // Classic logs (BigWigs, DBM): first shield 26-30 s; tank teleport first at 16-21 s,
+        // then every 26-31 s, each with a threat reset. See docs/molten-core-server-audit.md.
+        Reflection_Timer = urand(25000, 30000);
+        TPDomo_Timer = urand(16000, 21000);
+        TPRandom_Timer = urand(40000, 60000);
         AddSpawn = false;
         AddCount = 8;
 
@@ -150,22 +154,10 @@ struct boss_majordomoAI : public ScriptedAI
         if (AddCount > 0)
             AddCount--;
 
+        // Once per death. Encouragement is itself an area spell that reaches every add within
+        // 100 yards; casting it once per living add stacked it that many times per death.
         if (AddCount > 0)
-        {
-            for (auto const& guid : m_addSpawns)
-            {
-                if (!guid.IsEmpty())
-                {
-                    if (Creature* pAdd = m_creature->GetMap()->GetCreature(guid))
-                    {
-                        if (pAdd->IsAlive())
-                        {
-                            DoCastSpellIfCan(pAdd, SPELL_ENCOURAGEMENT);
-                        }
-                    }
-                }
-            }
-        }
+            DoCastSpellIfCan(m_creature, SPELL_ENCOURAGEMENT, CF_TRIGGERED);
         if (AddCount <= 4)
         {
             for (auto const& guid : m_addSpawns)
@@ -479,7 +471,7 @@ struct boss_majordomoAI : public ScriptedAI
 
         // Cast Aegis Of Ragnaros if less than 50% hp
         if (m_creature->GetHealthPercent() < 50.0f)
-            DoCastSpellIfCan(m_creature, SPELL_AEGIS_OF_RAGNAROS);
+            DoCastSpellIfCan(m_creature, SPELL_AEGIS_OF_RAGNAROS, CF_AURA_NOT_PRESENT);
 
         // Reflect spell timer
         if (Reflection_Timer < diff)
@@ -503,28 +495,30 @@ struct boss_majordomoAI : public ScriptedAI
         else Reflection_Timer -= diff;
 
         // Teleport spell timer
+        // The tank teleport on its own timer, as the Classic logs have it. The random-player
+        // teleport is kept on a separate timer at the rate the old coin flip gave it (about one
+        // every 50 s) until a log settles whether 1.12 had it at all.
         if (TPDomo_Timer < diff)
         {
             Unit* uTarget = m_creature->GetVictim();
-            if (urand(0, 1) == 0)
+            if (uTarget && uTarget->IsPlayer() && DoCastSpellIfCan(uTarget, SPELL_TELEPORT_TARGET) == CAST_OK)
             {
-                uTarget = m_creature->SelectAttackingTarget(ATTACKING_TARGET_RANDOM, 1);
-                if (uTarget && uTarget->IsPlayer() && DoCastSpellIfCan(uTarget, SPELL_TELEPORT_RANDOM) == CAST_OK)
-                {
-                    DoResetThreat();
-                    TPDomo_Timer = 20000 + rand() % 10000;
-                }
-            }
-            else
-            {
-                if (uTarget && uTarget->IsPlayer() && DoCastSpellIfCan(uTarget, SPELL_TELEPORT_TARGET) == CAST_OK)
-                {
-                    DoResetThreat();
-                    TPDomo_Timer = 20000 + rand() % 10000;
-                }
+                DoResetThreat();
+                TPDomo_Timer = urand(26000, 31000);
             }
         }
         else TPDomo_Timer -= diff;
+
+        if (TPRandom_Timer < diff)
+        {
+            Unit* uTarget = m_creature->SelectAttackingTarget(ATTACKING_TARGET_RANDOM, 1);
+            if (uTarget && uTarget->IsPlayer() && DoCastSpellIfCan(uTarget, SPELL_TELEPORT_RANDOM) == CAST_OK)
+            {
+                DoResetThreat();
+                TPRandom_Timer = urand(40000, 60000);
+            }
+        }
+        else TPRandom_Timer -= diff;
 
         DoMeleeAttackIfReady();
     }

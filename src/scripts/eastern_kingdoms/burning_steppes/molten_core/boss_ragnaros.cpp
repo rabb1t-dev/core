@@ -136,10 +136,12 @@ struct boss_ragnarosAI : ScriptedAI
     void Reset() override
     {
         m_uiMagmaBlastTimer         = 2000;
-        m_uiWrathOfRagnarosTimer    = urand(25000, 30000);
-        m_uiMightOfRagnarosTimer    = urand(10000, 15000);
+        // Classic Era logs (WarcraftLogs, 10 fights; docs/molten-core-server-audit.md): Wrath first
+        // 27.5-35.5 s, Might (read from Intense Heat damage) first 10-13 s, Lava Burst 12-17.5 s.
+        m_uiWrathOfRagnarosTimer    = urand(27500, 35500);
+        m_uiMightOfRagnarosTimer    = urand(10000, 13000);
         m_uiRestoreTargetTimer      = 0;
-        m_uiLavaBurstTimer          = urand(10000, 15000);
+        m_uiLavaBurstTimer          = urand(12000, 17500);
         m_uiLavaBurstSecondaryTimer = 0;
         m_uiLavaBurstTertiaryTimer  = 0;
 
@@ -189,6 +191,15 @@ struct boss_ragnarosAI : ScriptedAI
             m_pInstance->SetData(TYPE_RAGNAROS, DONE);
     }
 
+    void EnterEvadeMode() override
+    {
+        // A wipe while he is submerged must not leave him untargetable for the next attempt.
+        if (IsBanished)
+            m_creature->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+
+        ScriptedAI::EnterEvadeMode();
+    }
+
     void KilledUnit(Unit* victim) override
     {
         if (victim->GetEntry() == 12018)
@@ -224,8 +235,9 @@ struct boss_ragnarosAI : ScriptedAI
         if (m_uiLavaBurstTimer < diff)
         {
             DoLavaBurst();
-            m_uiLavaBurstTimer = urand (15000, 20000);
-            m_uiLavaBurstSecondaryTimer = urand (2000, 4000);
+            // Era: a wave every 17-25 s, its three bursts 3.2 s apart.
+            m_uiLavaBurstTimer = urand (17000, 25000);
+            m_uiLavaBurstSecondaryTimer = 3200;
         }
         else
             m_uiLavaBurstTimer -= diff;
@@ -236,7 +248,7 @@ struct boss_ragnarosAI : ScriptedAI
             {
                 DoLavaBurst();
                 m_uiLavaBurstSecondaryTimer = 0;
-                m_uiLavaBurstTertiaryTimer = urand (2000, 4000);
+                m_uiLavaBurstTertiaryTimer = 3200;
             }
             else
                 m_uiLavaBurstSecondaryTimer -= diff;
@@ -334,6 +346,13 @@ struct boss_ragnarosAI : ScriptedAI
                     m_uiMagmaBlastTimer = 3000;
                     HasYelledMagmaBlast = false;
                     m_uiEmergeStateTimer = 2900;
+                    // Fresh timers on emerge. They used to freeze through the submerge and resume
+                    // with whatever was left, so a knockback could land as he surfaced; Classic
+                    // logs have the first knockback 26-27 s after emerge.
+                    m_uiWrathOfRagnarosTimer = urand(27000, 33500);
+                    m_uiMightOfRagnarosTimer = urand(10000, 13000);
+                    // Targetable again once he surfaces.
+                    m_creature->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
                     return;
                 }
 
@@ -411,6 +430,8 @@ struct boss_ragnarosAI : ScriptedAI
 
                     HasSubmergedOnce = true;
                     IsBanished = true;
+                    // He can't be targeted while submerged.
+                    m_creature->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
                     m_uiSubmergeTimer = 3 * MINUTE*IN_MILLISECONDS;
                     m_uiAttackTimer = 90*IN_MILLISECONDS;
                     return;
@@ -428,7 +449,7 @@ struct boss_ragnarosAI : ScriptedAI
             if (DoCastSpellIfCan(m_creature, SPELL_WRATH_OF_RAGNAROS) == CAST_OK)
             {
                 DoResetThreat();
-                m_uiWrathOfRagnarosTimer = urand(25000, 30000);
+                m_uiWrathOfRagnarosTimer = urand(27000, 33500);   // Era: 27-33.5 s
                 DoScriptText(SAY_WRATH, m_creature);
             }
         }
@@ -455,7 +476,8 @@ struct boss_ragnarosAI : ScriptedAI
                     {
                         m_creature->SetInFront(pTarget);
                         m_creature->SetTargetGuid(pTarget->GetObjectGuid());  // Ragnaros faces targets he casts Might of Ragnaros on
-                        m_uiMightOfRagnarosTimer = urand(9000, 14000);
+                        // Era logs, read from Intense Heat damage: every 9.7-12.9 s.
+                        m_uiMightOfRagnarosTimer = urand(9700, 12900);
                         m_uiRestoreTargetTimer = 800;
                         if (urand(0, 1))
                             DoScriptText(SAY_HAND, m_creature);
@@ -469,7 +491,9 @@ struct boss_ragnarosAI : ScriptedAI
         // every tick we check for melee targets to attack
         CheckForMelee();
 
-        if (m_bInMelee && HasYelledMagmaBlast)
+        // The grace period starts over whenever anyone is in melee. Re-arming it only after a
+        // blast let short gaps add up, so a knockback could be followed by a near-instant blast.
+        if (m_bInMelee)
         {
             HasYelledMagmaBlast = false;
             m_uiMagmaBlastTimer = 3000;

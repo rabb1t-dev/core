@@ -53,9 +53,13 @@ struct boss_baron_geddonAI : public ScriptedAI
 
     void Reset() override
     {
-        m_uiIgniteManaTimer    = urand(10000, 15000);
-        m_uiLivingBombTimer    = urand(15000, 20000);
-        m_uiInfernoTimer       = urand(18000, 24000);
+        // Classic logs (BigWigs, DBM): Ignite Mana first about 6 s then 26-44 s; Living Bomb
+        // 11-30 s; Inferno 21-29 s.
+        // Classic Era logs (WarcraftLogs, 9 fights): Ignite Mana first 6.5-20 s, Living Bomb
+        // 11-21 s, Inferno 11-18 s.
+        m_uiIgniteManaTimer    = urand(6500, 20000);
+        m_uiLivingBombTimer    = urand(11000, 21000);
+        m_uiInfernoTimer       = urand(11000, 18000);
         m_uiRestoreTargetTimer = 0;
         m_bInferno             = false;
         m_bArmageddon          = false;
@@ -88,10 +92,10 @@ struct boss_baron_geddonAI : public ScriptedAI
         if (m_bArmageddon)
             return;
 
-        //If we are <5% hp cast Armageddom
+        // Armageddon at 2%, not 5% (cmangos; the 2006 wowwiki page). See docs/molten-core-server-audit.md.
         if (!m_bArmageddon)
         {
-            if (m_creature->GetHealthPercent() < 5.0f)
+            if (m_creature->GetHealthPercent() < 2.0f)
             {
                 m_creature->InterruptNonMeleeSpells(true);
                 SetCombatMovement(false);
@@ -103,61 +107,7 @@ struct boss_baron_geddonAI : public ScriptedAI
             }
         }
 
-        if (m_uiLivingBombTimer < diff)
-        {
-            if (Unit* pTarget = m_creature->SelectAttackingTarget(ATTACKING_TARGET_RANDOM, 0, nullptr, SELECT_FLAG_PLAYER))
-            {
-                if (DoCastSpellIfCan(pTarget, SPELL_LIVINGBOMB) == CAST_OK)
-                {
-                    m_creature->SetInFront(pTarget);
-                    m_creature->SetTargetGuid(pTarget->GetObjectGuid());
-                    m_uiLivingBombTimer = urand(12000, 15000);
-                    m_uiRestoreTargetTimer = 800;
-                }
-            }
-        }
-        else
-            m_uiLivingBombTimer -= diff;
-
-        // Restore original target after casting Living Bomb on someone
-        if (m_uiRestoreTargetTimer)
-        {
-            if (m_uiRestoreTargetTimer <= diff)
-            {
-                if (Unit* pTarget = m_creature->GetVictim())
-                {
-                    m_creature->SetInFront(pTarget);
-                    m_creature->SetTargetGuid(pTarget->GetObjectGuid());
-                    m_uiRestoreTargetTimer = 0;
-                }
-            }
-            else
-                m_uiRestoreTargetTimer -= diff;
-        }
-
-        if (m_uiIgniteManaTimer < diff)
-        {
-            if (DoCastSpellIfCan(m_creature, SPELL_IGNITEMANA) == CAST_OK)
-                m_uiIgniteManaTimer = urand(20000, 30000);
-        }
-        else
-            m_uiIgniteManaTimer -= diff;
-
-        if (m_uiInfernoTimer < diff)
-        {
-            if (DoCastSpellIfCan(m_creature, SPELL_INFERNO) == CAST_OK)
-            {
-                m_uiInfernoTimer = urand(18000, 24000);
-                InfCount = 0;
-                Tick = 1000;
-                m_bInferno = true;
-                m_creature->AddUnitState(UNIT_STATE_ROOT);
-            }
-        }
-        else
-            m_uiInfernoTimer -= diff;
-
-        // Inferno damage increases with each tick
+        // Inferno damage increases with each tick. Nothing else is cast while it burns.
         if (m_bInferno)
         {
             if (Tick >= 1000)
@@ -193,6 +143,62 @@ struct boss_baron_geddonAI : public ScriptedAI
             Tick += diff;
             return;
         }
+
+        if (m_uiLivingBombTimer < diff)
+        {
+            if (Unit* pTarget = m_creature->SelectAttackingTarget(ATTACKING_TARGET_RANDOM, 0, nullptr, SELECT_FLAG_PLAYER))
+            {
+                if (DoCastSpellIfCan(pTarget, SPELL_LIVINGBOMB) == CAST_OK)
+                {
+                    m_creature->SetInFront(pTarget);
+                    m_creature->SetTargetGuid(pTarget->GetObjectGuid());
+                    m_uiLivingBombTimer = urand(13000, 23000);   // Era: 13-23 s
+                    m_uiRestoreTargetTimer = 800;
+                }
+            }
+        }
+        else
+            m_uiLivingBombTimer -= diff;
+
+        // Restore original target after casting Living Bomb on someone
+        if (m_uiRestoreTargetTimer)
+        {
+            if (m_uiRestoreTargetTimer <= diff)
+            {
+                if (Unit* pTarget = m_creature->GetVictim())
+                {
+                    m_creature->SetInFront(pTarget);
+                    m_creature->SetTargetGuid(pTarget->GetObjectGuid());
+                    m_uiRestoreTargetTimer = 0;
+                }
+            }
+            else
+                m_uiRestoreTargetTimer -= diff;
+        }
+
+        if (m_uiIgniteManaTimer < diff)
+        {
+            if (DoCastSpellIfCan(m_creature, SPELL_IGNITEMANA) == CAST_OK)
+                m_uiIgniteManaTimer = urand(27500, 42500);       // Era: 27.5-42 s
+        }
+        else
+            m_uiIgniteManaTimer -= diff;
+
+        if (m_uiInfernoTimer < diff)
+        {
+            if (DoCastSpellIfCan(m_creature, SPELL_INFERNO) == CAST_OK)
+            {
+                m_uiInfernoTimer = urand(23000, 32500);          // Era: 23-32.5 s
+                InfCount = 0;
+                // The aura ticks every second from one second in, not on the cast itself.
+                Tick = 0;
+                m_bInferno = true;
+                m_creature->AddUnitState(UNIT_STATE_ROOT);
+            }
+        }
+        else
+            m_uiInfernoTimer -= diff;
+
 
 
         DoMeleeAttackIfReady();

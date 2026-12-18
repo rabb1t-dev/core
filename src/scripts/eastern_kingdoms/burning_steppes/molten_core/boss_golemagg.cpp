@@ -139,11 +139,12 @@ struct boss_golemaggAI : public ScriptedAI
             // dealing Physical damage to all players every couple seconds.
             if (m_creature->GetHealthPercent() < 10.f)
             {
-                if (DoCastSpellIfCan(m_creature, SPELL_ATTRACK_RAGER) == CAST_OK)
-                {
-                    m_bEnraged = true;
-                    m_CombatEvents.ScheduleEvent(EVENT_EARTHQUAKE, Seconds(5));
-                }
+                // Attract Rager is limited to Core Ragers by spell_script_target (with no row it
+                // hit every unit within 100 yards, players included). Earthquake does not wait on
+                // it landing.
+                DoCastSpellIfCan(m_creature, SPELL_ATTRACK_RAGER, CF_TRIGGERED);
+                m_bEnraged = true;
+                m_CombatEvents.ScheduleEvent(EVENT_EARTHQUAKE, Seconds(5));
             }
         }
     }
@@ -300,7 +301,7 @@ struct mob_core_ragerAI : public ScriptedAI
     void ScheduleCombatEvents()
     {
         // m_CombatEvents.ScheduleEvent(EVENT_TRASH,    Seconds(1));
-        m_CombatEvents.ScheduleEvent(EVENT_MANGLE,      Seconds(7));
+        m_CombatEvents.ScheduleEvent(EVENT_MANGLE,      Milliseconds(urand(6500, 9700)));   // Era logs: 6.5-9.7 s
         m_CombatEvents.ScheduleEvent(EVENT_CHECK_LEASH, Seconds(3));
     }
 
@@ -326,7 +327,7 @@ struct mob_core_ragerAI : public ScriptedAI
                 {
                     if (DoCastSpellIfCan(m_creature->GetVictim(), SPELL_MANGLE) == CAST_OK)
                     {
-                        m_CombatEvents.Repeat(Seconds(10));
+                        m_CombatEvents.Repeat(Milliseconds(urand(6500, 11300)));   // Era logs: 6.5-11.3 s
                         return;
                     }
 

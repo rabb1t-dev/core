@@ -51,11 +51,13 @@ struct boss_sulfuronAI : public ScriptedAI
 
     void Reset() override
     {
-        Darkstrike_Timer        = 10000;                     //These times are probably wrong
-        DemoralizingShout_Timer = 15000;
-        Inspire_Timer           = 13000;
-        Knockdown_Timer         = 6000;
-        Flamespear_Timer        = 2000;
+        Darkstrike_Timer        = 10000;
+        // Classic Era logs (WarcraftLogs, 9 kills; docs/molten-core-server-audit.md). Flame Spear is
+        // read from its damage, because Era does not log it as a cast.
+        DemoralizingShout_Timer = urand(5000, 18000);
+        Inspire_Timer           = urand(9500, 18000);
+        Knockdown_Timer         = urand(6500, 21000);
+        Flamespear_Timer        = urand(17000, 31500);
 
         if (m_pInstance && m_creature->IsAlive())
             m_pInstance->SetData(TYPE_SULFURON, NOT_STARTED);
@@ -83,7 +85,7 @@ struct boss_sulfuronAI : public ScriptedAI
         if (DemoralizingShout_Timer < diff)
         {
             if (DoCastSpellIfCan(m_creature->GetVictim(), SPELL_DEMORALIZINGSHOUT) == CAST_OK)
-                DemoralizingShout_Timer = urand(15000, 20000);
+                DemoralizingShout_Timer = urand(19500, 40500);   // Era: 19.4-40 s
         }
         else DemoralizingShout_Timer -= diff;
 
@@ -99,14 +101,14 @@ struct boss_sulfuronAI : public ScriptedAI
                 target = (*i);
             }
 
-            if (target)
-            {
-                if (DoCastSpellIfCan(target, SPELL_INSPIRE) != CAST_OK)
-                    return;
-            }
+            // One Inspire per cast, on a priest missing it or else on himself. It used to land on
+            // a priest and on Sulfuron in the same tick, and a failed priest cast returned out of
+            // UpdateAI and stalled everything below, melee included.
+            if (!target && !m_creature->HasAura(SPELL_INSPIRE))
+                target = m_creature;
 
-            if (DoCastSpellIfCan(m_creature, SPELL_INSPIRE) == CAST_OK)
-                Inspire_Timer = urand(20000, 26000);
+            if (!target || DoCastSpellIfCan(target, SPELL_INSPIRE) == CAST_OK)
+                Inspire_Timer = urand(14500, 24500);   // Era: 14.6-24.3 s
         }
         else Inspire_Timer -= diff;
 
@@ -114,7 +116,7 @@ struct boss_sulfuronAI : public ScriptedAI
         if (Knockdown_Timer < diff)
         {
             if (DoCastSpellIfCan(m_creature->GetVictim(), SPELL_KNOCKDOWN) == CAST_OK)
-                Knockdown_Timer = urand(12000, 15000);
+                Knockdown_Timer = urand(11300, 30800);   // Era (Hand of Ragnaros): 11.3-30.8 s
         }
         else Knockdown_Timer -= diff;
 
@@ -129,13 +131,8 @@ struct boss_sulfuronAI : public ScriptedAI
         }
         else Flamespear_Timer -= diff;
 
-        //DarkStrike_Timer
-        if (Darkstrike_Timer < diff)
-        {
-            if (DoCastSpellIfCan(m_creature->GetVictim(), SPELL_DARKSTRIKE) == CAST_OK)
-                Darkstrike_Timer = urand(15000, 18000);
-        }
-        else Darkstrike_Timer -= diff;
+        // No Dark Strike: it is the Flamewaker Priests' ability (cmangos, the wiki), and they
+        // already cast it from their own spell list.
 
         DoMeleeAttackIfReady();
     }

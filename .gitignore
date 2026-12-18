@@ -124,3 +124,4 @@ __pycache__/
 # Editor and tooling state, not project code.
 .claude/
 .obsidian/
+docs/.wclogskey

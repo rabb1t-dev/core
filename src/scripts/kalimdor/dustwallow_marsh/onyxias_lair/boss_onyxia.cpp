@@ -162,8 +162,9 @@ struct boss_onyxiaAI : public ScriptedAI
         m_uiTransTimer         = 0;
         m_uiTransCount         = 0;
 
-        m_uiFlameBreathTimer   = urand(10000, 20000);
-        m_uiCleaveTimer        = urand(2000, 5000);
+        // Classic Era logs (docs/onyxia-server-audit.md): Flame Breath first at 13-23 s, Cleave at 6 s.
+        m_uiFlameBreathTimer   = urand(13000, 23000);
+        m_uiCleaveTimer        = 6000;
         m_uiWingBuffetTimer    = urand(10000, 20000);
         m_uiKnockAwayTimer     = urand(15000, 25000);
         m_uiTailSweepTimer     = 5000;
@@ -363,7 +364,7 @@ struct boss_onyxiaAI : public ScriptedAI
             if (DoCastSpellIfCan(m_creature->GetVictim(), SPELL_FLAMEBREATH) == CAST_OK)
             {
                 DelayCastEvents(2000); // 2sec de cast
-                m_uiFlameBreathTimer = urand(10000, 20000);
+                m_uiFlameBreathTimer = urand(14000, 22000);   // Era: 14.5-23 s
             }
         }
         else
@@ -372,12 +373,13 @@ struct boss_onyxiaAI : public ScriptedAI
         if (m_uiCleaveTimer < uiDiff)
         {
             if (DoCastSpellIfCan(m_creature->GetVictim(), SPELL_CLEAVE) == CAST_OK)
-                m_uiCleaveTimer = urand(2000, 5000);
+                m_uiCleaveTimer = urand(7000, 12000);         // Era: 7-15 s, median 8
         }
         else
             m_uiCleaveTimer -= uiDiff;
 
-        if (m_uiWingBuffetTimer < uiDiff)
+        // Era logs: no Wing Buffet at all in phase 3.
+        if (m_uiPhase != PHASE_THREE && m_uiWingBuffetTimer < uiDiff)
         {
             if (m_creature->CanReachWithMeleeAutoAttack(m_creature->GetVictim()))
             {
@@ -388,7 +390,7 @@ struct boss_onyxiaAI : public ScriptedAI
                 }
             }
         }
-        else
+        else if (m_uiPhase != PHASE_THREE)
             m_uiWingBuffetTimer -= uiDiff;
 
         if (m_uiKnockAwayTimer < uiDiff)
@@ -423,12 +425,13 @@ struct boss_onyxiaAI : public ScriptedAI
     {
         if (m_uiMovementTimer < uiDiff)
         {
-            m_uiMovementTimer = urand(15000, 25000);
+            // Era logs: she repositions every 23-42 s.
+            m_uiMovementTimer = urand(22000, 40000);
             m_uiFireballTimer = 5000;
             if (DoMovement())
             {
                 // casting Deep Breath
-                m_uiMovementTimer = urand(20000, 25000);
+                m_uiMovementTimer = urand(22000, 40000);
                 m_uiFireballTimer = 10000;
             }
         }
@@ -504,12 +507,13 @@ struct boss_onyxiaAI : public ScriptedAI
         m_creature->InterruptNonMeleeSpells(false);
         m_pPointData = GetMoveData();
 
+        // Era logs: one Deep Breath in about 15 repositions. It was 30%.
         uint32 roll = urand(0, 99);
-        if (roll < 35)          // Move clockwise
+        if (roll < 45)          // Move clockwise
         {
             m_uiMovePoint = (m_uiMovePoint + 1) % 8;
         }
-        else if (roll < 70)     // Move counter-clockwise
+        else if (roll < 90)     // Move counter-clockwise
         {
             m_uiMovePoint = (m_uiMovePoint + 8 - 1) % 8;
         }
@@ -653,7 +657,7 @@ struct boss_onyxiaAI : public ScriptedAI
 
                 m_uiFlameBreathTimer   = urand(10000, 15000);
                 m_uiTailSweepTimer     = 5000;
-                m_uiCleaveTimer        = urand(2000, 5000);
+                m_uiCleaveTimer        = urand(7000, 12000);
                 m_uiWingBuffetTimer    = urand(10000, 20000);
                 m_uiKnockAwayTimer     = urand(10000, 20000);
             }
@@ -692,7 +696,8 @@ struct boss_onyxiaAI : public ScriptedAI
                 m_creature->SetFly(false);
                 m_creature->SetLevitate(false);
                 m_creature->HandleEmote(EMOTE_ONESHOT_LAND);
-                m_creature->CastSpell(m_creature, SPELL_BELLOWINGROAR, true);
+                // Not triggered: every Roar on Era, the landing one included, has its 1.5 s cast.
+                m_creature->CastSpell(m_creature, SPELL_BELLOWINGROAR, false);
                 m_uiBellowingRoarTimer = urand (15000, 30000);
                 break;
         }

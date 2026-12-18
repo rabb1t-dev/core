@@ -59,7 +59,8 @@ struct FirewalkerAI : public ScriptedAI
         m_uiFireBlossomCasting_Timer   =  6000;
         m_uiFireBlossom_Timer          =     0;
         m_uiFireBlossomPreparing_Timer =     0;
-        m_uiInciteFlames_Timer         = 20000;
+        // Classic logs (DBM): Incite Flames 17-18 s.
+        m_uiInciteFlames_Timer         = urand(17000, 18500);
         m_uiNbBlossom                  =     0;
     }
 
@@ -75,11 +76,17 @@ struct FirewalkerAI : public ScriptedAI
 
         if (m_uiFireBlossomCasting_Timer < uiDiff)
         {
+            // Six hits follow a cast that landed, not every tick a cast was tried: a failing
+            // cast used to reset the counter each tick, so no blossom fell until one succeeded.
+            // Classic logs (DBM): every 11.1-19.6 s, against a fixed 12 s here before.
             if (DoCastSpellIfCan(m_creature, SPELL_FIREBLOSSOM_CASTING) == CAST_OK)
-                m_uiFireBlossomCasting_Timer   = 12000;
-
-            m_uiNbBlossom = 6;
-            m_uiFireBlossomPreparing_Timer = 1000;
+            {
+                m_uiFireBlossomCasting_Timer = urand(11000, 19000);
+                m_uiNbBlossom = 6;
+                m_uiFireBlossomPreparing_Timer = 1000;
+            }
+            else
+                m_uiFireBlossomCasting_Timer = 1000;
         }
         else
             m_uiFireBlossomCasting_Timer -= uiDiff;
@@ -87,7 +94,7 @@ struct FirewalkerAI : public ScriptedAI
         if (m_uiInciteFlames_Timer < uiDiff)
         {
             if (DoCastSpellIfCan(m_creature->GetVictim(), SPELL_INCITE_FLAMES) == CAST_OK)
-                m_uiInciteFlames_Timer = 20000;
+                m_uiInciteFlames_Timer = urand(17000, 18500);
         }
         else
             m_uiInciteFlames_Timer -= uiDiff;
@@ -96,7 +103,9 @@ struct FirewalkerAI : public ScriptedAI
         {
             if (m_uiNbBlossom > 0)
             {
-                if (Unit* pUnit = m_creature->SelectAttackingTarget(ATTACKING_TARGET_RANDOM, 0))
+                // A target in the spell's range: the zone-wide threat list held players across
+                // the instance, and a pick out of range was a hit silently lost.
+                if (Unit* pUnit = m_creature->SelectAttackingTarget(ATTACKING_TARGET_RANDOM, 0, SPELL_FIREBLOSSOM, SELECT_FLAG_IN_LOS))
                     DoCastSpellIfCan(pUnit, SPELL_FIREBLOSSOM);
 
                 m_uiFireBlossomPreparing_Timer = 1000;
@@ -122,9 +131,8 @@ CreatureAI* GetAI_Firewalker(Creature* pCreature)
 
 enum 
 {
-    SPELL_CONE_OF_FIRE          = 19630,
+    SPELL_LAVA_BREATH           = 19272,
     SPELL_VICIOUS_BITE          = 19319,
-    SPELL_BITE                  = 19771,
 
     //Random Debuff (each hound has only one of these)
     SPELL_GROUND_STOMP          = 19364,
@@ -145,7 +153,6 @@ struct mob_ancient_core_houndAI : public ScriptedAI
 
     uint32 m_uiConeOfFireTimer;
     uint32 m_uiRandomDebuffTimer;
-    uint32 m_uiBiteTimer;
     uint32 RandDebuff;
 
     ScriptedInstance* m_pInstance;
@@ -173,9 +180,10 @@ struct mob_ancient_core_houndAI : public ScriptedAI
                 RandDebuff = SPELL_ANCIENT_HYSTERIA;
                 break;
         }
-        m_uiConeOfFireTimer   = urand(4000, 7000);
+        // Lava Breath 19272 (35 yd cone), not the Flameguard's Cone of Fire. Classic logs (DBM)
+        // and cmangos: every 10.9-19.4 s. See docs/molten-core-server-audit.md.
+        m_uiConeOfFireTimer   = urand(8000, 12000);
         m_uiRandomDebuffTimer = urand(12000, 15000);
-        m_uiBiteTimer         = 4000;
         
         m_creature->SetNoCallAssistance(true);
     }
@@ -214,8 +222,8 @@ struct mob_ancient_core_houndAI : public ScriptedAI
 
         if (m_uiConeOfFireTimer < uiDiff)
         {
-            m_creature->CastSpell(m_creature, SPELL_CONE_OF_FIRE, false);
-            m_uiConeOfFireTimer = urand(6000, 8000);
+            m_creature->CastSpell(m_creature, SPELL_LAVA_BREATH, false);
+            m_uiConeOfFireTimer = urand(11000, 19000);
         }
         else m_uiConeOfFireTimer -= uiDiff;
 
@@ -226,15 +234,7 @@ struct mob_ancient_core_houndAI : public ScriptedAI
         }
         else m_uiRandomDebuffTimer -= uiDiff;
 
-        if (m_uiBiteTimer < uiDiff)
-        {
-            if (m_creature->CanReachWithMeleeAutoAttack(m_creature->GetVictim()))
-            {
-                m_creature->CastSpell(m_creature->GetVictim(), SPELL_BITE, false);
-                m_uiBiteTimer = 6000;
-            }
-        }
-        else m_uiBiteTimer -= uiDiff;
+        // No Serrated Bite: that bleed is the Core Hound's, and no source gives it to this one.
 
         if (m_creature->IsAttackReady())
         {
@@ -298,11 +298,10 @@ struct mob_core_houndAI : public ScriptedAI
         m_bDead = false;
     }
 
+    // Unconditional. It used to return when the hound had no victim at that moment, which left a
+    // hound that took its killing blow then at 1 HP, standing, until it was hit again.
     void FeignDeath()
     {
-        if (!m_creature->SelectHostileTarget() || !m_creature->GetVictim())
-            return;
-
         m_creature->MonsterTextEmote(BCT_FAKE_DEATH, m_creature);
         m_creature->SetHealth(1);
         m_creature->RemoveAllAuras();
@@ -415,7 +414,7 @@ enum
 {
     SPELL_INCINERATE_AURA   = 19396,
     SPELL_INCINERATE        = 19397,
-    SPELL_LAVASPAWN         = 19569,
+    SPELL_LAVASPAWN         = 19392,                // Summon Lava Spawn; 19569 is the spawn's own Split
     SPELL_SOULBURN          = 19393
 };
 
@@ -434,7 +433,7 @@ struct mob_firelordAI : public ScriptedAI
 
     void Reset() override
     {
-        m_uiSummonLavaSpawnTimer  = urand(7500, 12500);
+        m_uiSummonLavaSpawnTimer  = urand(10000, 14000);  // Classic logs (DBM): first at 10-14 s
         m_uiSoulBurnTimer         = urand(4000, 6000);
     }
 
@@ -532,7 +531,7 @@ struct mob_lava_surgerAI : public ScriptedAI
                 if (m_creature->GetDistance2d(pTarget) > 7.0f)
                 {
                     if (DoCastSpellIfCan(pTarget, SPELL_SURGE) == CAST_OK)
-                        m_uiSurgeTimer = urand(5000, 6000);
+                        m_uiSurgeTimer = urand(7000, 14000); // Classic logs (DBM): 7.1-14.5 s
                 }
             }
         }

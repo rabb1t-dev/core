@@ -51,11 +51,14 @@ struct boss_shazzrahAI : public ScriptedAI
 
     void Reset() override
     {
-        ArcaneExplosion_Timer = 2000;
-        ShazzrahCurse_Timer = 10000;
-        DeadenMagic_Timer = 5000;
-        Countspell_Timer = 15000;
-        Blink_Timer = urand(25000, 30000);
+        ArcaneExplosion_Timer = urand(3700, 5000);   // Classic Era logs (WarcraftLogs, 8 kills)
+        // Classic logs (BigWigs, DBM): Curse first 6-13 s then 21-26 s; Counterspell first
+        // 8-14.5 s then 15.7-21.1 s; Gate first 30-34 s then 41-50 s (the wiki and 2005 guides
+        // say about every 45 s). See docs/molten-core-server-audit.md.
+        ShazzrahCurse_Timer = urand(8000, 10000);    // Era: first 8-10 s
+        DeadenMagic_Timer = urand(8000, 13000);      // Era: first 8-13 s
+        Countspell_Timer = urand(9500, 11500);       // Era: first 9.7-11.5 s
+        Blink_Timer = urand(30000, 34000);
 
         if (m_pInstance && m_creature->IsAlive())
             m_pInstance->SetData(TYPE_SHAZZRAH, NOT_STARTED);
@@ -82,15 +85,17 @@ struct boss_shazzrahAI : public ScriptedAI
         if (ArcaneExplosion_Timer < diff)
         {
             if (DoCastSpellIfCan(m_creature->GetVictim(), SPELL_ARCANEEXPLOSION) == CAST_OK)
-                ArcaneExplosion_Timer = urand(3000, 5000);
+                ArcaneExplosion_Timer = urand(3200, 5400);
         }
         else ArcaneExplosion_Timer -= diff;
 
         //ShazzrahCurse_Timer
         if (ShazzrahCurse_Timer < diff)
         {
-            if (DoCastSpellIfCan(m_creature->GetVictim(), SPELL_SHAZZRAHCURSE, CF_AURA_NOT_PRESENT) == CAST_OK)
-                ShazzrahCurse_Timer = 20000;
+            // Not gated on the tank lacking it: the curse is a 45 yard area, and a tank who kept
+            // it skipped the cast for the whole raid.
+            if (DoCastSpellIfCan(m_creature->GetVictim(), SPELL_SHAZZRAHCURSE) == CAST_OK)
+                ShazzrahCurse_Timer = urand(21000, 26000);
         }
         else ShazzrahCurse_Timer -= diff;
 
@@ -98,7 +103,7 @@ struct boss_shazzrahAI : public ScriptedAI
         if (DeadenMagic_Timer < diff)
         {
             if (DoCastSpellIfCan(m_creature, SPELL_DEADENMAGIC) == CAST_OK)
-                DeadenMagic_Timer = urand(7000, 14000);
+                DeadenMagic_Timer = urand(6500, 8500);   // Era: 6.5-8 s
         }
         else DeadenMagic_Timer -= diff;
 
@@ -106,7 +111,7 @@ struct boss_shazzrahAI : public ScriptedAI
         if (Countspell_Timer < diff)
         {
             if (DoCastSpellIfCan(m_creature->GetVictim(), SPELL_COUNTERSPELL) == CAST_OK)
-                Countspell_Timer = urand(16000, 18000);
+                Countspell_Timer = urand(15700, 21100);
         }
         else Countspell_Timer -= diff;
 
@@ -124,7 +129,7 @@ struct boss_shazzrahAI : public ScriptedAI
                     m_creature->Attack(pTarget, true);
                 }
 
-                Blink_Timer = urand(25000, 35000);
+                Blink_Timer = urand(41000, 50000);
             }
         }
         else Blink_Timer -= diff;
