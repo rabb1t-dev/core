@@ -39,6 +39,15 @@ loop.
 - **Resolve a spell by its effect, never by its name.** `spell_template.effectApplyAuraName1` of 7
  is a fear and 6 is a charm. "Panic" reads like flavour text and is a fear; "Dominate Mind" is a
  real charm that nothing in the source casts. Neither could be settled from the name.
+- **For every boss debuff, follow it into the bot's response, not just the server's.** Knowing the
+  spell is not casting it. The Molten Core audit checked Lucifron's Curse against Classic logs and
+  noted the "decurse load", and the encounter doc said "mages decurse fine" because the spell was
+  in their book -- while `IsWorthDispelling` rejected the curse's aura kind and no bot ever cast it.
+  For each debuff: which class removes it, and does the filter that gates that removal accept it.
+  **The same goes for anything a boss puts on the floor.** Magmadar's Lava Bomb is a dummy spell that
+  summons trap gameobject 177704, not a DynamicObject, and the instance's `groundHazardSpellIds` was
+  empty: the raid stood in it until it wiped, 72 percent of all damage taken. For every boss, list
+  what it leaves on the ground, which object type carries it, and confirm the hazard scan sees it.
 - **A boss with no `DungeonTactics` entry is not ready to be attempted.** Author the entry first.
   Then a wipe is information rather than a restatement of what the table does not say yet.
 - **Worked example, Golemagg.** `boss_golemagg.cpp` zeroes all incoming damage on a Core Rager below
@@ -78,9 +87,21 @@ stage or test run is a query here**, not `Server.log` or the bot tick log line b
   `... ingest CODE`.
 - Compare boss fights by `fights.name` or `actors.npc_id`, never by `fights.boss`: it is the
   creature entry on the server and the WarcraftLogs encounter id in Era.
-- The `[BotCombat]` prose is still the only record of what a bot *declined* to do and why. Reach
-  for it when the database shows what happened and the question is the bot's reasoning, and then
-  by the aggregation rule above, never raw.
+- The `[BotCombat]` lines are the only record of what a bot *declined* to do and why, and they are
+  in the same server database as `bot_log` (every run, live and archived; fields as JSON, e.g.
+  `json_extract(f,'$.vdist')`). Query that rather than grepping `Server.log` or the archive.
+- For a bot that misbehaves, start with `~/cdb flags 30` and `~/cdb why <bot>`, then
+  `docs/bot-update-loop.md` and `python3 contrib/tools/botloop.py` to find the code, before
+  reading `PartyBotAI.cpp` itself.
+- **Read a fight from its `fightsum` line first.** One per bot per fight and never throttled, so
+  it is the exception to the rule below: time per movement generator and gate, damage, healing,
+  reach, refusal counts, cast results, refused spells and tactic rules fired. Then the narrower
+  lines: `skips` on a tick (why the rotation cast nothing), `path`/`pathshort` (a point move that
+  cannot get there), `tactic` (which `DungeonTactics` rule changed behaviour) and `aggro` (main
+  tank only: who took a mob and with what threat). Healing questions go to the `overheal` table.
+  Field meanings are in `docs/bot-update-loop.md`.
+- On the dev server `CombatEventLog.Maps = "all"`, so open-world fights are recorded too: Dire
+  Maul is part of map 1 on this server, and a dungeons-only filter missed it.
 
 ## A missing log line is not a missing event
 

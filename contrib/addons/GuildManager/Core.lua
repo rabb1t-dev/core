@@ -862,11 +862,13 @@ end
 
 local function BuildWindow()
     local frame = CreateFrame("Frame", "GuildManagerFrame", UIParent)
-    frame:SetWidth(890)
-    frame:SetHeight(560)
-    -- Left of centre, to leave room beside it for the character sheet. The extra width is the
-    -- Reset gear button; the right edge stays where it was so the sheet does not move.
-    frame:SetPoint("CENTER", UIParent, "CENTER", -225, 20)
+    -- 800 is the narrowest the Talent builds tab allows: three talent trees side by side.
+    frame:SetWidth(800)
+    -- Tall enough for six rows of carried items under the member detail.
+    frame:SetHeight(600)
+    -- Left of centre, to leave room beside it for the character sheet. The right edge stays
+    -- where it has always been so the sheet does not move.
+    frame:SetPoint("CENTER", UIParent, "CENTER", -180, 20)
     frame:SetBackdrop({
         bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
         edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",

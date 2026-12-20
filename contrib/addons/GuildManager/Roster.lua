@@ -19,10 +19,10 @@ local SETTLE_LIMIT = 15
 local GROUP_SETTLE = 1
 
 local LIST_WIDTH = 330
-local LIST_ROWS = 19
+local LIST_ROWS = 21
 local ROW_HEIGHT = 20
 
-local CARRIED_COLUMNS = 11
+local CARRIED_COLUMNS = 8
 local CARRIED_SLOTS = CARRIED_COLUMNS * 6
 local FILTERS = {
     { key = "all",      text = "Everyone" },
@@ -252,11 +252,13 @@ GM:Handle("outfit", function(text)
         if kind == "reset" then
             local members = GM.Field(text, "members") or "0"
             local skipped = GM.Field(text, "skipped") or "0"
-            local msg = "Reset gear: " .. members .. " dressed"
-            if skipped ~= "0" then
-                msg = msg .. ", " .. skipped .. " skipped (offline or in combat)"
+            -- One member was asked for, and its own line already said what changed. The summary
+            -- only matters when that member could not be reset.
+            if members == "0" then
+                GM:SetStatus("Reset gear: " .. (Roster.resetting or "the member") ..
+                             " was left as is (not summoned or in combat).")
             end
-            GM:SetStatus(msg .. ".")
+            Roster.resetting = nil
             if Roster.selected then
                 Roster:RequestGear(Roster.selected)
             end
@@ -403,16 +405,6 @@ local function SetEnabled(button, enabled)
     end
 end
 
-local function CountOnline()
-    local count = 0
-    for n = 1, table.getn(GM.roster) do
-        if GM.roster[n].online then
-            count = count + 1
-        end
-    end
-    return count
-end
-
 -- Every button whose use depends on the member's state. A member still arriving or leaving has
 -- none of them until the server says which it is.
 function Roster:DrawButtons()
@@ -427,7 +419,7 @@ function Roster:DrawButtons()
     SetEnabled(detail.dismiss, online)
     SetEnabled(detail.respec, online)
     SetEnabled(detail.gearup, online)
-    SetEnabled(detail.resetGear, CountOnline() > 0)
+    SetEnabled(detail.resetGear, online)
     SetEnabled(detail.restock, online)
     SetEnabled(detail.retire, offline)
     SetEnabled(detail.rename, offline)
@@ -536,14 +528,17 @@ local function PickGroup(anchor)
 end
 
 StaticPopupDialogs["GUILDMANAGER_RESET_GEAR"] = {
-    text = "Reset gear on every summoned member? What they are wearing is replaced with a new " ..
-           "pre-raid set. Bags stay. Offline members and anyone in combat are left as they are.",
+    text = "Reset gear on %s? What they are wearing is replaced with a new pre-raid set. " ..
+           "Bags stay.",
     button1 = "Reset gear",
     button2 = "Cancel",
     OnAccept = function()
-        Roster.outfitKind = "reset"
-        GM:Send(".raidguild outfit reset")
-        GM:SetStatus("Resetting gear on every summoned member...")
+        local name = Roster.resetting
+        if name then
+            Roster.outfitKind = "reset"
+            GM:Send(".raidguild outfit " .. name .. " reset")
+            GM:SetStatus("Resetting gear on " .. name .. "...")
+        end
     end,
     timeout = 0,
     whileDead = 1,
@@ -584,32 +579,59 @@ local function BuildDetail()
     detail.subtitle = GM.Label(body, "", "GameFontHighlightSmall")
     detail.subtitle:SetPoint("TOPLEFT", detail.title, "BOTTOMLEFT", 0, -4)
 
+    -- The pane is laid out on one grid. Captions sit in a column at the left edge, centred on
+    -- their row; every control starts at FIELD_X; everything ends at RIGHT_X. Rows are ROW_HEIGHT
+    -- tall with ROW_GAP between them.
+    local LEFT_X = 14
+    local FIELD_X = 84
+    local RIGHT_X = 410
+    local CONTROL_HEIGHT = 22
+    local ROW_STEP = CONTROL_HEIGHT + 4
+
     local function Caption(label, x, y)
         local text = GM.Label(body, label, "GameFontNormalSmall")
-        text:SetPoint("TOPLEFT", body, "TOPLEFT", x, y)
+        text:SetPoint("LEFT", body, "TOPLEFT", x, y - CONTROL_HEIGHT / 2)
         return text
     end
 
-    Caption("Role", 14, -56)
-    detail.roleButton = GM.Button(body, "", 110)
-    detail.roleButton:SetPoint("TOPLEFT", body, "TOPLEFT", 56, -52)
+    local rowY = -52
+    Caption("Role", LEFT_X, rowY)
+    detail.roleButton = GM.Button(body, "", 140, CONTROL_HEIGHT)
+    detail.roleButton:SetPoint("TOPLEFT", body, "TOPLEFT", FIELD_X, rowY)
     detail.roleButton:SetScript("OnClick", function() PickRole(this) end)
 
-    Caption("Raid group", 184, -56)
-    detail.groupButton = GM.Button(body, "", 80)
-    detail.groupButton:SetPoint("TOPLEFT", body, "TOPLEFT", 250, -52)
+    detail.groupButton = GM.Button(body, "", 100, CONTROL_HEIGHT)
+    detail.groupButton:SetPoint("TOPRIGHT", body, "TOPLEFT", RIGHT_X, rowY)
+    local groupCaption = GM.Label(body, "Raid group", "GameFontNormalSmall")
+    groupCaption:SetPoint("RIGHT", detail.groupButton, "LEFT", -8, 0)
     detail.groupButton:SetScript("OnClick", function() PickGroup(this) end)
 
-    Caption("Build", 14, -80)
-    detail.specButton = GM.Button(body, "", 274)
-    detail.specButton:SetPoint("TOPLEFT", body, "TOPLEFT", 56, -76)
+    rowY = rowY - ROW_STEP
+    Caption("Build", LEFT_X, rowY)
+    detail.specButton = GM.Button(body, "", RIGHT_X - FIELD_X, CONTROL_HEIGHT)
+    detail.specButton:SetPoint("TOPLEFT", body, "TOPLEFT", FIELD_X, rowY)
     detail.specButton:SetScript("OnClick", function() PickBuild(this) end)
 
-    Caption("Rename", 14, -104)
-    detail.renameBox = GM.EditBox(body, 110, 12)
-    detail.renameBox:SetPoint("TOPLEFT", body, "TOPLEFT", 62, -102)
-    detail.rename = GM.Button(body, "Rename", 70)
-    detail.rename:SetPoint("LEFT", detail.renameBox, "RIGHT", 8, 0)
+    -- The edit box's border is drawn about 6 outside its frame on the left, so the frame is
+    -- inset by that much to line the border up with the buttons above it.
+    rowY = rowY - ROW_STEP
+    Caption("Rename", LEFT_X, rowY)
+    detail.rename = GM.Button(body, "Rename", 100, CONTROL_HEIGHT)
+    detail.rename:SetPoint("TOPRIGHT", body, "TOPLEFT", RIGHT_X, rowY)
+    detail.renameBox = GM.EditBox(body, RIGHT_X - 100 - 12 - FIELD_X - 6, 12)
+    detail.renameBox:SetPoint("LEFT", body, "TOPLEFT", FIELD_X + 6, rowY - CONTROL_HEIGHT / 2)
+
+    -- The actions, three columns of three, all one size. By column: being in the world,
+    -- looking at the member, and what it wears and carries.
+    local GRID_TOP = rowY - ROW_STEP - 8
+    local GRID_GAP = 9
+    local GRID_WIDTH = (RIGHT_X - LEFT_X - 2 * GRID_GAP) / 3
+    local function Action(text, col, row)
+        local button = GM.Button(body, text, GRID_WIDTH, CONTROL_HEIGHT)
+        button:SetPoint("TOPLEFT", body, "TOPLEFT", LEFT_X + col * (GRID_WIDTH + GRID_GAP),
+                        GRID_TOP - row * ROW_STEP)
+        return button
+    end
     detail.rename:SetScript("OnClick", function()
         local member = Selected()
         local newName = detail.renameBox:GetText()
@@ -621,8 +643,7 @@ local function BuildDetail()
     end)
 
     local me = UnitName("player")
-    detail.summon = GM.Button(body, "Summon", 80)
-    detail.summon:SetPoint("TOPLEFT", body, "TOPLEFT", 14, -128)
+    detail.summon = Action("Summon", 0, 0)
     detail.summon:SetScript("OnClick", function()
         local member = Selected()
         if member then
@@ -631,8 +652,7 @@ local function BuildDetail()
         end
     end)
 
-    detail.dismiss = GM.Button(body, "Dismiss", 80)
-    detail.dismiss:SetPoint("LEFT", detail.summon, "RIGHT", 6, 0)
+    detail.dismiss = Action("Dismiss", 0, 1)
     detail.dismiss:SetScript("OnClick", function()
         local member = Selected()
         if member then
@@ -641,8 +661,7 @@ local function BuildDetail()
         end
     end)
 
-    detail.respec = GM.Button(body, "Respec now", 90)
-    detail.respec:SetPoint("LEFT", detail.dismiss, "RIGHT", 6, 0)
+    detail.respec = Action("Respec now", 1, 1)
     detail.respec:SetScript("OnClick", function()
         local member = Selected()
         if member then
@@ -650,8 +669,7 @@ local function BuildDetail()
         end
     end)
 
-    detail.retire = GM.Button(body, "Retire", 70)
-    detail.retire:SetPoint("LEFT", detail.respec, "RIGHT", 6, 0)
+    detail.retire = Action("Retire", 0, 2)
     detail.retire:SetScript("OnClick", function()
         local member = Selected()
         if member then
@@ -660,8 +678,7 @@ local function BuildDetail()
         end
     end)
 
-    detail.sheetButton = GM.Button(body, "Character sheet", 120, 18)
-    detail.sheetButton:SetPoint("TOPLEFT", body, "TOPLEFT", 14, -160)
+    detail.sheetButton = Action("Character sheet", 1, 0)
     detail.sheetButton:SetScript("OnClick", function()
         local member = Selected()
         if not member then
@@ -680,9 +697,8 @@ local function BuildDetail()
 
     -- Re-reads what this member wears and carries. It does not change either, which is why the
     -- label says items rather than gear.
-    local refresh = GM.Button(body, "Refresh items", 110, 18)
+    local refresh = Action("Refresh items", 2, 2)
     detail.refreshGear = refresh
-    refresh:SetPoint("TOPRIGHT", body, "TOPRIGHT", -12, -160)
     refresh:SetScript("OnClick", function()
         local member = Selected()
         if member and member.provisioned then
@@ -691,21 +707,26 @@ local function BuildDetail()
         end
     end)
 
-    -- One command for the whole summoned roster. The server strips what they wear and dresses
-    -- them again from the pre-raid rules: blue at most, item level 64 at most. Bags are kept.
-    detail.resetGear = GM.Button(body, "Reset gear", 90, 18)
-    detail.resetGear:SetPoint("RIGHT", refresh, "LEFT", -6, 0)
+    -- Strips what the selected member wears and dresses it again from the pre-raid rules: blue at
+    -- most, item level 64 at most. Bags are kept. Only this member; the rest of the roster is
+    -- left alone.
+    detail.resetGear = Action("Reset gear", 2, 1)
     detail.resetGear:SetScript("OnClick", function()
-        if CountOnline() == 0 then
-            GM:SetStatus("Summon the guild before resetting gear. Offline members are left as they are.")
+        local member = Selected()
+        if not member or not member.provisioned then
             return
         end
-        StaticPopup_Show("GUILDMANAGER_RESET_GEAR")
+        if not member.online then
+            GM:SetStatus(member.name .. " must be summoned before its gear can be reset.")
+            return
+        end
+        Roster.resetting = member.name
+        StaticPopup_Show("GUILDMANAGER_RESET_GEAR", member.name)
     end)
     detail.resetGear:SetScript("OnEnter", function()
         GameTooltip:SetOwner(this, "ANCHOR_RIGHT")
         GameTooltip:AddLine("Reset gear", 1, 1, 1)
-        GameTooltip:AddLine("New pre-raid set for every summoned member. Replaces what they are wearing. Bags stay.", 0.9, 0.9, 0.9, 1)
+        GameTooltip:AddLine("New pre-raid set for this member only. Replaces what it is wearing. Bags stay.", 0.9, 0.9, 0.9, 1)
         GameTooltip:Show()
     end)
     detail.resetGear:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -713,8 +734,7 @@ local function BuildDetail()
     -- Fills the empty slots of the selected member with the best in-band items for that spec and
     -- never touches a slot that already holds something, so it is safe to press more than once.
     -- It needs the member summoned, since armour cannot be changed on an offline character.
-    detail.gearup = GM.Button(body, "Gear up", 90, 18)
-    detail.gearup:SetPoint("RIGHT", detail.resetGear, "LEFT", -6, 0)
+    detail.gearup = Action("Gear up", 2, 0)
     detail.gearup:SetScript("OnClick", function()
         local member = Selected()
         if not member or not member.provisioned then
@@ -732,8 +752,7 @@ local function BuildDetail()
     -- Summon stocks a member once and a long run spends it. This refills potions and any
     -- missing consumables, touches nothing worn, and works mid-fight, so it only needs the member
     -- to be in the world. The reply re-reads the inventory, which is what redraws the Carried row.
-    detail.restock = GM.Button(body, "Restock", 60, 18)
-    detail.restock:SetPoint("LEFT", detail.sheetButton, "RIGHT", 6, 0)
+    detail.restock = Action("Restock", 1, 2)
     detail.restock:SetScript("OnClick", function()
         local member = Selected()
         if not member or not member.provisioned then
@@ -748,29 +767,35 @@ local function BuildDetail()
         GM:SetStatus("Restocking " .. member.name .. "...")
     end)
 
+    -- Item icons share one step both ways, and start in the field column like every control.
     local SIZE = 30
-    local STEP = 34
+    local STEP = 36
 
+    rowY = GRID_TOP - 2 * ROW_STEP - CONTROL_HEIGHT - 14
     local bagsLabel = GM.Label(body, "Bags", "GameFontNormalSmall")
-    bagsLabel:SetPoint("TOPLEFT", body, "TOPLEFT", 16, -190)
+    bagsLabel:SetPoint("LEFT", body, "TOPLEFT", LEFT_X, rowY - SIZE / 2)
     detail.slots = {}
     for n = 1, 4 do
         local button = ItemButton(body, SIZE)
-        button:SetPoint("TOPLEFT", body, "TOPLEFT", 56 + (n - 1) * STEP, -184)
+        button:SetPoint("TOPLEFT", body, "TOPLEFT", FIELD_X + (n - 1) * STEP, rowY)
         detail.slots[18 + n] = button
     end
 
+    -- The note gets its own line above the icons, in the field column, so the caption column
+    -- stays clear.
+    rowY = rowY - SIZE - 12
     local carriedLabel = GM.Label(body, "Carried", "GameFontNormalSmall")
-    carriedLabel:SetPoint("TOPLEFT", body, "TOPLEFT", 16, -226)
+    carriedLabel:SetPoint("TOPLEFT", body, "TOPLEFT", LEFT_X, rowY)
     detail.gearNote = GM.Label(body, "", "GameFontDisableSmall")
-    detail.gearNote:SetPoint("LEFT", carriedLabel, "RIGHT", 10, 0)
+    detail.gearNote:SetPoint("TOPLEFT", body, "TOPLEFT", FIELD_X, rowY)
+    rowY = rowY - 16
 
     detail.carried = {}
     for n = 1, CARRIED_SLOTS do
         local button = ItemButton(body, SIZE)
         local col = math.mod(n - 1, CARRIED_COLUMNS)
         local row = math.floor((n - 1) / CARRIED_COLUMNS)
-        button:SetPoint("TOPLEFT", body, "TOPLEFT", 16 + col * (STEP + 2), -242 - row * STEP)
+        button:SetPoint("TOPLEFT", body, "TOPLEFT", FIELD_X + col * STEP, rowY - row * STEP)
         detail.carried[n] = button
     end
 end

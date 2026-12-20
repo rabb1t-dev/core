@@ -33,6 +33,8 @@
 #include "CombatBotBaseAI.h"
 #include "BotProvisions.h"
 #include "GameObject.h"
+#include "Creature.h"
+#include "PathFinder.h"
 #include "Packets/Loot.h"
 #include "Maps/GridNotifiers.h"
 #include "Maps/GridNotifiersImpl.h"
@@ -495,6 +497,154 @@ bool ChatHandler::HandleRaidGuildDismissCommand(char* args)
     }
 
     PSendSysMessage("dismiss dismissed=%u failed=%u", dismissed, failed);
+    return true;
+}
+
+// .raidguild rez [member]
+// Brings every dead member of the group back at full health and mana: the group of whoever types
+// it, or of the named member from the console. Where they died, unless a living boss is within a
+// hundred yards of anyone dead -- a wipe on Garr revived the raid inside his room, and the next
+// pull started where the last one failed. Then everyone comes back together on the way they came
+// in, the first point eighty yards from every boss along the navmesh path from the boss to the
+// instance entrance, which is ground the raid has already cleared; at the entrance itself when
+// the path does not get that far. Typed into raid or party
+// chat it works while dead -- the server reads commands before it refuses a ghost's Say -- so a
+// wipe no longer needs somebody else to bring the raid back.
+bool ChatHandler::HandleRaidGuildRezCommand(char* args)
+{
+    Player* pAnchor = nullptr;
+    if (args && *args)
+    {
+        std::string name = args;
+        while (!name.empty() && name.back() == ' ')
+            name.pop_back();
+        normalizePlayerName(name);
+        pAnchor = ObjectAccessor::FindPlayerByName(name.c_str());
+    }
+    else if (m_session)
+        pAnchor = m_session->GetPlayer();
+
+    if (!pAnchor || !pAnchor->IsInWorld())
+    {
+        SendSysMessage("Syntax: .raidguild rez [member] -- from the console, name somebody in the group.");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    std::vector<Player*> members;
+    if (Group* pGroup = pAnchor->GetGroup())
+    {
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+            if (Player* pMember = itr->getSource())
+                members.push_back(pMember);
+    }
+    else
+        members.push_back(pAnchor);
+
+    static float const REZ_BOSS_SEARCH = 100.0f;
+    static float const REZ_CLEAR_OF_BOSS = 55.0f;
+
+    // The living bosses near anyone dead.
+    std::vector<Creature*> bosses;
+    for (Player* pMember : members)
+    {
+        if (!pMember->IsInWorld() || pMember->IsAlive() || pMember->IsBeingTeleported())
+            continue;
+        std::list<Unit*> nearby;
+        pMember->GetEnemyListInRadiusAround(pMember, REZ_BOSS_SEARCH, nearby);
+        for (Unit* pUnit : nearby)
+        {
+            Creature* pBoss = pUnit ? pUnit->ToCreature() : nullptr;
+            if (pBoss && pBoss->IsAlive() && pBoss->IsWorldBoss() &&
+                std::find(bosses.begin(), bosses.end(), pBoss) == bosses.end())
+                bosses.push_back(pBoss);
+        }
+    }
+
+    bool moved = false;
+    float safeX = 0.0f, safeY = 0.0f, safeZ = 0.0f;
+    char const* where = "where they stand";
+    if (!bosses.empty())
+    {
+        auto const clearOfBosses = [&bosses](float x, float y)
+        {
+            for (Creature const* pBoss : bosses)
+                if (pBoss->GetDistance2d(x, y) < REZ_CLEAR_OF_BOSS)
+                    return false;
+            return true;
+        };
+
+        // Whoever asked, when they are standing somewhere safe near the fight: that is where the
+        // raid regroups for the next pull, and it is the one place known to be clear of trash.
+        if (pAnchor->IsAlive() && pAnchor->IsInWorld() && !pAnchor->IsBeingTeleported() &&
+            pAnchor->GetMap() == bosses.front()->GetMap() && !pAnchor->IsInCombat() &&
+            clearOfBosses(pAnchor->GetPositionX(), pAnchor->GetPositionY()) &&
+            bosses.front()->GetDistance2d(pAnchor) <= 2.0f * REZ_BOSS_SEARCH)
+        {
+            pAnchor->GetPosition(safeX, safeY, safeZ);
+            moved = true;
+            where = "beside you";
+        }
+
+        AreaTriggerTeleport const* pEntrance = moved ? nullptr : sObjectMgr.GetMapEntranceTrigger(pAnchor->GetMapId());
+        if (pEntrance)
+        {
+            WorldLocation const& dest = pEntrance->destination;
+            Creature* pBoss = bosses.front();
+            PathInfo path(pBoss);
+            path.setPathLengthLimit(1000.0f);
+            path.calculate(dest.x, dest.y, dest.z);
+            if (!(path.getPathType() & PATHFIND_NOPATH))
+            {
+                // Along each leg in two yard steps, not corner to corner. The legs of a path
+                // through Molten Core's corridors run for a hundred yards and more, so the first
+                // corner clear of Garr was all the way back at the entrance.
+                auto const& points = path.getPath();
+                for (size_t i = 1; i < points.size() && !moved; ++i)
+                {
+                    float const lx = points[i].x - points[i - 1].x;
+                    float const ly = points[i].y - points[i - 1].y;
+                    float const lz = points[i].z - points[i - 1].z;
+                    float const len = std::sqrt(lx * lx + ly * ly);
+                    uint32 const steps = std::max(1u, uint32(len / 2.0f));
+                    for (uint32 s = 1; s <= steps; ++s)
+                    {
+                        float const f = float(s) / float(steps);
+                        float x = points[i - 1].x + lx * f;
+                        float y = points[i - 1].y + ly * f;
+                        if (!clearOfBosses(x, y))
+                            continue;
+                        float z = points[i - 1].z + lz * f;
+                        pBoss->UpdateAllowedPositionZ(x, y, z);
+                        safeX = x; safeY = y; safeZ = z;
+                        moved = true;
+                        where = "on the way in, clear of the boss";
+                        break;
+                    }
+                }
+            }
+            if (!moved)
+            {
+                safeX = dest.x; safeY = dest.y; safeZ = dest.z;
+                moved = true;
+                where = "at the instance entrance";
+            }
+        }
+    }
+
+    uint32 revived = 0;
+    for (Player* pMember : members)
+    {
+        if (!pMember->IsInWorld() || pMember->IsAlive() || pMember->IsBeingTeleported())
+            continue;
+        pMember->ResurrectPlayer(1.0f);
+        pMember->SpawnCorpseBones();
+        if (moved)
+            pMember->NearTeleportTo(safeX, safeY, safeZ, pMember->GetOrientation());
+        ++revived;
+    }
+
+    PSendSysMessage("rez: %u of %u brought back %s.", revived, uint32(members.size()), where);
     return true;
 }
 
@@ -2147,5 +2297,257 @@ bool ChatHandler::HandleRaidGuildBuildDeleteCommand(char* args)
         classId, escapedName.c_str());
 
     ReloadBuildsThen(RaidGuildReplyGuid(), Format("builddeleted entry=%u", entry));
+    return true;
+}
+
+// .raidguild resist on|off [leader]
+// Tells every bot in the leader's group that a boss here calls for a resistance set to put it on,
+// or everyone to go back to their everyday gear. The boss is the nearest living one in
+// GetResistGearWants on the leader's map, or the map's first entry when none is up yet: Ragnaros
+// does not exist until Majordomo summons him. Bots out of combat change at once; one in a fight
+// changes when it ends, since armour cannot be changed in combat.
+bool ChatHandler::HandleRaidGuildResistCommand(char* args)
+{
+    char* modeStr = ExtractLiteralArg(&args);
+    std::string const mode = modeStr ? modeStr : "";
+    if (mode != "on" && mode != "off")
+    {
+        SendSysMessage("Syntax: .raidguild resist on|off [leader]");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    Player* pLeader = RaidGuildResolveLeader(&args);
+    if (!pLeader)
+    {
+        SetSentErrorMessage(true);
+        return false;
+    }
+    Group* pGroup = pLeader->GetGroup();
+    if (!pGroup)
+    {
+        PSendSysMessage("RaidGuild: %s is not in a group.", pLeader->GetName());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    DungeonResistGearWant const* pWant = nullptr;
+    char const* bossName = "-";
+    if (mode == "on")
+    {
+        float best = 0.0f;
+        for (DungeonResistGearWant const& want : GetResistGearWants())
+        {
+            if (want.mapId != pLeader->GetMapId())
+                continue;
+            if (Creature* pBoss = pLeader->FindNearestCreature(want.creatureEntry, 2000.0f, true))
+            {
+                float const dist = pLeader->GetDistance(pBoss);
+                if (!pWant || dist < best)
+                {
+                    pWant = &want;
+                    best = dist;
+                    bossName = pBoss->GetName();
+                }
+            }
+        }
+        if (!pWant)
+        {
+            for (DungeonResistGearWant const& want : GetResistGearWants())
+            {
+                if (want.mapId == pLeader->GetMapId())
+                {
+                    pWant = &want;
+                    if (CreatureInfo const* pInfo = sObjectMgr.GetCreatureTemplate(want.creatureEntry))
+                        bossName = pInfo->name.c_str();
+                    break;
+                }
+            }
+        }
+        if (!pWant)
+        {
+            SendSysMessage("RaidGuild: no boss on this map calls for a resistance set.");
+            SetSentErrorMessage(true);
+            return false;
+        }
+    }
+
+    static char const* const schoolNames[] = { "physical", "holy", "fire", "nature", "frost", "shadow", "arcane" };
+    std::string dressed;
+    uint32 dressing = 0;
+    uint32 unchanged = 0;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || !pMember->IsBot())
+            continue;
+        PartyBotAI* pAI = dynamic_cast<PartyBotAI*>(pMember->AI());
+        if (!pAI)
+            continue;
+
+        uint16 target = 0;
+        if (pWant && (pWant->roles & pAI->ResistRoleBit()))
+            target = (pAI->ResistRoleBit() == DT_RESIST_TANK) ? pWant->tankTarget : pWant->otherTarget;
+        pAI->SetResistanceSet(target ? pWant->school : 0, target, bossName);
+
+        if (target)
+        {
+            ++dressing;
+            char buf[48];
+            snprintf(buf, sizeof(buf), "%s%s (%u)", dressed.empty() ? "" : ", ", pMember->GetName(), uint32(target));
+            dressed += buf;
+        }
+        else
+            ++unchanged;
+    }
+
+    if (mode == "on")
+        PSendSysMessage("resist on: %s, %s resistance. Dressing %u: %s. %u others keep their gear.",
+                        bossName, schoolNames[pWant->school], dressing, dressed.empty() ? "nobody" : dressed.c_str(),
+                        unchanged);
+    else
+        PSendSysMessage("resist off: %u bots back to their everyday gear.", unchanged);
+    return true;
+}
+
+// .raidguild give <from> <to> <item entry | item link | "item name">
+// Moves one carried item, as a trade would, between two characters in the world: the way to hand
+// a bot something without a trade window, soulbound items included. Worn items are not taken.
+// A name is matched against what the giver carries, exactly first and then as a part of the name,
+// so "Cenarion Leggings" and "cenarion leg" both find item 16835; two different items matching a
+// partial name are listed rather than guessed between.
+bool ChatHandler::HandleRaidGuildGiveCommand(char* args)
+{
+    char* fromStr = ExtractArg(&args);
+    char* toStr = ExtractArg(&args);
+    uint32 entry = 0;
+    std::string wanted;
+    if (fromStr && toStr && args && *args)
+    {
+        while (*args == ' ')
+            ++args;
+        // A number or a shift-clicked link goes to the link parser; anything else is a name. The
+        // link parser writes into the text even when it fails, so it is never tried on a name.
+        if (std::isdigit((unsigned char)*args) || *args == '|')
+        {
+            if (!ExtractUint32KeyFromLink(&args, "Hitem", entry))
+                entry = 0;
+        }
+        else if (*args == '"')
+        {
+            if (char* nameStr = ExtractQuotedArg(&args))
+                wanted = nameStr;
+        }
+        else
+        {
+            // Unquoted, the name is the rest of the line, spaces and all.
+            wanted = args;
+            while (!wanted.empty() && wanted.back() == ' ')
+                wanted.pop_back();
+        }
+    }
+    if (!fromStr || !toStr || (!entry && wanted.empty()))
+    {
+        SendSysMessage("Syntax: .raidguild give <from> <to> <item entry | item link | \"item name\">");
+        SetSentErrorMessage(true);
+        return false;
+    }
+    std::string fromName = fromStr, toName = toStr;
+    normalizePlayerName(fromName);
+    normalizePlayerName(toName);
+    Player* pFrom = ObjectAccessor::FindPlayerByName(fromName.c_str());
+    Player* pTo = ObjectAccessor::FindPlayerByName(toName.c_str());
+    if (!pFrom || !pTo || !pFrom->IsInWorld() || !pTo->IsInWorld() || pFrom == pTo)
+    {
+        SendSysMessage("RaidGuild: both characters must be in the world, and different.");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    std::vector<Item*> carried;
+    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+        if (Item* p = pFrom->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            carried.push_back(p);
+    for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
+        if (Bag* pBag = dynamic_cast<Bag*>(pFrom->GetItemByPos(INVENTORY_SLOT_BAG_0, bag)))
+            for (uint32 i = 0; i < pBag->GetBagSize(); ++i)
+                if (Item* p = pBag->GetItemByPos(uint8(i)))
+                    carried.push_back(p);
+
+    Item* pItem = nullptr;
+    if (entry)
+    {
+        for (Item* p : carried)
+            if (p->GetEntry() == entry)
+            {
+                pItem = p;
+                break;
+            }
+    }
+    else
+    {
+        auto const lower = [](std::string text)
+        {
+            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            return text;
+        };
+        std::string const needle = lower(wanted);
+        std::vector<Item*> partial;
+        for (Item* p : carried)
+        {
+            std::string const name = lower(p->GetProto()->Name1);
+            if (name == needle)
+            {
+                pItem = p;
+                break;
+            }
+            if (name.find(needle) != std::string::npos &&
+                std::none_of(partial.begin(), partial.end(), [p](Item* q) { return q->GetEntry() == p->GetEntry(); }))
+                partial.push_back(p);
+        }
+        if (!pItem && partial.size() == 1)
+            pItem = partial.front();
+        else if (!pItem && partial.size() > 1)
+        {
+            std::string names;
+            for (Item* p : partial)
+                names += std::string(names.empty() ? "" : ", ") + p->GetProto()->Name1 + " (" + std::to_string(p->GetEntry()) + ")";
+            PSendSysMessage("RaidGuild: '%s' matches several items %s carries: %s.", wanted.c_str(), pFrom->GetName(), names.c_str());
+            SetSentErrorMessage(true);
+            return false;
+        }
+    }
+    if (!pItem)
+    {
+        if (entry)
+            PSendSysMessage("RaidGuild: %s carries no item %u in their bags.", pFrom->GetName(), entry);
+        else
+            PSendSysMessage("RaidGuild: %s carries nothing called '%s' in their bags.", pFrom->GetName(), wanted.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    // A soulbound item answers "not yours" to anyone but its owner, so it is rebound to the
+    // receiver for the check and the move, and given back if the receiver has no room.
+    ObjectGuid const formerOwner = pItem->GetOwnerGuid();
+    pItem->SetOwnerGuid(pTo->GetObjectGuid());
+
+    ItemPosCountVec dest;
+    uint8 bagSlot = 0;
+    InventoryResult const result = pTo->CanStoreItem(NULL_BAG, NULL_SLOT, dest, pItem, bagSlot, false);
+    if (result != EQUIP_ERR_OK)
+    {
+        pItem->SetOwnerGuid(formerOwner);
+        PSendSysMessage("RaidGuild: %s cannot take '%s' (error %u).", pTo->GetName(), pItem->GetProto()->Name1, uint32(result));
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    pFrom->MoveItemFromInventory(pItem->GetBagSlot(), pItem->GetSlot(), true);
+    pTo->StoreItem(dest, pItem, true);
+    pFrom->SaveInventoryAndGoldToDB();
+    pTo->SaveInventoryAndGoldToDB();
+
+    PSendSysMessage("give: '%s' (%u) from %s to %s", pItem->GetProto()->Name1, entry, pFrom->GetName(), pTo->GetName());
     return true;
 }

@@ -49,7 +49,8 @@ namespace CombatEventLog
     void PeriodicEnergize(uint64 casterGuid, Unit const* target, uint32 spellId, uint32 amount, uint32 power);
     void MeleeDamage(Unit const* attacker, Unit const* target, uint32 hitInfo, uint32 victimState,
                      uint32 damage, uint32 absorb, int32 resist, uint32 blocked);
-    void Heal(WorldObject const* healer, Unit const* target, uint32 spellId, int32 effective, bool crit, bool tick);
+    void Heal(WorldObject const* healer, Unit const* target, uint32 spellId, int32 effective, bool crit, bool tick,
+              int32 overheal = 0);
     void Energize(WorldObject const* caster, Unit const* target, uint32 spellId, uint32 amount, uint32 power, bool tick);
 
     enum AuraChange : uint8 { AURA_APPLY, AURA_REMOVE, AURA_REFRESH, AURA_STACK };

@@ -16,7 +16,8 @@ so the same query runs against both and the answers compare directly:
       t       seconds from the fight's start
       hit     WarcraftLogs hitType: 0 miss 1 hit 2 crit 3 absorb 4 block 6 glancing 7 dodge 8 parry
               10 immune 12 reflect 13 evade 14 resist 15 crushing 16 partial resist
-      amount  damage/heal after mitigation (heals are effective, no overheal); cast time in ms for
+      amount  damage/heal after mitigation (heals are effective; overheal is in the server-only
+              overheal table); cast time in ms for
               begincast; stack count for aura events
       x, y    WarcraftLogs frame: x = -worldY*100, y = worldX*100; pos_of 1 = source, 2 = target
       hp      health percent of the pos_of actor
@@ -27,10 +28,30 @@ none is left in combat. An instance script's encounter going in progress starts 
 its end closes that one. Events outside any fight are not stored. Besides WarcraftLogs' own event
 types the server adds combatstart and combatend (src = the creature).
 
+Bot decisions
+-------------
+The [BotCombat] lines party bots write to Server.log -- why a bot cast, held, moved or refused --
+are loaded too, from the live log and every rotated one in logs/archive, into
+
+  bot_log(t, run, kind, bot, f, line)
+      t     unix seconds (server local time as written)
+      run   the log file the line came from: one server run
+      kind  the word after [BotCombat]: tick, cast, tanklead, pointstall, ...
+      bot   the bot= value, when the line has one
+      f     JSON of the line's key=value fields, numbers as numbers:
+            json_extract(f, '$.vdist'), json_extract(f, '$.mgen'), ...
+      line  the line after its timestamp, for the prose
+
+This is the only record of what a bot declined to do and why; the events tables say what happened.
+A query here replaces grepping a few gigabytes of rotated server logs.
+
 Usage:
   ingest.py ingest                 load what is new in the event files
   ingest.py sql "SELECT ..."       ingest, then print at most --limit rows (default 40); dist(x1,y1,x2,y2) in yards
   ingest.py fights [CODE]          ingest, then list the most recent fights
+  ingest.py why BOT                ingest, then summarise BOT's most recent fight from bot_log
+  ingest.py flags [MINUTES]        ingest, then list bots whose last MINUTES (default 10) of fighting
+                                   look wrong: idle in melee reach, stuck moves, backing away
   --no-ingest                      skip the ingest step for sql/fights
 """
 import argparse, datetime, glob, json, os, re, sqlite3, subprocess, sys
@@ -71,6 +92,12 @@ CREATE TABLE IF NOT EXISTS _guids(guid INT PRIMARY KEY, kind TEXT, entry INT, ow
 CREATE TABLE IF NOT EXISTS _actor_keys(code TEXT, key TEXT, id INT, PRIMARY KEY(code, key));
 CREATE TABLE IF NOT EXISTS _inst(code TEXT, guid INT, inst INT, PRIMARY KEY(code, guid));
 CREATE TABLE IF NOT EXISTS _state(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS bot_log(t INT, run TEXT, kind TEXT, bot TEXT, f TEXT, line TEXT);
+-- Server only, so events keeps the schema it shares with Era: the part of each heal that landed on full health.
+CREATE TABLE IF NOT EXISTS overheal(code TEXT, fight INT, t REAL, src INT, tgt INT, spell INT, amount INT);
+CREATE INDEX IF NOT EXISTS bot_log_bot ON bot_log(bot, t);
+CREATE INDEX IF NOT EXISTS bot_log_kind ON bot_log(kind, t);
+CREATE TABLE IF NOT EXISTS _logfiles(inode INT PRIMARY KEY, head TEXT, offset INT);
 """
 # _guids columns, by index
 G_KIND, G_ENTRY, G_OWNER, G_BOT, G_FRIENDLY, G_BOSS, G_MAXHP, G_NAME = 1, 2, 3, 4, 5, 6, 7, 10
@@ -127,7 +154,7 @@ class Loader:
         self.open = json.loads(row[0]) if row else {}      # "map:inst" -> open fight state
         self.guids = {r[0]: r for r in c.execute("SELECT * FROM _guids")}
         self.keys, self.inst, self.next_id, self.next_inst = {}, {}, {}, {}
-        self.rows, self.new_spells, self.new_reports = [], set(), set()
+        self.rows, self.over, self.new_spells, self.new_reports = [], [], set(), set()
         self.n = 0
 
     # actors -------------------------------------------------------------------------------
@@ -314,6 +341,8 @@ class Loader:
                           int(f[10]), 0, gs[G_FRIENDLY] if gs else None, gt[G_FRIENDLY] if gt else None,
                           pos_of or None, int(f[13]) if pos_of else None, int(f[14]) if pos_of else None,
                           int(f[15]) if pos_of else None, hp))
+        if typ == "heal" and len(f) > 11 and f[11] not in ("", "0"):
+            self.over.append((code, st["fight"], self.rows[-1][2], s_id, t_id, spell, int(f[11])))
         self.n += 1
         if len(self.rows) >= 20000:
             self.flush()
@@ -328,6 +357,9 @@ class Loader:
         if self.rows:
             self.c.executemany("INSERT INTO events VALUES(" + ",".join("?" * 20) + ")", self.rows)
             self.rows = []
+        if self.over:
+            self.c.executemany("INSERT INTO overheal VALUES(?,?,?,?,?,?,?)", self.over)
+            self.over = []
 
     def finish(self):
         self.flush()
@@ -377,6 +409,199 @@ def ingest(c, quiet=False):
         print(f"ingested {L.n} events; {len(L.open)} fight(s) still open", file=sys.stderr)
 
 
+BOT_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) .*?\[BotCombat\] (\w+)\s?(.*)$")
+BOT_KV = re.compile(r"(\w+)=(?:'([^']*)'|(\S+))")
+
+
+def bot_value(v):
+    try:
+        return int(v)
+    except ValueError:
+        try:
+            return float(v)
+        except ValueError:
+            return v
+
+
+def server_logs():
+    """Rotated server logs oldest first, then the live one."""
+    logs = conf_value("LogsDir", os.path.expanduser("~/server/logs"))
+    rotated = sorted(glob.glob(os.path.join(logs, "archive", "Server-*.log")))
+    live = os.path.join(logs, "Server.log")
+    return rotated + ([live] if os.path.exists(live) else [])
+
+
+def ingest_bot_log(c, quiet=False):
+    """[BotCombat] lines into bot_log, reading each file from where the last run stopped. A file
+    is known by its inode, so the live log keeps its place when rotation moves it to the archive."""
+    n = 0
+    for path in server_logs():
+        st = os.stat(path)
+        with open(path, "rb") as fh:
+            head = fh.readline(200).decode(errors="replace")
+            row = c.execute("SELECT head, offset FROM _logfiles WHERE inode=?", (st.st_ino,)).fetchone()
+            off = row[1] if row and row[0] == head and row[1] <= st.st_size else 0
+            if off >= st.st_size:
+                continue
+            fh.seek(off)
+            run = os.path.basename(path)
+            rows = []
+            pos = off
+            for raw in fh:
+                if not raw.endswith(b"\n"):
+                    break                      # the writer may be mid-line
+                pos += len(raw)
+                if b"[BotCombat]" not in raw:
+                    continue
+                m = BOT_LINE.match(raw.decode(errors="replace").rstrip("\n"))
+                if not m:
+                    continue
+                stamp, kind, rest = m.groups()
+                fields = {kv.group(1): kv.group(2) if kv.group(2) is not None else bot_value(kv.group(3))
+                          for kv in BOT_KV.finditer(rest)}
+                t = int(datetime.datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").timestamp())
+                rows.append((t, run, kind, fields.get("bot"), json.dumps(fields), kind + " " + rest))
+                if len(rows) >= 20000:
+                    c.executemany("INSERT INTO bot_log VALUES(?,?,?,?,?,?)", rows)
+                    n += len(rows)
+                    rows = []
+            c.executemany("INSERT INTO bot_log VALUES(?,?,?,?,?,?)", rows)
+            n += len(rows)
+        c.execute("INSERT OR REPLACE INTO _logfiles VALUES(?,?,?)", (st.st_ino, head, pos))
+        c.commit()
+    if not quiet or n:
+        print(f"ingested {n} bot log lines", file=sys.stderr)
+
+
+FIGHT_GAP = 15          # seconds without a targeted tick that end a bot's fight
+MELEE_REACH = 5.0       # vdist at or under which a melee bot counts as in reach
+REFUSALS = ("aggro", "tactic", "tanklead", "pullblock", "neighbour", "norotation", "idlebail", "holdline", "frontstand",
+            "pointstall", "sparewait", "nointerrupt", "anchor", "anchorbreak", "orderdetour")
+
+
+def tick_rows(c, where, args):
+    out = []
+    for t, f, line in c.execute(f"SELECT t, f, line FROM bot_log WHERE kind='tick' AND {where} ORDER BY t, rowid", args):
+        d = json.loads(f)
+        d["t"] = t
+        out.append(d)
+    return out
+
+
+def fight_stats(ticks):
+    """Counts over one bot's ticks that had a target."""
+    st = {"ticks": 0, "dmg": 0, "reach": 0, "reach_idle": 0, "stuck": 0, "away": 0, "by": {}, "gates": {}}
+    prev = None
+    for d in ticks:
+        if d.get("victim") in (None, "none"):
+            continue
+        st["ticks"] += 1
+        vdist = d.get("vdist") if isinstance(d.get("vdist"), (int, float)) else 99.0
+        dealt = isinstance(d.get("dmg"), int) and d["dmg"] > 0
+        st["dmg"] += dealt
+        if d.get("role") in ("melee", "tank") and vdist <= MELEE_REACH:
+            st["reach"] += 1
+            st["reach_idle"] += not dealt
+        moving = d.get("moving") == 1
+        # A point move with no progress. A chase standing still beside its target also reads as
+        # moving with nothing moved, and that is a tank doing its job.
+        if moving and d.get("mgen") == 9 and d.get("moved") == 0 and not dealt:
+            st["stuck"] += 1
+        if (moving and prev and prev.get("vguid") == d.get("vguid") and isinstance(prev.get("vdist"), (int, float))
+                and vdist > prev["vdist"] + 1.0 and vdist > MELEE_REACH):
+            st["away"] += 1
+        by = d.get("moveby") or d.get("pointby")
+        if by and by != "-":
+            st["by"][by] = st["by"].get(by, 0) + 1
+        g = d.get("gate", "?")
+        st["gates"][g] = st["gates"].get(g, 0) + 1
+        prev = d
+    return st
+
+
+def top(counts, n=4):
+    return ", ".join(f"{k} {v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])[:n]) or "-"
+
+
+def why(c, bot):
+    """A short account of one bot's most recent fight, for diagnosing it without reading its log."""
+    last = c.execute("SELECT MAX(t) FROM bot_log WHERE kind='tick' AND bot=? AND f NOT LIKE '%\"victim\": \"none\"%'",
+                     (bot,)).fetchone()[0]
+    if not last:
+        print(f"no targeted ticks for {bot}")
+        return
+    ticks = tick_rows(c, "bot=? AND t BETWEEN ? AND ?", (bot, last - 900, last))
+    fight = []
+    for d in reversed(ticks):
+        if d.get("victim") in (None, "none"):
+            continue
+        if fight and fight[-1]["t"] - d["t"] > FIGHT_GAP:
+            break
+        fight.append(d)
+    fight.reverse()
+    start, end = fight[0]["t"], fight[-1]["t"]
+    st = fight_stats(fight)
+    first = fight[0]
+    victims = []
+    for d in fight:
+        if d.get("victim") not in victims:
+            victims.append(d.get("victim"))
+    clock = lambda t: datetime.datetime.fromtimestamp(t).strftime("%H:%M:%S")
+    print(f"{bot} role={first.get('role')} class={first.get('class')} lvl={first.get('lvl')}  "
+          f"{clock(start)}-{clock(end)} ({end - start}s)  targets: {', '.join(victims[:4])}")
+    print(f"ticks with a target {st['ticks']}, dealt damage on {st['dmg']}"
+          + (f"; in melee reach {st['reach']}, of them no damage {st['reach_idle']}" if st["reach"] else ""))
+    print(f"stuck point moves (no progress) {st['stuck']}; moving away from target {st['away']}")
+    print(f"moves issued by: {top(st['by'])}")
+    print(f"gates: {top(st['gates'])}")
+    kinds, casts, samples = {}, {}, {}
+    for kind, line in c.execute("SELECT kind, line FROM bot_log WHERE bot=? AND kind<>'tick' AND t BETWEEN ? AND ? "
+                                "ORDER BY t", (bot, start - 5, end + 2)):
+        kinds[kind] = kinds.get(kind, 0) + 1
+        if kind == "cast":
+            m = re.search(r"spell='([^']*)'.*?result=(\w+)", line)
+            if m:
+                key = f"{m.group(1)} {m.group(2)}"
+                casts[key] = casts.get(key, 0) + 1
+        elif kind in REFUSALS and kind not in samples:
+            samples[kind] = line[:170]
+    print(f"casts: {top(casts, 8)}")
+    print(f"other lines: {top(kinds, 10)}")
+    for line in samples.values():
+        print(f"  {line}")
+    # The bot's own account of the fight, unthrottled, written a few seconds after it ended.
+    row = c.execute("SELECT f FROM bot_log WHERE bot=? AND kind='fightsum' AND t BETWEEN ? AND ? ORDER BY t DESC LIMIT 1",
+                    (bot, start, end + 60)).fetchone()
+    if row:
+        d = json.loads(row[0])
+        print(f"fightsum: dur {d.get('dur')}s dmg {d.get('dmg')} heal {d.get('heal')} dps {d.get('dps')} "
+              f"victim {d.get('victim_s')}s reach {d.get('reach_s')}s")
+        for k in ("mgen", "gates", "events", "casts", "skips", "tactics"):
+            if d.get(k):
+                print(f"  {k}: {d[k]}")
+
+
+def flags(c, minutes):
+    """Bots whose recent fighting looks wrong, one line each; nothing printed is good news."""
+    since = c.execute("SELECT MAX(t) FROM bot_log").fetchone()[0] - minutes * 60
+    bots = [r[0] for r in c.execute("SELECT DISTINCT bot FROM bot_log WHERE kind='tick' AND t>=?", (since,))]
+    found = 0
+    for bot in sorted(b for b in bots if b):
+        st = fight_stats(tick_rows(c, "bot=? AND t>=?", (bot, since)))
+        problems = []
+        if st["reach"] >= 5 and st["reach_idle"] > st["reach"] / 2:
+            problems.append(f"in melee reach {st['reach']} ticks, no damage on {st['reach_idle']}")
+        if st["stuck"] >= 5:
+            problems.append(f"stuck {st['stuck']} ticks ({top(st['by'], 2)})")
+        if st["away"] >= 4:
+            problems.append(f"moved away from its target {st['away']} ticks")
+        if problems:
+            found += 1
+            print(f"{bot}: " + "; ".join(problems))
+    if not found:
+        print(f"no bot flagged in the last {minutes} minutes")
+
+
 def show(cur, limit):
     cols = [d[0] for d in cur.description]
     rows = cur.fetchmany(limit + 1)
@@ -389,7 +614,7 @@ def show(cur, limit):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["ingest", "sql", "fights"])
+    ap.add_argument("cmd", choices=["ingest", "sql", "fights", "why", "flags"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--limit", type=int, default=40)
     ap.add_argument("--no-ingest", action="store_true")
@@ -397,9 +622,14 @@ def main():
     c = db()
     if a.cmd == "ingest" or not a.no_ingest:
         ingest(c, quiet=a.cmd != "ingest")
+        ingest_bot_log(c, quiet=a.cmd != "ingest")
     if a.cmd == "sql":
         c.create_function("dist", 4, lambda x1, y1, x2, y2: None if None in (x1, y1, x2, y2) else ((x1 - x2) ** 2 + (y1 - y2) ** 2) ** 0.5 / 100)
         show(c.execute(a.args[0]), a.limit)
+    elif a.cmd == "why":
+        why(c, a.args[0])
+    elif a.cmd == "flags":
+        flags(c, int(a.args[0]) if a.args else 10)
     elif a.cmd == "fights":
         q = ("SELECT code, fight, name, boss, kill, size, dur_s, boss_pct, ingested FROM fights"
              + (" WHERE code=?" if a.args else "") + " ORDER BY start_ms DESC")

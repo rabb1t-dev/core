@@ -20,7 +20,7 @@ In `~/server/etc/mangosd.conf` (documented in `src/mangosd/mangosd.conf.dist.in`
 ```
 CombatEventLog.Enable = 1        # read again on .reload config
 CombatEventLog.Path = ""         # default LogsDir/CombatEvents.tsv
-CombatEventLog.Maps = ""         # "" dungeons and raids; "all"; "409,249"; "-489" excludes
+CombatEventLog.Maps = ""         # "" dungeons and raids; "all" (the dev server); "409,249"; "-489" excludes
 CombatEventLog.MaxSizeMB = 128   # rotate at this size to .1, .2, ...
 CombatEventLog.Keep = 4          # rotated files kept; the oldest is deleted
 ```
@@ -49,6 +49,9 @@ ev = events + src_name, src_npc, tgt_name, tgt_npc, spell_name, fight_name, figh
 - `hit` is WarcraftLogs' hitType: 0 miss, 1 hit, 2 crit, 3 absorb, 4 block, 5 crit block, 6
   glancing, 7 dodge, 8 parry, 9 deflect, 10 immune, 12 reflect, 13 evade, 14 resist, 15 crushing,
   16 partial resist, 17 crit partial resist. A miss is a `damage` row with amount 0.
+- On a `removebuff`/`removedebuff` row from this server, `amount` is the AuraRemoveMode: 0 default
+  (removed by code), 1 stack, 2 cancel, 3 dispel, 4 death, 6 shield break, 7 expire, 8 channel,
+  9 range, 10 group. WarcraftLogs rows carry 0.
 - Melee is spell 1. Heal `amount` is effective healing (no overheal), as in WarcraftLogs.
 - `x, y` are WarcraftLogs' frame, `x = -worldY*100`, `y = worldX*100`, `facing = -(o + pi/2)*100`;
   checked against Magmadar's spawn in the Era data. `pos_of` 1 = source, 2 = target; `hp` is that
@@ -66,6 +69,11 @@ ev = events + src_name, src_npc, tgt_name, tgt_npc, spell_name, fight_name, figh
   Events outside fights are dropped, as WarcraftLogs drops them. `kill` is whether the fight's named
   creature (its boss, else its largest creature) died, also for trash.
 - `aoe` is always 0. `hp` is always a percent (WCL sometimes puts raw health there).
+- Heals are effective healing in both. The server also keeps the overheal, in a table of its own so
+  `events` stays comparable: `overheal(code, fight, t, src, tgt, spell, amount)`, one row per heal
+  that overhealed, keyed like `events`. Overheal by healer for a fight:
+  `SELECT a.name, SUM(o.amount) FROM overheal o JOIN actors a ON a.code=o.code AND a.id=o.src
+  WHERE o.code=? AND o.fight=? GROUP BY 1 ORDER BY 2 DESC`.
 - Casts include triggered and hidden spells, which Classic's combat log also shows.
 - Instance ids are repacked at a server restart, so `srv-<day>-<map>-<id>` can cover two different
   instances on one day; the fights stay separate.
@@ -133,6 +141,37 @@ SELECT f.code, f.fight, f.name, f.kill, f.dur_s,
         WHERE e.code=f.code AND e.fight=f.fight AND e.type='death' AND a.kind='Player') AS player_deaths
 FROM fights f ORDER BY f.start_ms DESC LIMIT 10
 ```
+
+## Bot decisions (`bot_log`)
+
+The same ingest also loads every `[BotCombat]` line party bots write to `Server.log`, from the live
+log and each rotated one in `logs/archive`, into `bot_log(t, run, kind, bot, f, line)`. `f` holds
+the line's `key=value` fields as JSON, numbers as numbers. This is the record of why a bot did or
+declined something; the event tables are the record of what happened. Server only: Era has no
+equivalent.
+
+```sql
+-- Was a rogue swinging once it was in melee, per server run?
+SELECT run, COUNT(*) ticks, SUM(json_extract(f,'$.dmg') > 0) hit
+FROM bot_log WHERE kind='tick' AND bot='Slick' AND json_extract(f,'$.vdist') < 6
+GROUP BY run ORDER BY MIN(t)
+
+-- Which routine issued the point moves bots were standing still on?
+SELECT COALESCE(json_extract(f,'$.moveby'), json_extract(f,'$.pointby')), COUNT(*) FROM bot_log
+WHERE kind='tick' AND json_extract(f,'$.mgen') = 9 AND json_extract(f,'$.moved') = 0 GROUP BY 1
+```
+
+Two summaries cover the common questions without writing SQL:
+
+```
+~/cdb why Slick      # his last fight: damage in reach, stuck moves and who issued them, gates, casts, refusals, fightsum
+~/cdb flags 30       # every bot whose last 30 minutes look wrong, one line each
+```
+
+Per-fight lines worth querying directly: `fightsum` (one per bot per fight, unthrottled; fields
+`dur dmg heal dps victim_s reach_s mgen gates events casts skips tactics`), `tactic` (which
+`DungeonTactics` rule fired, once per rule and creature per fight) and `aggro` (main tank only:
+victim changes with threat). Tick lines carry `skips` and, for point moves, `path`/`pathshort`.
 
 ## Comparing with Era
 

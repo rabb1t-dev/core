@@ -515,6 +515,66 @@ DungeonTactics const* GetDungeonTactics(uint32 mapId);
 // not had that policy decided for it.
 DungeonTactics const* GetTotemTactics(uint32 mapId);
 
+// Trash that is meant to be killed with area damage whoever it is hitting: a pack too many and too
+// loose for a tank to hold, cheap enough that a caster taking a few hits from it costs nothing. The
+// area spell threat check is waived for these, so the casters' area spells go out at once rather
+// than waiting for a hold that never comes.
+bool IsFreeAreaDamageTarget(uint32 mapId, uint32 creatureEntry);
+
+// A pack whose members revive unless they all die close together, so the group spreads its damage
+// across the pack instead of finishing one at a time. Molten Core's Core Hounds: one brought to
+// zero lies at one health point for ten seconds and stands up at full if any hound within a
+// hundred yards is still fighting (mob_core_hound in molten_core.cpp).
+bool IsKilledTogetherPack(uint32 mapId, uint32 creatureEntry);
+
+// Adds that every warrior takes one of, a holder per add, so threat is concentrated instead of
+// spread across the pack. PILE walks each to the main tank (Core Hounds, which the area damage is
+// meant to hit together). SPREAD is a boss's adds (Garr's Firesworn): only tanks hold them, never
+// the main tank, who holds the boss; warlocks banish what no tank holds, and loose ones die first.
+// The name is historical. They are piled on the main tank too, since spreading them cost the raid
+// its fight in walking under Magma Shackles.
+enum DungeonAddHold : uint8
+{
+    DT_ADD_HOLD_NONE   = 0,
+    DT_ADD_HOLD_PILE   = 1,
+    DT_ADD_HOLD_SPREAD = 2,
+};
+DungeonAddHold GetAddHoldStyle(uint32 mapId, uint32 creatureEntry);
+// The boss a SPREAD pack belongs to, which the main tank holds while others take the adds (Garr).
+uint32 GetAddHoldBoss(uint32 mapId, uint32 creatureEntry);
+
+// The radius of the burst a creature lets off as it dies, or 0. Everyone but its holder steps out
+// of it as it nears death.
+float GetDeathBurstRadius(uint32 mapId, uint32 creatureEntry);
+
+// Roles a resistance set is wanted for. The tactics header stays free of the bot headers, so these
+// are its own bits rather than CombatBotRoles.
+enum DungeonResistRole : uint8
+{
+    DT_RESIST_TANK      = 0x01,
+    DT_RESIST_HEALER    = 0x02,
+    DT_RESIST_MELEE     = 0x04,
+    DT_RESIST_RANGED    = 0x08,
+};
+
+// A boss a resistance set is worn for: the school, who wears one, and how much resistance from
+// gear each is after. Armour cannot be changed in combat, so the set goes on while the boss is
+// near and nobody is fighting, which is when players changed too.
+struct DungeonResistGearWant
+{
+    uint32 mapId;
+    uint32 creatureEntry;
+    uint8 school;               // SpellSchools: 2 fire, 3 nature, 4 frost
+    uint8 roles;                // DungeonResistRole mask
+    uint16 tankTarget;          // resistance from gear a tank wears the set up to
+    uint16 otherTarget;         // the same for every other role in the mask
+    char const* note;
+};
+
+// Every resistance set want there is, for the loot rolls, which ask whether a drop belongs in a
+// set the bot will wear somewhere, and for the swap, which looks for the boss on the current map.
+std::vector<DungeonResistGearWant> const& GetResistGearWants();
+
 // Whether a creature on a focusFirst list is stationary support -- a totem or a ward -- that a bot
 // may walk up to without pulling anything, rather than a pack member that merely has kill priority.
 // The approach-anyway exemptions in the movement checks apply only to these.

@@ -28,6 +28,7 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include "World.h"
+#include "AuctionHouseBotMgr.h"
 #include "ObjectMgr.h"
 #include "ObjectGuid.h"
 #include "SpellMgr.h"
@@ -1250,6 +1251,21 @@ void Unit::Kill(Unit* pVictim, SpellEntry const* spellProto, bool durabilityLoss
 
         if (ZoneScript* pScript = pCreatureVictim->GetZoneScript())
             pScript->OnCreatureDeath(pCreatureVictim);
+
+        // The auction market lists a raid's loot once its last boss has died with a real player
+        // present, not in a bots-only test run. The market knows which boss is last.
+        if (pCreatureVictim->IsWorldBoss() && pCreatureVictim->GetMap()->IsRaid())
+        {
+            for (auto const& itr : pCreatureVictim->GetMap()->GetPlayers())
+            {
+                Player* pPlayer = itr.getSource();
+                if (pPlayer && pPlayer->GetSession() && !pPlayer->GetSession()->GetBot())
+                {
+                    sAuctionHouseBotMgr.OnRaidBossKilled(pCreatureVictim->GetMapId(), pCreatureVictim->GetEntry());
+                    break;
+                }
+            }
+        }
 
         // Dungeon specific stuff, only applies to players killing creatures
         if (pCreatureVictim->GetInstanceId() && pCreatureVictim->GetMapId() > 1)
@@ -4078,10 +4094,12 @@ void Unit::DeleteAuraHolder(SpellAuraHolder* holder)
 
 void Unit::RemoveSpellAuraHolder(SpellAuraHolder* holder, AuraRemoveMode mode)
 {
-    // A delete is an unload or despawn, which no client combat log shows either.
+    // A delete is an unload or despawn, which no client combat log shows either. The amount of a
+    // removal is its AuraRemoveMode, so an aura that ends early says how: on 2026-12-19 three
+    // Banishes on Garr's adds ended five to ten seconds early with nothing in the log to say why.
     if (CombatEventLog::On() && mode != AURA_REMOVE_BY_DELETE && !holder->IsPassive())
         CombatEventLog::Aura(this, holder->GetCasterGuid().GetRawValue(), holder->GetId(), holder->IsPositive(),
-                             CombatEventLog::AURA_REMOVE, 0);
+                             CombatEventLog::AURA_REMOVE, uint32(mode));
 
     SpellCaster* caster = holder->GetRealCaster();
     bool isChanneled = holder->IsChanneled(); // cache for after the holder is deleted

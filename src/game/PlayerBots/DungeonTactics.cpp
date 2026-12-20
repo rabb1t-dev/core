@@ -198,6 +198,8 @@ enum MaraudonSpells
     // it fights. Ninety nine of the two between them, spread across Foulspore Cavern and Poison
     // Falls, which is most of the walking in this instance.
     SPELL_NOXIOUS_CLOUD          = 21070,
+    SPELL_LAVA_BOMB_CONFLAGRATION = 19428,   // Magmadar's Lava Bomb trap (gameobject 177704)
+    SPELL_GEHENNAS_RAIN_OF_FIRE   = 19717,
 };
 
 // Outside the ten yard band, which is the radius Earth Song Falls and Poison Falls have settled
@@ -301,7 +303,12 @@ enum MoltenCoreCreatures
 {
     NPC_FLAMEWAKER_PRIEST       = 11662,
     NPC_CORE_RAGER              = 11672,
+    NPC_FLAME_IMP               = 11669,
+    NPC_CORE_HOUND              = 11671,
+    NPC_ANCIENT_CORE_HOUND      = 11673,
     NPC_MAGMADAR                = 11982,
+    NPC_FLAMEWAKER              = 11661,
+    NPC_FIRESWORN               = 12099,
     NPC_GOLEMAGG                = 11988,
     NPC_RAGNAROS                = 11502,
     NPC_BARON_GEDDON            = 12056,
@@ -345,6 +352,25 @@ DungeonCreatureTactic TotemTactic(uint32 creatureEntry, uint8 wantedTotems, bool
     tactic.creatureEntry = creatureEntry;
     tactic.wantsTremorTotem = wantsTremor;
     tactic.wantedTotems = wantedTotems;
+    return tactic;
+}
+
+// A creature whose whole entry is a frontal cone: the tank faces it away and everyone else keeps off
+// its front half within range.
+DungeonCreatureTactic ConeTactic(uint32 creatureEntry, float coneRange)
+{
+    DungeonCreatureTactic tactic = {};
+    tactic.creatureEntry = creatureEntry;
+    tactic.frontalConeRange = coneRange;
+    return tactic;
+}
+
+// A creature the casters keep their area spells off, so a pack meant to die one at a time does.
+DungeonCreatureTactic NoAreaTactic(uint32 creatureEntry)
+{
+    DungeonCreatureTactic tactic = {};
+    tactic.creatureEntry = creatureEntry;
+    tactic.keepAreaDamageOff = true;
     return tactic;
 }
 
@@ -1623,10 +1649,10 @@ DungeonTactics const g_dungeonTactics[] =
         // He is also the reason this was first written the other way round. Magmadar has no
         // script at all: he is EventAI driven from spell list 119820, so a search of
         // src/scripts/**/molten_core for a fear finds nothing and the instance looks fear-free.
-        // The fight that every guide cites for Tremor here is Lucifron's Dominate Mind, and that
-        // one really is absent -- 20604 is a charm in spell_template and nothing in the source
-        // casts it, on this server or on CMaNGOS. So the guides point at the wrong boss, and the
-        // scripts do not mention the right one.
+        // Lucifron's Dominate Mind (20604, a charm) is cast by his Flamewaker Protectors (12119)
+        // from their own spell list, not by anything in the scripts, which is why an earlier
+        // reading of this comment said nothing casts it. Tremor does not break a charm;
+        // FreeDominatedMember does, with Dispel Magic or Purge.
         /* wantsTremorTotem */ true,
 
         /* escortNpcEntries */ {},
@@ -1636,7 +1662,11 @@ DungeonTactics const g_dungeonTactics[] =
         // of things that are not healers, and the one mob in it that undoes the group's work on
         // whatever is beside it. Read off its spell list, 116620, rather than off the boss it
         // belongs to -- boss_sulfuron_harbinger.cpp says "Adds NYI" and does not drive them at all.
-        /* focusFirst */ { NPC_FLAMEWAKER_PRIEST },
+        // Then the adds of the boss fights, ahead of their boss: Gehennas's two Flamewakers, and
+        // Garr's eight Firesworn. The group focus holds one until it dies, so they go one at a
+        // time -- for Garr that is the point, since each explodes on death (Eruption, 15 yards)
+        // and a stack of them dying together is the wipe.
+        /* focusFirst */ { NPC_FLAMEWAKER_PRIEST, NPC_FLAMEWAKER, NPC_FIRESWORN },
 
 
         /* creatures */
@@ -1664,6 +1694,13 @@ DungeonTactics const g_dungeonTactics[] =
             // and Magmadar's Lava Bomb, beside the Panic that already has Tremor on the earth
             // slot. Lucifron (shadow) and Shazzrah (arcane) are left off.
             TotemTactic(NPC_RAGNAROS, DT_TOTEM_FIRE_RESISTANCE),
+            // The Ancient Core Hound's Lava Breath (19272) is a fire cone of radius index 21, 35
+            // yards, on whoever stands in front of it. Named so the tank turns it away from the
+            // raid and everybody else keeps off its front half.
+            ConeTactic(NPC_ANCIENT_CORE_HOUND, 35.0f),
+            // Area damage would chip the next Firesworn while the focus kills this one, and two
+            // finishing together is two Eruptions on the same melee.
+            NoAreaTactic(NPC_FIRESWORN),
             TotemTactic(NPC_BARON_GEDDON, DT_TOTEM_FIRE_RESISTANCE),
             TotemTactic(NPC_GARR, DT_TOTEM_FIRE_RESISTANCE),
             TotemTactic(NPC_GOLEMAGG, DT_TOTEM_FIRE_RESISTANCE),
@@ -1697,7 +1734,9 @@ DungeonTactics const g_dungeonTactics[] =
         // and a bot that has decided to fight a Rager is a bot that will chase it.
         /* ignoreEntries */ { NPC_CORE_RAGER },
 
-        /* groundHazardSpellIds */ {},
+        // Fire on the floor. Lava Bomb is a trap gameobject rather than a DynamicObject, which is
+        // why the hazard scan reads both; a Magmadar wipe was the raid standing in it.
+        /* groundHazardSpellIds */ { SPELL_LAVA_BOMB_CONFLAGRATION, SPELL_GEHENNAS_RAIN_OF_FIRE },
         /* interceptEntries */ {},
         /* interceptSparesTank */ false,
         /* neverControlEntries */ {},
@@ -3216,6 +3255,82 @@ DungeonTactics const* GetDungeonTactics(uint32 mapId)
             return &tactics;
 
     return nullptr;
+}
+
+// Flame Imps in Molten Core come in packs of about ten, each a few thousand health, no tank holds
+// them all, and every raid kills them with Blizzard, Arcane Explosion and Consecration. They carry
+// 186 fire resistance, which is the area spell choice's business rather than this one's. One
+// Garr-side pack on 2026-12-19 took nine mages thirty six seconds of single-target Frostbolts,
+// because the threat check refused every Blizzard on an imp the tank did not hold.
+// Core Hound packs too: area damage is how a pack is brought down evenly, which is what keeps its
+// hounds from standing back up.
+bool IsFreeAreaDamageTarget(uint32 mapId, uint32 creatureEntry)
+{
+    return mapId == MAP_MOLTEN_CORE && (creatureEntry == NPC_FLAME_IMP || creatureEntry == NPC_CORE_HOUND);
+}
+
+bool IsKilledTogetherPack(uint32 mapId, uint32 creatureEntry)
+{
+    return mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_CORE_HOUND;
+}
+
+DungeonAddHold GetAddHoldStyle(uint32 mapId, uint32 creatureEntry)
+{
+    if (mapId != MAP_MOLTEN_CORE)
+        return DT_ADD_HOLD_NONE;
+    if (creatureEntry == NPC_CORE_HOUND)
+        return DT_ADD_HOLD_PILE;
+    if (creatureEntry == NPC_FIRESWORN)
+        return DT_ADD_HOLD_SPREAD;
+    return DT_ADD_HOLD_NONE;
+}
+
+uint32 GetAddHoldBoss(uint32 mapId, uint32 creatureEntry)
+{
+    if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FIRESWORN)
+        return NPC_GARR;
+    return 0;
+}
+
+float GetDeathBurstRadius(uint32 mapId, uint32 creatureEntry)
+{
+    // Firesworn: Eruption (19497) on death, radius index 18, fifteen yards, 1850 fire and a knockback.
+    if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FIRESWORN)
+        return 15.0f;
+    return 0.0f;
+}
+
+// Resistance sets, from how raids actually dressed (research of 2026-12-19: Warcraft Tavern's MC,
+// BWL and fire resistance guides, Wowhead's fire resistance tank guide, the Blizzard forum, and
+// Engadget's account of 2005 Molten Core). Targets are resistance from gear. A level 63 boss is
+// capped at 315 total, and a Fire Resistance Aura or Totem adds 60 of it; those and Mark of the
+// Wild share one exclusive aura type, so only the largest counts, and the gear target is 315 less
+// 60. Everything below that target is a resist set; above it the everyday weights take over.
+//
+// Only fights raids really changed clothes for. Golemagg's tank and a Baron Geddon puller were
+// sometimes given fire gear and Chromaggus and Onyxia were not, by any source found; those are
+// left out rather than guessed.
+std::vector<DungeonResistGearWant> const& GetResistGearWants()
+{
+    static std::vector<DungeonResistGearWant> const wants =
+    {
+        // Ragnaros: the main tank to the cap, and the tanks who pick him up after a Wrath of
+        // Ragnaros knockback and after the Sons of Flame need the same. Era raids give everybody
+        // else a cloak and potions rather than a set, so nobody else dresses.
+        { MAP_MOLTEN_CORE, NPC_RAGNAROS, SPELL_SCHOOL_FIRE, DT_RESIST_TANK, 255, 0,
+          "Wrath of Ragnaros, Lava Splash, Elemental Fire" },
+
+        // Vaelastrasz: Burning Adrenaline and Flame Breath on everybody. Tavern's numbers: about
+        // two hundred for melee, a hundred for everyone else; the tank as for Ragnaros.
+        { MAP_BLACKWING_LAIR, NPC_VAELASTRASZ, SPELL_SCHOOL_FIRE,
+          DT_RESIST_TANK | DT_RESIST_MELEE | DT_RESIST_HEALER | DT_RESIST_RANGED, 255, 100,
+          "Flame Breath, Fire Nova, Burning Adrenaline" },
+
+        // Firemaw: Flame Buffet stacks on whoever stands in front of him.
+        { MAP_BLACKWING_LAIR, NPC_FIREMAW, SPELL_SCHOOL_FIRE, DT_RESIST_TANK, 200, 0,
+          "Flame Buffet" },
+    };
+    return wants;
 }
 
 DungeonTactics const* GetTotemTactics(uint32 mapId)

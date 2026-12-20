@@ -543,6 +543,12 @@ namespace
             total.sphit = int32(w.sphit_cap);
         if (w.weapon_skill_cap > 0.0f && float(total.weapon_skill) > w.weapon_skill_cap)
             total.weapon_skill = int32(w.weapon_skill_cap);
+        if (w.fire_res_cap > 0.0f && float(total.fire_res) > w.fire_res_cap)
+            total.fire_res = int32(w.fire_res_cap);
+        if (w.nat_res_cap > 0.0f && float(total.nat_res) > w.nat_res_cap)
+            total.nat_res = int32(w.nat_res_cap);
+        if (w.frost_res_cap > 0.0f && float(total.frost_res) > w.frost_res_cap)
+            total.frost_res = int32(w.frost_res_cap);
     }
 
     void CountSetPieces(std::vector<Item*> const& worn, std::unordered_map<uint32, uint32>& counts)
@@ -1197,6 +1203,56 @@ namespace
     // interact deeply enough for the climb to need many: the bound exists so a pathological
     // bag cannot spin, not because convergence is expected to be slow.
     uint32 const MAX_OPTIMIZE_ROUNDS = 8;
+}
+
+float ItemEvaluator::SetPieceGain(Player* pPlayer, ItemPrototype const* pProto, StatWeights const& weights) const
+{
+    if (!pPlayer || !pProto || !pProto->ItemSet)
+        return 0.0f;
+
+    uint32 const setId = pProto->ItemSet;
+    auto const slotOf = [](uint32 inventoryType)
+    {
+        return inventoryType == INVTYPE_ROBE ? uint32(INVTYPE_CHEST) : inventoryType;
+    };
+
+    std::set<uint32> owned;
+    bool slotTaken = false;
+    auto const note = [&](Item* pItem)
+    {
+        ItemPrototype const* pHeld = pItem ? pItem->GetProto() : nullptr;
+        if (!pHeld || pHeld->ItemSet != setId)
+            return;
+        // Rings and trinkets come two to a character, so a second one is still a new piece.
+        bool const paired = pHeld->InventoryType == INVTYPE_FINGER || pHeld->InventoryType == INVTYPE_TRINKET;
+        if (pHeld->ItemId == pProto->ItemId ||
+            (!paired && slotOf(pHeld->InventoryType) == slotOf(pProto->InventoryType)))
+        {
+            slotTaken = true;
+            return;
+        }
+        owned.insert(pHeld->ItemId);
+    };
+
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        note(pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
+    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+        note(pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
+    for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
+    {
+        Item* pContainer = pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, bag);
+        if (!pContainer || !pContainer->IsBag())
+            continue;
+        Bag* pBag = (Bag*)pContainer;
+        for (uint32 i = 0; i < pBag->GetBagSize(); ++i)
+            note(pPlayer->GetItemByPos(bag, uint8(i)));
+    }
+
+    if (slotTaken)
+        return 0.0f;
+
+    uint32 const count = uint32(owned.size());
+    return Score(SetBonus(setId, count + 1, pPlayer), weights) - Score(SetBonus(setId, count, pPlayer), weights);
 }
 
 uint32 ItemEvaluator::OptimizeEquipment(Player* pPlayer, StatWeights const& weights,

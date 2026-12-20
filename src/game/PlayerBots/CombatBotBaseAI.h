@@ -424,6 +424,15 @@ public:
 
     void EquipOrUseNewItem();
     StatWeights const* GetStatWeights() const;
+
+    // A resistance set: the school and the resistance from gear this bot is dressing for right
+    // now, or false for its everyday gear. Only a party bot near a boss that calls for one says
+    // yes. The equip pass reads it, so every swap is the ordinary optimiser run on weights that
+    // value that resistance highly up to the target and not at all beyond it.
+    virtual bool GetResistSetWant(uint8& /*school*/, float& /*target*/) const { return false; }
+    // How much better this drop makes the bot's set for a school than the best it already owns for
+    // that slot, scored on the set's weights. Zero when it adds nothing.
+    float ResistSetUpgrade(ItemPrototype const* pProto, uint8 school, float target, float* pWorth = nullptr) const;
     static char const* GetDefaultSpecNameForRole(uint8 classId, CombatBotRoles role);
 
     // An item has arrived, from a trade, a corpse or a won roll. Only noted here: the wearing of it
@@ -1242,6 +1251,51 @@ public:
     // decision can be revisited: the chase generator is issued once and runs until something
     // clears it, so without this the fallback lasts the whole fight.
     mutable bool m_chasingInFront = false;
+    // The current point move is BeginChasing walking a rogue or cat round to the target's rear.
+    mutable bool m_rearStepping = false;
+    // Which function issued the current point, follow, chase or distancing move, for the tick log.
+    // A move with nothing to say who sent it has thirty candidates and has cost whole sessions to
+    // attribute; with it, one query names the routine.
+    mutable char const* m_moveBy = "";
+    // Everything a bot did in one fight, counted without the per-bot log throttles, and written
+    // as a single fightsum line when the fight ends. The sampled tick lines and the throttled
+    // refusals undercount; this does not.
+    struct FightLedger
+    {
+        bool active = false;
+        uint32 startMs = 0;
+        uint32 lastMs = 0;
+        uint32 quietSinceMs = 0;
+        uint64 damage = 0;
+        uint64 healing = 0;
+        uint32 victimMs = 0;
+        uint32 reachMs = 0;
+        std::map<uint32, uint32> mgenMs;
+        std::map<std::string, uint32> gateMs;
+        std::map<std::string, uint32> events;
+        std::map<std::string, uint32> casts;       // "Spell ok" / "Spell fail(26)"
+        std::map<std::string, uint32> skips;       // "Spell:reason", from CanTryToCastSpell
+        std::map<std::pair<char const*, uint32>, uint32> tactics;   // rule, creature entry
+    };
+    mutable FightLedger m_ledger;
+    // This tick's refusals by CanTryToCastSpell, in the order the rotation asked, for the tick line:
+    // what the bot wanted and why it could not have it. Cooldown-free global waits are left out.
+    mutable std::vector<std::pair<SpellEntry const*, char const*>> m_tickSkips;
+    bool RefuseCast(SpellEntry const* pSpell, char const* reason) const;
+    // The tallies the tick lines read, also added to the fight ledger, so the fight total is exact.
+    uint32 TakeDamageNoted() const { uint32 const v = me->TakeDamageTally(); m_ledger.damage += v; return v; }
+    uint32 TakeHealingNoted() const { uint32 const v = me->TakeHealingTally(); m_ledger.healing += v; return v; }
+    // "Spell:reason,..." for the refusals since the last tick line, then cleared.
+    std::string TakeTickSkips() const;
+    void NoteEvent(char const* kind) const { if (m_ledger.active) ++m_ledger.events[kind]; }
+    void NoteTactic(char const* rule, Unit const* pTarget) const;
+    // The path to the current point move's destination: "normal", "incomplete", "nopath", ...,
+    // and how far short of the destination it ends. "-" when there is no point move.
+    char const* DescribeCurrentPath(float& shortBy) const;
+    uint32 m_pointStallSince = 0;
+    float m_pointStallX = 0.0f;
+    float m_pointStallY = 0.0f;
+    MotionMaster* TagMove(char const* by) const { m_moveBy = by; return me->GetMotionMaster(); }
 
     // Who the heal currently in flight was begun for on spec, rather than because they were
     // already hurt. Empty whenever this bot is not holding such a cast.

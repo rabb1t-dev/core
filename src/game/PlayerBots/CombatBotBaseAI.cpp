@@ -5,6 +5,7 @@
 #include "Bag.h"
 #include "Group.h"
 #include "VMapFactory.h"
+#include "PathFinder.h"
 #include "Maps/PathFinder.h"
 #include "Geometry.h"
 #include "GridMap.h"
@@ -24,6 +25,9 @@
 #include "Database/DBCStores.h"
 
 #include <algorithm>
+#include <functional>
+#include <mutex>
+#include <map>
 #include <iterator>
 #include <random>
 #include <unordered_map>
@@ -4049,6 +4053,17 @@ bool CombatBotBaseAI::IsWorthDispelling(Unit const* pTarget, SpellEntry const* p
         if (left >= 0 && left < CB_DISPEL_MIN_REMAINING_MS)
             continue;
 
+        // Anything a boss puts on the raid that can be dispelled is meant to be. The list below is
+        // of aura kinds, and boss debuffs keep falling outside it: Lucifron's Curse doubles every
+        // spell's cost, Shazzrah's Curse raises the magic damage taken, Garr's Magma Shackles is a
+        // slow, and none of those three kinds was here. Lucifron's Curse went out sixty nine times
+        // over forty eight raid members in one kill with not one bot decurse against it, because
+        // the curse was judged not worth a cast.
+        if (Unit const* pCaster = pTarget->GetMap() ? pTarget->GetMap()->GetUnit(pHolder->GetCasterGuid()) : nullptr)
+            if (Creature const* pCreature = pCaster->ToCreature())
+                if (pCreature->IsWorldBoss() || pCreature->GetCreatureInfo()->rank == CREATURE_ELITE_WORLDBOSS)
+                    return true;
+
         for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
         {
             switch (pProto->EffectApplyAuraName[i])
@@ -4081,6 +4096,12 @@ bool CombatBotBaseAI::IsWorthDispelling(Unit const* pTarget, SpellEntry const* p
                 // Curse of Tongues, half again on every cast. Kirtonos lays it over twenty yards
                 // of him, which is the healer's heals arriving late.
                 case SPELL_AURA_MOD_CASTING_SPEED_NOT_STACK:
+                // Every spell and ability costing more, Lucifron's Curse among them: the healers'
+                // mana is gone in half the time.
+                case SPELL_AURA_MOD_POWER_COST_SCHOOL_PCT:
+                case SPELL_AURA_MOD_POWER_COST_SCHOOL:
+                // More magic damage taken: Shazzrah's Curse.
+                case SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN:
                     return true;
                 default:
                     break;
@@ -4091,12 +4112,43 @@ bool CombatBotBaseAI::IsWorthDispelling(Unit const* pTarget, SpellEntry const* p
     return false;
 }
 
+// Members another bot has just started dispelling, so the next dispeller picks someone else. Nine
+// mages walking the group in the same order all chose its first cursed member, and eight of the nine
+// casts found nothing left to remove.
+static std::mutex s_dispelClaimLock;
+static std::map<ObjectGuid, uint32> s_dispelClaims;   // member -> ms the claim was made
+static constexpr uint32 CB_DISPEL_CLAIM_MS = 2000;
+
+// Healers first, then tanks, then everyone else: a cursed healer is the raid's healing at double
+// the mana, and a tank is the one whose debuff turns into a death.
+static uint32 DispelPriority(CombatBotRoles role)
+{
+    switch (role)
+    {
+        case ROLE_HEALER: return 0;
+        case ROLE_TANK:   return 1;
+        default:          return 2;
+    }
+}
+
 Player* CombatBotBaseAI::SelectDispelTarget(SpellEntry const* pSpellEntry) const
 {
     Group* pGroup = me->GetGroup();
     if (pGroup)
     {
         time_t const now = time(nullptr);
+        uint32 const nowMs = WorldTimer::getMSTime();
+        Player* pBest = nullptr;
+        uint32 bestPriority = 0;
+
+        std::lock_guard<std::mutex> claimGuard(s_dispelClaimLock);
+        for (auto itr = s_dispelClaims.begin(); itr != s_dispelClaims.end();)
+        {
+            if (WorldTimer::getMSTimeDiff(itr->second, nowMs) >= CB_DISPEL_CLAIM_MS)
+                itr = s_dispelClaims.erase(itr);
+            else
+                ++itr;
+        }
 
         for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
         {
@@ -4123,10 +4175,26 @@ Player* CombatBotBaseAI::SelectDispelTarget(SpellEntry const* pSpellEntry) const
                         (now - last->second) < CB_DISPEL_REPEAT_SECONDS)
                         continue;
 
-                    m_lastDispel[pMember->GetObjectGuid()] = now;
-                    return pMember;
+                    if (s_dispelClaims.count(pMember->GetObjectGuid()))
+                        continue;
+
+                    uint32 const priority = DispelPriority(GetEffectiveRole(pMember));
+                    if (!pBest || priority < bestPriority)
+                    {
+                        pBest = pMember;
+                        bestPriority = priority;
+                        if (priority == 0)
+                            break;
+                    }
                 }
             }
+        }
+
+        if (pBest)
+        {
+            m_lastDispel[pBest->GetObjectGuid()] = now;
+            s_dispelClaims[pBest->GetObjectGuid()] = nowMs;
+            return pBest;
         }
     }
 
@@ -5932,13 +6000,88 @@ char const* CombatBotBaseAI::DescribeCastRefusal(Unit const* pTarget, SpellEntry
     return "ok";
 }
 
+bool CombatBotBaseAI::RefuseCast(SpellEntry const* pSpell, char const* reason) const
+{
+    // A spell on cooldown is the rotation working, and it outnumbered every other reason in the
+    // first fights recorded, pushing the useful ones out of the line.
+    if (!strcmp(reason, "cooldown"))
+        return false;
+    if (m_tickSkips.size() < 6)
+    {
+        bool seen = false;
+        for (auto const& skip : m_tickSkips)
+            seen = seen || skip.first == pSpell;
+        if (!seen)
+            m_tickSkips.emplace_back(pSpell, reason);
+    }
+    if (m_ledger.active)
+    {
+        char key[96];
+        snprintf(key, sizeof(key), "%s:%s", pSpell->SpellName[0].c_str(), reason);
+        ++m_ledger.skips[key];
+    }
+    return false;
+}
+
+std::string CombatBotBaseAI::TakeTickSkips() const
+{
+    std::string out;
+    for (auto const& skip : m_tickSkips)
+    {
+        if (!out.empty())
+            out += ',';
+        out += skip.first->SpellName[0];
+        out += ':';
+        out += skip.second;
+    }
+    m_tickSkips.clear();
+    return out;
+}
+
+void CombatBotBaseAI::NoteTactic(char const* rule, Unit const* pTarget) const
+{
+    if (!m_ledger.active || !pTarget)
+        return;
+    uint32& count = m_ledger.tactics[std::make_pair(rule, pTarget->GetEntry())];
+    // Named once per rule and creature per fight; the fightsum line carries the count.
+    if (count++ == 0 && IsCombatLogged())
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] tactic bot='%s' role=%s rule=%s target='%s' entry=%u",
+                 me->GetName(), GetRoleName(m_role), rule, pTarget->GetName(), pTarget->GetEntry());
+}
+
+char const* CombatBotBaseAI::DescribeCurrentPath(float& shortBy) const
+{
+    shortBy = 0.0f;
+    float x, y, z;
+    if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != POINT_MOTION_TYPE ||
+        !me->GetMotionMaster()->GetDestination(x, y, z))
+        return "-";
+
+    PathInfo path(me);
+    path.calculate(x, y, z, false);
+    uint32 const type = path.getPathType();
+    float ex, ey, ez;
+    path.getActualEndPosition(ex, ey, ez);
+    shortBy = std::sqrt((ex - x) * (ex - x) + (ey - y) * (ey - y) + (ez - z) * (ez - z));
+    if (type & PATHFIND_NOPATH)
+        return "nopath";
+    if (type & PATHFIND_INCOMPLETE)
+        return "incomplete";
+    if (type & PATHFIND_SHORTCUT)
+        return "shortcut";
+    if (type & PATHFIND_NOT_USING_PATH)
+        return "nomesh";
+    return "normal";
+}
+
 bool CombatBotBaseAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* pSpellEntry) const
 {
     if (m_preventCasting)
         return false;
 
     if (!me->IsSpellReady(pSpellEntry))
-        return false;
+        return RefuseCast(pSpellEntry, "cooldown");
 
     if (me->HasGCD(pSpellEntry))
         return false;
@@ -5950,15 +6093,15 @@ bool CombatBotBaseAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* p
     // Creature overrides this with the mechanic, school and effect immunities from
     // creature_template, which is where boss immunities actually live.
     if (pTarget != me && pTarget->IsImmuneToSpell(pSpellEntry, false))
-        return false;
+        return RefuseCast(pSpellEntry, "immune");
 
     if (pSpellEntry->TargetAuraState &&
        !pTarget->HasAuraState(AuraState(pSpellEntry->TargetAuraState)))
-        return false;
+        return RefuseCast(pSpellEntry, "targetstate");
 
     if (pSpellEntry->CasterAuraState &&
         !me->HasAuraState(AuraState(pSpellEntry->CasterAuraState)))
-        return false;
+        return RefuseCast(pSpellEntry, "casterstate");
 
     uint32 const powerCost = Spell::CalculatePowerCost(pSpellEntry, me);
     Powers const powerType = Powers(pSpellEntry->powerType);
@@ -5966,7 +6109,7 @@ bool CombatBotBaseAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* p
     if (powerType == POWER_HEALTH)
     {
         if (me->GetHealth() <= powerCost)
-            return false;
+            return RefuseCast(pSpellEntry, "health");
         return true;
     }
 
@@ -5985,7 +6128,7 @@ bool CombatBotBaseAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* p
     //   hundred and thirty nine refusals in under a minute -- several a second, every one
     //   written to the log -- and the flood buried everything else that run was capturing.
     if (!me->HasItemFitToSpellReqirements(pSpellEntry))
-        return false;
+        return RefuseCast(pSpellEntry, "item");
 
     // Guarded the same way Spell::CheckCast guards it, so the two cannot disagree about a
     // server with the indoor check switched off.
@@ -5998,17 +6141,17 @@ bool CombatBotBaseAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* p
             me->GetPositionX(), me->GetPositionY(), me->GetPositionZ());
 
         if ((pSpellEntry->Attributes & SPELL_ATTR_ONLY_OUTDOORS) && !outdoors)
-            return false;
+            return RefuseCast(pSpellEntry, "indoors");
 
         if ((pSpellEntry->Attributes & SPELL_ATTR_ONLY_INDOORS) && outdoors)
-            return false;
+            return RefuseCast(pSpellEntry, "outdoors");
     }
 
     if (me->GetPower(powerType) < powerCost)
-        return false;
+        return RefuseCast(pSpellEntry, "power");
 
     if (pTarget->IsImmuneToSpell(pSpellEntry, false))
-        return false;
+        return RefuseCast(pSpellEntry, "immune");
 
     // What the target is, rather than what it resists.
     //
@@ -6021,7 +6164,7 @@ bool CombatBotBaseAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* p
     if (uint32 const allowedTypes = pSpellEntry->TargetCreatureType)
     {
         if (!(pTarget->GetCreatureTypeMask() & allowedTypes))
-            return false;
+            return RefuseCast(pSpellEntry, "creaturetype");
     }
 
     // Per-effect immunity, which is where taunt immunity lives.
@@ -6054,11 +6197,11 @@ bool CombatBotBaseAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* p
         }
 
         if (hasAnyEffect && !anyEffectLands)
-            return false;
+            return RefuseCast(pSpellEntry, "effectimmune");
     }
 
     if (pSpellEntry->GetErrorAtShapeshiftedCast(me->GetShapeshiftForm()) != SPELL_CAST_OK)
-        return false;
+        return RefuseCast(pSpellEntry, "form");
 
     // An aura already on the target used to end the matter outright, and that one line was the
     // single largest cap on bot damage in the file. It has no notion of duration and none of
@@ -6232,6 +6375,16 @@ SpellCastResult CombatBotBaseAI::DoCastSpell(Unit* pTarget, SpellEntry const* pS
     // failure code is the real one rather than a guess at which gate would have stopped it.
     if (IsCombatLogged())
         LogCombatCast(pTarget, pSpellEntry, result);
+
+    if (m_ledger.active && result != SPELL_FAILED_DONT_REPORT)
+    {
+        char key[96];
+        if (result == SPELL_CAST_OK)
+            snprintf(key, sizeof(key), "%s ok", pSpellEntry->SpellName[0].c_str());
+        else
+            snprintf(key, sizeof(key), "%s fail(%u)", pSpellEntry->SpellName[0].c_str(), uint32(result));
+        ++m_ledger.casts[key];
+    }
 
     if ((result == SPELL_FAILED_MOVING ||
         result == SPELL_CAST_OK) &&
@@ -6534,6 +6687,44 @@ bool CombatBotBaseAI::UseProvisionConsumables()
 
     uint32 const level = me->GetLevel();
 
+    // A hunter's quiver, refilled between pulls. Stocking only on a summon gave each hunter one
+    // two hundred arrow stack for the whole night: Thorn reached Molten Core's Flame Imps with
+    // nineteen left, never had Auto Shot running, and dealt nothing. Topped up to a full quiver's
+    // worth once it falls under half of one, and no more often than every thirty seconds, since
+    // AddHunterAmmo walks the item table and bags that are full would otherwise have it do so
+    // every tick.
+    if (me->GetClass() == CLASS_HUNTER)
+    {
+        static uint32 const CB_AMMO_REFILL_BELOW = 600;
+        static uint32 const CB_AMMO_REFILL_TO = 1000;
+        static uint32 const CB_AMMO_REFILL_KEY = 0xFFFFFFFE;
+        uint32 const now = WorldTimer::getMSTime();
+        auto const last = m_consumableTriedAt.find(CB_AMMO_REFILL_KEY);
+        if (last == m_consumableTriedAt.end() || WorldTimer::getMSTimeDiff(last->second, now) >= 30000)
+        {
+            uint32 const ammoId = me->GetUInt32Value(PLAYER_AMMO_ID);
+            uint32 const before = ammoId ? me->GetItemCount(ammoId) : 0;
+            if (before < CB_AMMO_REFILL_BELOW)
+            {
+                m_consumableTriedAt[CB_AMMO_REFILL_KEY] = now;
+                // AddHunterAmmo picks and equips the right ammo, but stops as soon as any of it
+                // is in the bags, so the stacks after the first are added here.
+                if (!ammoId || !before)
+                    AddHunterAmmo();
+                uint32 const refillId = me->GetUInt32Value(PLAYER_AMMO_ID);
+                ItemPrototype const* pAmmo = refillId ? sObjectMgr.GetItemPrototype(refillId) : nullptr;
+                for (uint32 i = 0; pAmmo && i < 6 && me->GetItemCount(refillId) < CB_AMMO_REFILL_TO; ++i)
+                    if (!AddItemToInventory(refillId, pAmmo->GetMaxStackSize()))
+                        break;
+                uint32 const afterId = me->GetUInt32Value(PLAYER_AMMO_ID);
+                if (IsCombatLogged())
+                    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                             "[BotCombat] consumable bot='%s' ammo refill %u -> %u (item %u)",
+                             me->GetName(), before, afterId ? me->GetItemCount(afterId) : 0, afterId);
+            }
+        }
+    }
+
     // Same rule as the summon stock, for a bot already in the world when the potion was added.
     if (uint32 const firePotion = GetBotFireProtectionPotion(level))
         if (!me->HasItemCount(firePotion, 1))
@@ -6759,6 +6950,89 @@ StatWeights const* CombatBotBaseAI::GetStatWeights() const
     return sItemEvaluator.GetWeights(me->GetClass(), spec);
 }
 
+// What one point of resistance is worth below a set's target. Chosen to beat a tank's stamina (4)
+// and a damage dealer's main stat by a margin, so that the set takes a resistance piece over the
+// everyday one in its slot until the target is met, and the cap then hands every remaining slot
+// back to the everyday weights.
+static float const RESIST_SET_POINT_WEIGHT = 8.0f;
+
+static void ApplyResistWant(StatWeights& w, uint8 school, float target)
+{
+    switch (school)
+    {
+        case SPELL_SCHOOL_FIRE:   w.fire_res = RESIST_SET_POINT_WEIGHT; w.fire_res_cap = target; break;
+        case SPELL_SCHOOL_NATURE: w.nat_res = RESIST_SET_POINT_WEIGHT; w.nat_res_cap = target; break;
+        case SPELL_SCHOOL_FROST:  w.frost_res = RESIST_SET_POINT_WEIGHT; w.frost_res_cap = target; break;
+        default: break;
+    }
+}
+
+static int32 ResistOf(ResolvedStats const& s, uint8 school)
+{
+    switch (school)
+    {
+        case SPELL_SCHOOL_FIRE:   return s.fire_res;
+        case SPELL_SCHOOL_NATURE: return s.nat_res;
+        case SPELL_SCHOOL_FROST:  return s.frost_res;
+        default:                  return 0;
+    }
+}
+
+float CombatBotBaseAI::ResistSetUpgrade(ItemPrototype const* pProto, uint8 school, float target, float* pWorth) const
+{
+    StatWeights const* pBase = GetStatWeights();
+    if (!pBase || !pProto || pProto->Class == ITEM_CLASS_WEAPON)
+        return 0.0f;
+
+    ResolvedStats const candidate = sItemEvaluator.ResolveItem(pProto);
+    if (ResistOf(candidate, school) <= 0)
+        return 0.0f;
+
+    StatWeights w = *pBase;
+    ApplyResistWant(w, school, target);
+    float const candidateScore = sItemEvaluator.Score(candidate, w);
+    if (pWorth)
+        *pWorth = candidateScore;
+
+    uint8 slots[4] = { NULL_SLOT, NULL_SLOT, NULL_SLOT, NULL_SLOT };
+    pProto->GetAllowedEquipSlots(slots, me->GetClass(), me->CanDualWield());
+    auto fits = [&slots](ItemPrototype const* pOwned, Player const* pPlayer)
+    {
+        uint8 theirs[4] = { NULL_SLOT, NULL_SLOT, NULL_SLOT, NULL_SLOT };
+        pOwned->GetAllowedEquipSlots(theirs, pPlayer->GetClass(), pPlayer->CanDualWield());
+        for (uint8 a : slots)
+            for (uint8 b : theirs)
+                if (a != NULL_SLOT && a == b)
+                    return true;
+        return false;
+    };
+
+    // Everything owned that could go in the same slot, worn or carried, scored as the set would.
+    std::vector<float> owned;
+    auto consider = [&](Item* pItem)
+    {
+        if (!pItem || !pItem->GetProto() || pItem->GetProto()->ItemId == pProto->ItemId)
+            return;
+        if (fits(pItem->GetProto(), me))
+            owned.push_back(sItemEvaluator.Score(sItemEvaluator.ResolveItem(pItem->GetProto(), pItem), w));
+    };
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        consider(me->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
+    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+        consider(me->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
+    for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
+        if (Bag* pBag = dynamic_cast<Bag*>(me->GetItemByPos(INVENTORY_SLOT_BAG_0, bag)))
+            for (uint32 i = 0; i < pBag->GetBagSize(); ++i)
+                consider(pBag->GetItemByPos(uint8(i)));
+
+    std::sort(owned.begin(), owned.end(), std::greater<float>());
+    // A ring or a trinket has two slots, so it has to beat the second best to earn one.
+    bool const paired = pProto->InventoryType == INVTYPE_FINGER || pProto->InventoryType == INVTYPE_TRINKET;
+    size_t const index = paired ? 1 : 0;
+    float const baseline = owned.size() > index ? owned[index] : 0.0f;
+    return std::max(0.0f, candidateScore - baseline);
+}
+
 // Whether a roster member should be rid of an item it is carrying rather than wearing. Runs after
 // the equip pass, so anything it could wear has already been weighed and left in the bags.
 // Selling cannot be undone, which is why anything rare or better that the member can use is
@@ -6902,7 +7176,18 @@ void CombatBotBaseAI::EquipOrUseNewItem()
     for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
         learnProficiency(me->GetItemByPos(INVENTORY_SLOT_BAG_0, i));
 
-    if (StatWeights const* pWeights = GetStatWeights())
+    StatWeights equipWeights;
+    StatWeights const* pWeights = GetStatWeights();
+    uint8 resistSchool = 0;
+    float resistTarget = 0.0f;
+    if (pWeights && GetResistSetWant(resistSchool, resistTarget))
+    {
+        equipWeights = *pWeights;
+        ApplyResistWant(equipWeights, resistSchool, resistTarget);
+        pWeights = &equipWeights;
+    }
+
+    if (pWeights)
     {
         // A tank of a class that can hold a shield must hold one. The evaluator cannot work this
         // out from stat weights, because block and armour rarely outscore a two-hander's damage,
@@ -7884,6 +8169,7 @@ void CombatBotBaseAI::BeginChasing(Unit* pVictim) const
     if (pVictim && WouldLeaveHeldGround(pVictim->GetPositionX(), pVictim->GetPositionY(),
                                         pVictim->GetPositionZ()))
     {
+        NoteEvent("holdline");
         if (IsCombatLogged())
         {
             sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
@@ -7926,6 +8212,7 @@ void CombatBotBaseAI::BeginChasing(Unit* pVictim) const
             // pull is recoverable and a party standing still in a boss room is not.
             if (WorldTimer::getMSTimeDiff(m_tankLeadHoldSince, now) < CB_TANK_LEAD_MAX_HOLD_MS)
             {
+                NoteEvent("tanklead");
                 if (IsCombatLogged())
                 {
                     Player* pTank = GetGroupMainTank();
@@ -7936,6 +8223,15 @@ void CombatBotBaseAI::BeginChasing(Unit* pVictim) const
                              pTank ? pTank->GetName() : "the tank",
                              pVictim->GetName(), me->GetDistance(pVictim),
                              pTank ? pTank->GetDistance(pVictim) : 0.0f);
+                }
+
+                // Waiting means standing, not trailing the leader off somewhere while the tank
+                // walks in: a rogue that followed a mage backing out of a pull ended up further
+                // from the fight than where it started.
+                if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
+                {
+                    me->GetMotionMaster()->MoveIdle();
+                    me->StopMoving();
                 }
                 return;
             }
@@ -8073,6 +8369,7 @@ void CombatBotBaseAI::BeginChasing(Unit* pVictim) const
         if (WouldPositionPullExtraEnemies(x, y, z) && MeleeFallsBackToFront(pVictim))
         {
             chaseAngle = 0.0f;
+            NoteEvent("frontstand");
 
             if (sWorld.getConfig(CONFIG_BOOL_PARTY_BOT_COMBAT_LOG))
             {
@@ -8117,7 +8414,7 @@ void CombatBotBaseAI::BeginChasing(Unit* pVictim) const
                              me->GetName(), GetRoleName(m_role), pVictim->GetName(), fromAnchor);
                 }
 
-                me->GetMotionMaster()->MovePoint(0, anchorX, anchorY, anchorZ, MOVE_PATHFINDING | MOVE_RUN_MODE);
+                TagMove(__func__)->MovePoint(0, anchorX, anchorY, anchorZ, MOVE_PATHFINDING | MOVE_RUN_MODE);
                 return;
             }
 
@@ -8176,7 +8473,7 @@ void CombatBotBaseAI::BeginChasing(Unit* pVictim) const
                              pVictim->GetName());
                 }
 
-                me->GetMotionMaster()->MovePoint(0, detourX, detourY, detourZ, MOVE_PATHFINDING | MOVE_RUN_MODE);
+                TagMove(__func__)->MovePoint(0, detourX, detourY, detourZ, MOVE_PATHFINDING | MOVE_RUN_MODE);
                 return;
             }
 
@@ -8222,9 +8519,13 @@ void CombatBotBaseAI::BeginChasing(Unit* pVictim) const
         if (step < -0.8f)
             step = -0.8f;
 
-        float const reach = std::max(5.0f, pVictim->GetCombatReach() + me->GetObjectBoundingRadius());
+        // One yard off its edge. GetNearPoint already adds the target's bounding radius, so the
+        // five yards this used to ask for sat on top of it and put the point just outside melee
+        // reach: the rogue arrived behind the mob, a few tenths too far to swing, and was sent
+        // back to the same spot every tick for the rest of the fight. Slick stood at 4.6 yards
+        // from an Enforcer and an Ogre-Mage this way, auto attack on, dealing nothing.
         float x = 0.0f, y = 0.0f, z = 0.0f;
-        pVictim->GetNearPoint(me, x, y, z, 0.0f, reach, have + step);
+        pVictim->GetNearPoint(me, x, y, z, 0.0f, 1.0f, have + step);
 
         if (me->IsMoving() &&
             me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
@@ -8235,17 +8536,18 @@ void CombatBotBaseAI::BeginChasing(Unit* pVictim) const
                 return;
         }
 
-        me->GetMotionMaster()->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+        TagMove(__func__)->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+        m_rearStepping = true;      // PartyBotAI::UpdateAI ends the walk once it is there
         return;
     }
 
     if (m_role == ROLE_MELEE_DPS || m_role == ROLE_TANK)
     {
-        me->GetMotionMaster()->MoveChase(pVictim, 0.0f, 0.0f);
+        TagMove(__func__)->MoveChase(pVictim, 0.0f, 0.0f);
         return;
     }
 
-    me->GetMotionMaster()->MoveChase(pVictim, 1.0f, chaseAngle);
+    TagMove(__func__)->MoveChase(pVictim, 1.0f, chaseAngle);
 }
 
 // A totem benefits the shaman's own party within this range of where it was planted, which is

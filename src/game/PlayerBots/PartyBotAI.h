@@ -59,6 +59,11 @@ class PartyBotAI : public CombatBotBaseAI
 {
 public:
 
+    // The attack command on a boss whose adds are held and banished (Garr), before the pull: plans
+    // the whole raid's opening and starts it. False when the target is not such a boss or the
+    // fight has already begun, and the command then does what it always did.
+    static bool StartPackOpener(Group* pGroup, Creature* pBoss, Player* pLeader, std::string* pRefusal = nullptr);
+
     PartyBotAI(Player* pLeader, Player* pClone, CombatBotRoles role, uint8 race, uint8 class_, uint8 level, uint32 mapId, uint32 instanceId, float x, float y, float z, float o)
         : CombatBotBaseAI(), m_race(race), m_class(class_), m_level(level), m_mapId(mapId), m_instanceId(instanceId), m_x(x), m_y(y), m_z(z), m_o(o)
     {
@@ -140,6 +145,28 @@ public:
     mutable float m_lastTickY = 0.0f;
     mutable bool m_haveLastTickPos = false;
     void LogRotationStall() const;
+    // The fight ledger's lifecycle: opened when the bot or its group enters combat, time charged
+    // to generator, gate and reach every update, written as a fightsum line once both have been
+    // out of combat for a few seconds.
+    void UpdateFightLedger();
+    void EmitFightSummary();
+    // On the group's main tank only: every mob fighting the group, and a line each time one
+    // changes whom it is attacking, with the threat that decided it.
+    void TrackAggroChanges();
+    std::map<uint32, uint64> m_aggroVictims;      // creature guid low -> victim guid
+    uint32 m_lastAggroScan = 0;
+
+    // The resistance set this bot is wearing, if any, ordered by `.raidguild resist on|off`. The
+    // order is kept and applied once the bot is out of combat, because armour cannot be changed in
+    // it. A target of zero is the everyday gear.
+    bool GetResistSetWant(uint8& school, float& target) const override;
+    void SetResistanceSet(uint8 school, uint16 target, char const* boss);
+    void UpdateResistanceSet();
+    uint8 ResistRoleBit() const;
+    uint8 m_resistSchool = 0;
+    uint16 m_resistTarget = 0;
+    bool m_resistPending = false;
+    std::string m_resistBoss;
     // When the current wand refusal began, so it can be bounded rather than held for ever.
     uint32 m_wandHoldSince = 0;
     // Whether the group has stopped in front of a pull, and since when the leader has stood still.
@@ -257,6 +284,60 @@ public:
     mutable ObjectGuid m_healerScanGuid;
 
     Creature* GetOffTankHold(float& floorPercent) const;
+    // The member of a killed-together pack (Core Hounds) this warrior holds, or nullptr.
+    Creature* GetPackHoldAssignment() const;
+    bool UpdatePackHold(Creature* pHound);
+    // A set piece for this bot's class, and nobody else in the group is of a class that wears it.
+    bool IsOnlyWearerOfSetPiece(ItemPrototype const* pProto) const;
+    bool StepClearOfDyingBurst();
+    Creature* GetPackBossHold() const;
+    bool HoldPackBoss();
+    bool BanishPackAdds();
+    bool RefreshPackBanish();
+    bool GetOpenerPlace(Creature const* pBoss, float& x, float& y, float& z) const;
+    bool IsHeldPackAdd(Creature const* pAdd) const;
+    ObjectGuid m_banishPackGuid;
+    ObjectGuid m_banishReleasedGuid;
+    uint32 m_banishCastMs = 0;
+    uint32 m_banishWalkMs = 0;
+    // The pack opener: see StartPackOpener.
+    bool UpdatePackOpener();
+    bool IsPackOpenerReady() const;
+    bool IsPackOpenerGo(Creature const* pBoss) const;
+    bool IsPackOpenerSetUp() const;
+    bool WalkToOpenerSpot(float x, float y, float z);
+    void EndPackOpener(char const* why);
+    uint32 GetOpenerShotAge() const;
+    // A damage warrior carrying a shield, who can hold a Garr add when the tanks run out.
+    static bool IsReserveTank(Player* pPlayer);
+    bool PrepareReserveTank();
+    void RestoreReserveTankWeapon();
+    uint16 m_reserveSwapPos = 0;
+    // One healer per add holder: see HealAssignedHolder.
+    Player* GetAssignedHolder() const;
+    bool HealAssignedHolder();
+    bool ShieldBanishKeeper();
+    void AssignOpenerAdds(Creature* pBoss);
+    enum PackOpenerJob : uint8 { OPENER_NONE, OPENER_PULL, OPENER_TANK, OPENER_BANISH };
+    ObjectGuid m_openerBoss;
+    ObjectGuid m_openerTarget;
+    uint32 m_openerSince = 0;
+    uint32 m_openerGoMs = 0;
+    uint32 m_openerFireMs = 0;
+    uint32 m_openerShotMs = 0; // set on every bot of the plan by the main tank the moment it fires
+    float m_openerAlong = 0.0f;
+    float m_openerAcross = 0.0f;
+    uint32 m_openerMoveMs = 0;
+    bool m_openerGo = false;
+    bool m_openerPulled = false;
+    PackOpenerJob m_openerJob = OPENER_NONE;
+    float m_openerX = 0.0f, m_openerY = 0.0f, m_openerZ = 0.0f;
+    float m_openerBackX = 0.0f, m_openerBackY = 0.0f, m_openerBackZ = 0.0f;
+    uint32 m_burstStepSince = 0;
+    mutable ObjectGuid m_packHoldGuid;
+    mutable uint32 m_packHoldCheckedMs = 0;
+    time_t m_lastPackPileMove = 0;
+    time_t m_lastPackHoldLog = 0;
     bool UpdateOffTankHold();
     time_t m_lastOffTankLog = 0;
     Unit* SelectPeelTarget() const;
@@ -303,7 +384,8 @@ public:
     // The patch of hostile ground this bot is standing in, or null. Named by the instance table
     // rather than judged from the spell, because "damaging area aura on the floor" also describes
     // the party's own Blizzard and every totem pulse.
-    DynamicObject* FindGroundHazardUnderfoot() const;
+    bool FindGroundHazardUnderfoot(float& hazardX, float& hazardY, float& hazardRadius,
+                                   uint32& hazardSpell) const;
     // Walk out of it. True whenever the bot is on its way out or has just set off, so the rest of
     // the tick is left alone until it is clear.
     bool StepOutOfGroundHazard();

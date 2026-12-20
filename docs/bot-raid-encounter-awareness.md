@@ -1139,6 +1139,13 @@ check; they are kept, corrected, because the corrected version is the useful rec
   is class-masked to mage and is the *only* vanilla mage decurse; Remove Curse (2782) is class-masked to
   druid. There was nothing to fix here, and fixing it would have introduced a druid spell into the mage
   slot.
+  **But knowing the spell was not the same as casting it (2026-12-19).** The bots knew Remove Lesser
+  Curse and never cast it on Lucifron's Curse: `IsWorthDispelling` only accepted a fixed list of aura
+  kinds, and a spell-cost increase (Lucifron), a magic-damage-taken increase (Shazzrah) and a slow
+  (Garr's Magma Shackles) were not on it. One kill had 69 curse applications and no bot decurse; all
+  21 decurses were the player's. Fixed: any dispellable debuff a boss casts is worth a dispel, those
+  aura kinds were added, dispels go to healers then tanks then the rest, and a shared two-second
+  claim stops nine mages from picking the same member.
 - **Paladins matched only `"Cleanse"` and warlocks only `"Demon Armor"`.** [fixed] Both are real gaps but
   both are level-gated rather than permanent: Purify covers levels 8-41 until Cleanse arrives at 42, and
   Demon Skin covers 1-19 until Demon Armor arrives at 20. A level 60 raider was never affected, which is

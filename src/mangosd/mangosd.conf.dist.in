@@ -2953,10 +2953,95 @@ CharDelete.KeepDays = 30
 #        The AH bot will add items until this number of listings is reached in the auction house (this includes potential player listings).
 #        Default: 50
 #
+#
+#    AHBot.Market.Enable
+#        A simulated market on top of the AH bot, run from `auction_market_price` (filled by
+#        contrib/auctionhouse/market_prices.py). Simulated sellers keep every house stocked with what
+#        a live Classic Era realm trades, at vanilla-calibrated prices, and simulated buyers buy from
+#        it, player listings included, at the rate that realm buys. Independent of AHBot.Enable.
+#        Sellers list a raid's loot only once its last boss has died with a real player present
+#        (`auction_market_unlock`), so the house shows what the guild could have brought back.
+#        Default: 0 - off
+#                 1 - on
+#
+#    AHBot.Market.Houses
+#        Faction template ids of the houses to run, space separated. 55 Alliance, 29 Horde,
+#        120 neutral. With cross-faction auctions they are one house and it is run once.
+#        Default: "55 29 120"
+#
+#    AHBot.Market.ListingsPerHouse
+#        How many listings the simulated sellers keep in a faction house, drawn at random by how
+#        much each item sells. The neutral house gets a share by AHBot.Market.NeutralShare.
+#        Default: 2500
+#
+#    AHBot.Market.StapleListings
+#        Listings the sellers keep up of each vanilla staple (`auction_market_price`.`staple`: the
+#        materials and consumables every 1.12 house had) in each faction house, on top of the
+#        random draw and even when the house is full.
+#        Default: 2
+#
+#    AHBot.Market.MaxNewPerTick
+#        Most new seller listings per house per minute, so a fresh start fills over a while.
+#        Default: 150
+#
+#    AHBot.Market.MaxPerItem
+#        Most seller listings of one item in one house.
+#        Default: 12
+#
+#    AHBot.Market.DemandScale
+#        Buyers as a share of one live realm's. 1 is a full realm; 0.25 a quiet one.
+#        Default: 1.0
+#
+#    AHBot.Market.SellerSpread
+#        How far seller prices scatter around the market price (log-normal sigma).
+#        Default: 0.12
+#
+#    AHBot.Market.BuyerSpread
+#        How far what buyers will pay scatters around the market price (log-normal sigma).
+#        Larger lets overpriced listings sell now and then.
+#        Default: 0.25
+#
+#    AHBot.Market.NeutralShare
+#        The neutral house's weight against 1 for each faction house, in both buyers and listings.
+#        Default: 0.1
+#
+#    AHBot.Market.Pressure
+#        How hard a day's worth of demand or extra supply moves an item's price (log units). Buyers
+#        push it up, player listings push it down; rarely traded items move in bigger steps.
+#        Default: 0.08
+#
+#    AHBot.Market.RevertDays
+#        How quickly a price relaxes back toward its reference: the time constant, in days.
+#        Default: 4
+#
+#    AHBot.Market.MaxSwing
+#        The furthest a price strays from its reference either way, as a fraction: 0.4 is between
+#        1/1.4 and 1.4 times.
+#        Default: 0.4
+#
+#    AHBot.Market.UndercutChance
+#        How often a simulated seller undercuts the cheapest listing rather than pricing at the
+#        going rate, when that listing is near it.
+#        Default: 0.6
+#
 ###################################################################################################################
 AHBot.Enable = 0
 AHBot.ah.fid = 120
 AHBot.itemcount = 50
+AHBot.Market.Enable = 0
+AHBot.Market.Houses = "55 29 120"
+AHBot.Market.ListingsPerHouse = 2500
+AHBot.Market.StapleListings = 2
+AHBot.Market.MaxNewPerTick = 150
+AHBot.Market.MaxPerItem = 12
+AHBot.Market.DemandScale = 1.0
+AHBot.Market.SellerSpread = 0.12
+AHBot.Market.BuyerSpread = 0.25
+AHBot.Market.NeutralShare = 0.1
+AHBot.Market.Pressure = 0.08
+AHBot.Market.RevertDays = 4
+AHBot.Market.MaxSwing = 0.4
+AHBot.Market.UndercutChance = 0.6
 
 ###################################################################################################################
 # PLAYER BOTS

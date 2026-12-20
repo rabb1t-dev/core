@@ -140,6 +140,14 @@ struct StatWeights
     float hit_cap = 0.0f;
     float sphit_cap = 0.0f;
     float weapon_skill_cap = 0.0f;
+
+    // Resistance from gear past which another point is worth nothing. Never authored in the
+    // table: set only on the copy a bot builds for a resistance set, where the weight is large
+    // and the cap is what stops it buying resistance the fight does not need with stamina it
+    // does.
+    float fire_res_cap = 0.0f;
+    float nat_res_cap = 0.0f;
+    float frost_res_cap = 0.0f;
 };
 
 class ItemEvaluator
@@ -191,6 +199,12 @@ class ItemEvaluator
         // and trinket slots, where the worse of the two occupants is the right baseline.
         float UpgradeDelta(Player* pPlayer, ItemPrototype const* pProto,
             Item const* pItem, StatWeights const& weights) const;
+
+        // What a set piece adds through its set bonus alone, given the other pieces of that set
+        // the player already wears or carries. Zero for an item outside a set, and for one whose
+        // slot the player already fills with a piece of the same set. UpgradeDelta compares one
+        // item with one item and cannot see this; OptimizeEquipment can, but only after the roll.
+        float SetPieceGain(Player* pPlayer, ItemPrototype const* pProto, StatWeights const& weights) const;
 
         // Assigns the best combination available into the equipment slots, from everything
         // the character is wearing or carrying, bags included. Judged on the loadout score,

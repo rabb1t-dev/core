@@ -625,9 +625,12 @@ void PeriodicEnergize(uint64 casterGuid, Unit const* target, uint32 spellId, uin
     Emit(EV_RESOURCE, Resolve(target, casterGuid), target, spellId, int32(amount), 255, true, int32(power), 2, casterGuid);
 }
 
-void Heal(WorldObject const* healer, Unit const* target, uint32 spellId, int32 effective, bool crit, bool tick)
+void Heal(WorldObject const* healer, Unit const* target, uint32 spellId, int32 effective, bool crit, bool tick,
+          int32 overheal)
 {
-    Emit(EV_HEAL, healer, target, spellId, effective < 0 ? 0 : effective, crit ? WCL_CRIT : WCL_HIT, tick, 0, 2);
+    // Overheal rides in the extra column, which a heal did not use; WarcraftLogs does not carry it.
+    Emit(EV_HEAL, healer, target, spellId, effective < 0 ? 0 : effective, crit ? WCL_CRIT : WCL_HIT, tick,
+         overheal < 0 ? 0 : overheal, 2);
 }
 
 void Energize(WorldObject const* caster, Unit const* target, uint32 spellId, uint32 amount, uint32 power, bool tick)

@@ -316,6 +316,9 @@ class ChatHandler
         bool HandleRaidGuildSummonCommand(char* args);
         bool HandleRaidGuildDismissCommand(char* args);
         bool HandleRaidGuildStatusCommand(char* args);
+        bool HandleRaidGuildRezCommand(char* args);
+        bool HandleRaidGuildResistCommand(char* args);
+        bool HandleRaidGuildGiveCommand(char* args);
         bool HandleRaidGuildGuildCommand(char* args);
         bool HandleRaidGuildResetBindsCommand(char* args);
         bool HandleRaidGuildAttuneCommand(char* args);

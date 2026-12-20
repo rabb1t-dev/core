@@ -793,9 +793,10 @@ int32 SpellCaster::DealHeal(Unit* pVictim, uint32 addhealth, SpellEntry const* s
     if (IsPlayer() || pVictim->IsPlayer())
         pHealer->SendHealSpellLog(pVictim, spellProto->Id, addhealth, critical);
 
-    // Effective healing, as WarcraftLogs counts it; overheal is not recorded.
+    // Effective healing, as WarcraftLogs counts it, with the overheal alongside.
     if (CombatEventLog::On())
-        CombatEventLog::Heal(pHealer ? pHealer : this, pVictim, spellProto->Id, gain, critical, false);
+        CombatEventLog::Heal(pHealer ? pHealer : this, pVictim, spellProto->Id, gain, critical, false,
+                             int32(addhealth) - gain);
 
     return gain;
 }

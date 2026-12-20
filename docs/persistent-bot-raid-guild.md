@@ -1454,7 +1454,20 @@ below is not started.
 - Replace the fake food and drink spells 1131 and 1137 in `DrinkAndEat`
   ([src/game/PlayerBots/PartyBotAI.cpp](../src/game/PlayerBots/PartyBotAI.cpp) lines 185-234) with
   real item consumption for roster bots.
-- Resistance loadouts: a per-encounter gear set table plus a swap routine using
+- **Resistance sets: done (2026-12-19).** `GetResistGearWants()` in `DungeonTactics.cpp` lists the
+  bosses a set is worn for (Ragnaros: tanks to 255 fire from gear; Vaelastrasz: everyone, tanks 255
+  and others 100; Firemaw: tanks 200). The leader orders it: `.raidguild resist on [leader]` picks
+  the nearest living listed boss on the leader's map (or the map's first entry, since Ragnaros does
+  not exist until summoned) and tells every bot whose role it lists to dress; `.raidguild resist off`
+  sends everyone back. A bot applies the order when out of combat by rerunning the ordinary equip
+  optimiser on its own weights with that resistance worth 8 a point up to the target and nothing
+  beyond (`StatWeights::fire_res_cap`). Loot rolls need a piece that improves a set the bot would
+  wear ("better for its fire resistance set"). Logged as `[BotCombat] resistset ... dress|undress`.
+  `.raidguild rez [member]` revives every dead member of the group in place, at full health and mana;
+  typed in raid or party chat it works while dead.
+  `.raidguild give <from> <to> <entry | link | "item name">` moves a carried item between two characters, soulbound
+  included, for handing bots gear.
+- (Original plan) Resistance loadouts: a per-encounter gear set table plus a swap routine using
   `AutoUnequipItemFromSlot` and `EquipItem`. No equipment manager exists in vanilla, so this is
   built from scratch. The only resistance handling anywhere in the bot code is paladin auras and shaman
   totems, which the companion document's `677a9cc14` made deliberate but which are still buffs rather

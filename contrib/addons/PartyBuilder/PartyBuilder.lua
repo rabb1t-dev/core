@@ -326,7 +326,12 @@ end
 ----------------------------------------------------------------------------------------------------
 
 local picker = nil
-local PICKER_ROWS = 12
+
+-- A long list runs on into further columns rather than being cut off: a guild roster is 40-odd
+-- names, and the popup used to stop at twelve, so most of the guild could never be chosen.
+local PICKER_COLUMN_ROWS = 15
+local PICKER_ROW_HEIGHT = 17
+local PICKER_COLUMN_WIDTH = 182
 
 local function HidePicker()
     if picker then
@@ -334,9 +339,55 @@ local function HidePicker()
     end
 end
 
+local function PickerButton(n)
+    local button = picker.buttons[n]
+    if button then
+        return button
+    end
+
+    button = CreateFrame("Button", nil, picker)
+    button:SetWidth(PICKER_COLUMN_WIDTH - 8)
+    button:SetHeight(PICKER_ROW_HEIGHT)
+
+    local column = math.floor((n - 1) / PICKER_COLUMN_ROWS)
+    local row = math.mod(n - 1, PICKER_COLUMN_ROWS)
+    button:SetPoint("TOPLEFT", picker, "TOPLEFT",
+                    8 + column * PICKER_COLUMN_WIDTH, -(6 + row * PICKER_ROW_HEIGHT))
+
+    local highlight = button:CreateTexture(nil, "HIGHLIGHT")
+    highlight:SetAllPoints(button)
+    highlight:SetTexture(1, 1, 1, 0.15)
+
+    local label = button:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    label:SetPoint("LEFT", button, "LEFT", 2, 0)
+    label:SetJustifyH("LEFT")
+    button.label = label
+
+    -- Read the choice before closing the popup, not after.
+    --
+    -- Hiding it runs its OnHide, which clears every button's action so a stale one cannot fire
+    -- against a later menu. Calling HidePicker first therefore threw away the action on the
+    -- very button that had just been clicked, and the click did nothing at all - visibly so
+    -- when switching a slot from one class to another, which is a change with no other effect
+    -- to see.
+    button:SetScript("OnClick", function()
+        local action = this.action
+        local value = this.value
+
+        HidePicker()
+
+        if action then
+            action(value)
+        end
+    end)
+
+    button:Hide()
+    picker.buttons[n] = button
+    return button
+end
+
 local function BuildPicker()
     local frame = CreateFrame("Frame", "PartyBuilderPicker", UIParent)
-    frame:SetWidth(190)
     frame:SetFrameStrata("DIALOG")
     frame:SetBackdrop({
         bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
@@ -345,51 +396,15 @@ local function BuildPicker()
         insets = { left = 4, right = 4, top = 4, bottom = 4 },
     })
     frame:EnableMouse(true)
+    frame:SetClampedToScreen(true)
     frame:Hide()
 
     frame.buttons = {}
 
-    for n = 1, PICKER_ROWS do
-        local button = CreateFrame("Button", nil, frame)
-        button:SetWidth(174)
-        button:SetHeight(17)
-        button:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -(6 + (n - 1) * 17))
-
-        local highlight = button:CreateTexture(nil, "HIGHLIGHT")
-        highlight:SetAllPoints(button)
-        highlight:SetTexture(1, 1, 1, 0.15)
-
-        local label = button:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        label:SetPoint("LEFT", button, "LEFT", 2, 0)
-        label:SetJustifyH("LEFT")
-        button.label = label
-
-        -- Read the choice before closing the popup, not after.
-        --
-        -- Hiding it runs its OnHide, which clears every button's action so a stale one cannot fire
-        -- against a later menu. Calling HidePicker first therefore threw away the action on the
-        -- very button that had just been clicked, and the click did nothing at all - visibly so
-        -- when switching a slot from one class to another, which is a change with no other effect
-        -- to see.
-        button:SetScript("OnClick", function()
-            local action = this.action
-            local value = this.value
-
-            HidePicker()
-
-            if action then
-                action(value)
-            end
-        end)
-
-        button:Hide()
-        frame.buttons[n] = button
-    end
-
     -- Clicking anywhere else closes it, which is what a menu is expected to do and is otherwise a
     -- popup that has to be dismissed by choosing something.
     frame:SetScript("OnHide", function()
-        for n = 1, PICKER_ROWS do
+        for n = 1, table.getn(frame.buttons) do
             frame.buttons[n].action = nil
         end
     end)
@@ -404,25 +419,25 @@ local function ShowPicker(anchor, entries, action)
     end
 
     local count = table.getn(entries)
-    if count > PICKER_ROWS then
-        count = PICKER_ROWS
-    end
 
-    for n = 1, PICKER_ROWS do
-        local button = picker.buttons[n]
+    for n = 1, math.max(count, table.getn(picker.buttons)) do
         local entry = entries[n]
 
-        if n <= count and entry then
+        if entry then
+            local button = PickerButton(n)
             button.label:SetText(entry.text)
             button.value = entry.value
             button.action = action
             button:Show()
         else
-            button:Hide()
+            picker.buttons[n]:Hide()
         end
     end
 
-    picker:SetHeight(12 + count * 17)
+    local columns = math.max(1, math.ceil(count / PICKER_COLUMN_ROWS))
+    local rows = math.min(math.max(count, 1), PICKER_COLUMN_ROWS)
+    picker:SetWidth(8 + columns * PICKER_COLUMN_WIDTH)
+    picker:SetHeight(12 + rows * PICKER_ROW_HEIGHT)
     picker:ClearAllPoints()
     picker:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2)
     picker:Show()

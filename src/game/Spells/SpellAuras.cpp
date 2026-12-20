@@ -6023,7 +6023,7 @@ void Aura::PeriodicTick(SpellEntry const* sProto, AuraType auraType, uint32 data
             SpellPeriodicAuraLogInfo pInfo(this, pdamage, 0, 0, 0.0f);
             target->SendPeriodicAuraLog(&pInfo);
             if (CombatEventLog::On())
-                CombatEventLog::Heal(pCaster, target, GetId(), gain, false, true);
+                CombatEventLog::Heal(pCaster, target, GetId(), gain, false, true, int32(pdamage) - gain);
 
             // Set trigger flag
             uint32 procAttacker = PROC_FLAG_DEAL_HARMFUL_PERIODIC;

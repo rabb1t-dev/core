@@ -1374,6 +1374,27 @@ bool ChatHandler::HandlePartyBotAttackStartCommand(char* args)
         return false;
     }
 
+    // A boss whose adds are held and banished, not yet pulled: the raid's opening is planned
+    // instead -- banishes, tanks on their adds and the main tank on the boss, all at once.
+    if (Creature* pBoss = pTarget->ToCreature())
+    {
+        std::string refusal;
+        if (PartyBotAI::StartPackOpener(pGroup, pBoss, pPlayer, &refusal))
+        {
+            PSendSysMessage("Opening on %s: tanks and warlocks take their places, the main tank pulls the pack "
+                            "back to them, warlocks banish as it comes. Stay where you are.", pBoss->GetName());
+            return true;
+        }
+        // Refused for a reason that makes the pull unsafe: nobody attacks, rather than every bot
+        // running at the boss with no opener at all.
+        if (!refusal.empty())
+        {
+            SendSysMessage(refusal.c_str());
+            SetSentErrorMessage(true);
+            return false;
+        }
+    }
+
     for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
     {
         if (Player* pMember = itr->getSource())
