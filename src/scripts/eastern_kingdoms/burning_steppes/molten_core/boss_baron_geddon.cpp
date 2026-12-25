@@ -110,7 +110,16 @@ struct boss_baron_geddonAI : public ScriptedAI
         // Inferno damage increases with each tick. Nothing else is cast while it burns.
         if (m_bInferno)
         {
-            if (Tick >= 1000)
+            // Eight pulses at one to eight seconds, all of them inside the eight second aura that
+            // roots him. The tick used to restart from zero after each pulse, dropping whatever the
+            // update had run past the second, so the pulses drifted to about 1.08 seconds apart and
+            // the last one -- 5000 fire -- landed 0.6 seconds after the aura and its root were gone.
+            // He had walked nine and a half yards towards his victim by then and fired it from
+            // there, into the raid standing correctly outside where he had been: 25 dead in one
+            // tick. The remainder is now carried over, and if the aura still ends first the last
+            // pulse goes off on that update, from where he stood.
+            bool const auraGone = !m_creature->HasAura(SPELL_INFERNO);
+            if (Tick >= 1000 || (auraGone && InfCount == 7))
             {
                 int Damage = 0;
                 switch (InfCount)
@@ -138,7 +147,7 @@ struct boss_baron_geddonAI : public ScriptedAI
                 }
                 m_creature->CastCustomSpell(m_creature, 19698, Damage, {}, {}, true);
                 InfCount++;
-                Tick = 0;
+                Tick = Tick >= 1000 ? Tick - 1000 : 0;
             }
             Tick += diff;
             return;

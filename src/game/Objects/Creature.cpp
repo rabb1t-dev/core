@@ -2483,7 +2483,13 @@ bool Creature::IsVisibleInGridForPlayer(Player const* pl) const
         return false;
 
     // Live player (or with not release body see live creatures or death creatures with corpse disappearing time > 0
-    if (pl->IsAlive() || pl->GetDeathTimer() > 0)
+    //
+    // JUST_DIED as well: a player stays in it from the killing blow until its own next update
+    // runs KillPlayer, which is what sets the death timer. A creature that moved in between was
+    // judged by a viewer that read as a released ghost with no corpse, and sent out of range; a
+    // creature that does not move afterwards, Ragnaros on his rock, was never sent again, and
+    // stayed invisible to that player until the resurrection refreshed everything.
+    if (pl->IsAlive() || pl->GetDeathTimer() > 0 || pl->GetDeathState() == JUST_DIED)
         return (IsAlive() || m_corpseDecayTimer > 0 || (IsDeadByDefault() && m_deathState == CORPSE));
 
     // Dead player see live creatures near own corpse

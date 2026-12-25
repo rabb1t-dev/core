@@ -538,14 +538,95 @@ enum DungeonAddHold : uint8
     DT_ADD_HOLD_NONE   = 0,
     DT_ADD_HOLD_PILE   = 1,
     DT_ADD_HOLD_SPREAD = 2,
+    // A boss's adds that are never killed and must be kept off the boss (Golemagg's Core Ragers):
+    // tanks hold one each as for SPREAD, but walk it out of the boss's reach instead of piling it,
+    // and nobody banishes or damages it.
+    DT_ADD_HOLD_AWAY   = 3,
+    // A trash pack: the main tank keeps whatever the group is killing and every other tank, or a
+    // damage warrior carrying a shield, takes one of the rest and keeps it there. Nobody else.
+    DT_ADD_HOLD_TANKS  = 4,
 };
 DungeonAddHold GetAddHoldStyle(uint32 mapId, uint32 creatureEntry);
 // The boss a SPREAD pack belongs to, which the main tank holds while others take the adds (Garr).
 uint32 GetAddHoldBoss(uint32 mapId, uint32 creatureEntry);
+// The boss whose adds all die before it, held or not: an attack order on that boss gives way to
+// them while one is up (Sulfuron's Flamewaker Priests, which heal him). 0 for anything else.
+uint32 GetKillFirstAddBoss(uint32 mapId, uint32 creatureEntry);
+// The add an instance keeps polymorphed, all but one of them at a time: mages hold the rest while
+// the group kills the lowest guid alive (Majordomo's Flamewaker Healers). 0 for none.
+uint32 GetSheepAddEntry(uint32 mapId);
+// Which of a boss's fixed summons this is, from where it was summoned: 0 to count-1, or -1.
+int GetAddSpawnIndex(uint32 mapId, uint32 creatureEntry, float summonX, float summonY, uint32* pCount);
+// A fixed spot a holder keeps this add on, by its summon point (Majordomo's Elites).
+bool GetAddHoldSpot(uint32 mapId, uint32 creatureEntry, float summonX, float summonY, float& x, float& y, float& z);
+// Ground a tank keeps the creature it holds out of, because the casters cannot see into it
+// (Majordomo's coal pit). False for none.
+bool GetHoldKeepOut(uint32 mapId, uint32 creatureEntry, float& x, float& y, float& radius);
+// For an AWAY add: how far from its boss it is held (outside) and how far it may go (inside).
+bool GetAddHoldAwayBand(uint32 mapId, uint32 creatureEntry, float& clear, float& keepWithin);
 
 // The radius of the burst a creature lets off as it dies, or 0. Everyone but its holder steps out
 // of it as it nears death.
 float GetDeathBurstRadius(uint32 mapId, uint32 creatureEntry);
+
+// An aura a boss puts on itself that hurts everyone within a radius of it for as long as it lasts,
+// and how far that radius reaches from the boss's centre. Everyone inside walks out and waits
+// there until it is gone, the tank included. Baron Geddon's Inferno and Armageddon.
+struct DungeonPulseAura
+{
+    uint32 spellId;
+    float radius;
+};
+std::vector<DungeonPulseAura> const& GetBossPulseAuras(uint32 mapId);
+
+// A spread aura whose carrier walks out of the raid rather than waiting for the raid to step away
+// from it, unless the carrier is holding an enemy. Baron Geddon's Living Bomb.
+bool IsRunOutAura(uint32 mapId, uint32 spellId);
+// A boss whose own area spell goes off round it on a timer for the whole fight, with no aura to
+// see it by: ranged and healers keep outside the radius (centre to centre), melee and tanks do not.
+struct DungeonBossRing { uint32 creatureEntry; float radius; };
+std::vector<DungeonBossRing> const& GetBossRings(uint32 mapId);
+// A boss that wipes its own threat list mid-fight. Nobody but a tank adds threat to it until a
+// tank holds it again.
+bool HoldsForTankAfterThreatWipe(uint32 mapId, uint32 creatureEntry);
+
+// A boss that never moves, fought from a fixed plan: where each bot stands, by role, measured on
+// the floor of the room. Ragnaros is the case. He is rooted in his pool, knocks everyone within
+// eighteen yards of his centre away with Wrath of Ragnaros, reaches twenty two and a half with his
+// own melee, throws everyone within twenty yards of a random mana user twenty three yards with
+// Intense Heat, and erupts Lava Bursts at nine fixed points. Each of those is a fact about one
+// patch of floor, and the plan is the answer to all of them at once.
+struct DungeonFormationSpot { float x, y, z; };
+struct DungeonBossFormation
+{
+    uint32 mapId;
+    uint32 bossEntry;
+    char const* name;                   // what .raidguild start takes
+    float bossX, bossY, bossZ;          // where the boss stands, for when he is not there yet
+    float meleeRadius;                  // centre to centre, where melee stand
+    float meleeMinRadius;               // walk out when closer than this
+    float meleeMaxRadius;               // walk in when further than this
+    float meleeWaitRadius;              // before the fight, outside his aggro radius
+    std::vector<float> meleeAngles;     // degrees, main tank first, then the other tanks, then melee
+    std::vector<DungeonFormationSpot> healerSpots;
+    std::vector<DungeonFormationSpot> rangedSpots;
+    float repullClearRadius;            // out of combat and attackable: every path stays this far out
+    std::vector<DungeonFormationSpot> stagingSpots; // where the raid waits for the re-pull
+    DungeonFormationSpot tankTotemSpot;             // the main tank's party shaman: totems reach him
+    std::vector<DungeonFormationSpot> waypoints;    // lava-free ground to route through
+    std::vector<float> rearAngles;                  // degrees, melee damage dealers: behind him
+};
+DungeonBossFormation const* GetBossFormation(uint32 mapId, uint32 bossEntry);
+DungeonBossFormation const* FindBossFormationByName(char const* name);
+// A buff a boss puts on itself that a shaman should Purge whenever it is up.
+bool IsPurgeableBossBuff(uint32 mapId, uint32 spellId);
+// A curse a melee bot should walk out to a decurser for, when none is in reach of it.
+bool IsSeekDecurseAura(uint32 mapId, uint32 spellId);
+
+// Bosses that must not be standing near this one when it is pulled, and how far is near. Baron
+// Geddon patrols past Shazzrah and Golemagg, and a raid that gathers on Geddon beside either of
+// them pulls both.
+float GetPullClearance(uint32 mapId, uint32 creatureEntry, std::vector<uint32>& keepClearOf);
 
 // Roles a resistance set is wanted for. The tactics header stays free of the bot headers, so these
 // are its own bits rather than CombatBotRoles.

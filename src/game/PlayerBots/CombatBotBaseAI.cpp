@@ -2534,7 +2534,12 @@ bool CombatBotBaseAI::FindAndHealInjuredAlly(float selfHealPercent, float groupH
 template <class T>
 SpellEntry const* CombatBotBaseAI::SelectMostEfficientHealingSpell(Unit const* pTarget, std::set<SpellEntry const*, T>& spellList) const
 {
-    return SelectMostEfficientHealingSpell(pTarget, pTarget->GetMaxHealth() - pTarget->GetHealth(), spellList);
+    // Sized against the hole that will be left once the heals already in flight land. Matching
+    // the raw deficit meant every healer reaching the same target sized its spell to the whole
+    // hole: Majordomo, fight 59, put 47 Greater Heals out at 61 percent overheal, about one point
+    // of healing per point of mana, which emptied the priests in a hundred seconds.
+    int32 const missing = int32(pTarget->GetMaxHealth() - pTarget->GetHealth()) - GetIncomingHeals(pTarget);
+    return SelectMostEfficientHealingSpell(pTarget, std::max(missing, 1), spellList);
 }
 
 static constexpr float CB_GREATER_HEAL_ABOVE_PCT = 70.0f;
@@ -2901,7 +2906,21 @@ bool CombatBotBaseAI::HealInjuredTargetDirect(Unit* pTarget)
     // priest taking three hundred and twenty seven a swing was logged answering with Greater Heal
     // at thirty four percent health -- a three second cast, against something killing it in two --
     // and died partway through it. Flash Heal was available the whole time.
-    if (pTarget->GetHealthPercent() <= CB_HEAL_EMERGENCY_PERCENT)
+    //
+    // And by the size of what is hitting it, not only by percent. Baron Geddon hits a plate tank
+    // for 1100 to 2900 a swing; Grav went from 98 to 50 percent on one swing, and five healers
+    // answered at fifty percent -- above the emergency line -- with Greater Heal, all landing after
+    // the next two swings had killed him. Two swings from dead is an emergency at any percent.
+    // Each attacker's average swing net of the target's armor: the raw weapon figure is nearly
+    // twice what lands on plate, and against it a tank at eighty five percent read as two swings
+    // from dead.
+    int32 swing = 0;
+    for (Unit const* pAttacker : pTarget->GetAttackers())
+        if (pAttacker->CanReachWithMeleeAutoAttack(pTarget))
+            swing += int32(pAttacker->CalcArmorReducedDamage(pTarget, uint32(
+                (pAttacker->GetFloatValue(UNIT_FIELD_MINDAMAGE) + pAttacker->GetFloatValue(UNIT_FIELD_MAXDAMAGE)) / 2)));
+    bool const twoSwingsFromDead = swing > 0 && int32(pTarget->GetHealth()) <= 2 * swing;
+    if (pTarget->GetHealthPercent() <= CB_HEAL_EMERGENCY_PERCENT || twoSwingsFromDead)
     {
         if (SpellEntry const* pFastHeal = SelectFastestHealingSpell(pTarget, m_spellListDirectHeal))
         {
@@ -2929,7 +2948,7 @@ SpellEntry const* CombatBotBaseAI::SelectFastestHealingSpell(Unit const* pTarget
     SpellEntry const* pFastest = nullptr;
     uint32 fastestCast = UINT32_MAX;
 
-    int32 const missingHealth = int32(pTarget->GetMaxHealth() - pTarget->GetHealth());
+    int32 const missingHealth = std::max(int32(pTarget->GetMaxHealth() - pTarget->GetHealth()) - GetIncomingHeals(pTarget), 1);
     int32 const floor = missingHealth / 4;
 
     int32 fastestDiff = INT32_MAX;
@@ -3200,9 +3219,17 @@ Unit* CombatBotBaseAI::SelectHealTarget(float selfHealPercent, float groupHealPe
                                       ? std::min(groupHealPercent, healPercent + CB_HEAL_TANK_CEILING_BONUS)
                                       : healPercent;
 
-            if (IsValidHealTarget(pMember, targetPercent))
+            // Judged on where the member will be once the heals already on their way land, not
+            // where it is now. On raw health every healer in a raid picks the same lowest bar in
+            // the same tick and the second through fifth heal on it are overheal; and a member at
+            // forty percent with a Greater Heal landing on it read as an emergency to the whole
+            // raid, which kept every priest off Prayer of Healing for the entire Majordomo fight.
+            float const effectivePercent = 100.0f *
+                float(pMember->GetHealth() + GetIncomingHeals(pMember)) / float(pMember->GetMaxHealth());
+
+            if (effectivePercent < targetPercent && IsValidHealTarget(pMember, 101.0f))
             {
-                float const score = pMember->GetHealthPercent() - (isTank ? CB_HEAL_TANK_PRIORITY_BONUS : 0.0f);
+                float const score = effectivePercent - (isTank ? CB_HEAL_TANK_PRIORITY_BONUS : 0.0f);
                 if (score < bestScore)
                 {
                     bestScore = score;
@@ -3557,6 +3584,9 @@ bool CombatBotBaseAI::IsFreeablyDominatedPlayer(Unit const* pUnit)
 bool CombatBotBaseAI::IsProtectedByCrowdControl(Unit const* pTarget) const
 {
     if (!pTarget->HasBreakableByDamageCrowdControlAura() && !IsHeldByTactics(pTarget))
+        return false;
+
+    if (IsControlMeantToBreak(pTarget))
         return false;
 
     std::list<Unit*> enemies;
@@ -4053,6 +4083,39 @@ bool CombatBotBaseAI::IsWorthDispelling(Unit const* pTarget, SpellEntry const* p
         if (left >= 0 && left < CB_DISPEL_MIN_REMAINING_MS)
             continue;
 
+        // A mana burn on a body with no mana does nothing (Geddon's Ignite Mana lands on every
+        // warrior and rogue in forty five yards). A dispel spent there is one not spent on a healer
+        // being drained four hundred every three seconds.
+        if (pTarget->GetPowerType() != POWER_MANA)
+        {
+            bool burnOnly = false;
+            for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                if (pProto->EffectApplyAuraName[i] == SPELL_AURA_POWER_BURN_MANA)
+                    burnOnly = true;
+            for (uint8 i = 0; i < MAX_EFFECT_INDEX && burnOnly; ++i)
+                if (pProto->EffectApplyAuraName[i] != 0 && pProto->EffectApplyAuraName[i] != SPELL_AURA_POWER_BURN_MANA)
+                    burnOnly = false;
+            if (burnOnly)
+                continue;
+        }
+
+        // A movement slow and nothing else is never worth it, a boss's included. Garr's Magma
+        // Shackles is one, recast over everyone near him for the whole fight: on 2026-12-24 the
+        // five priests cast Dispel Magic 164 times in the first two minutes, 172 Shackles removed,
+        // twenty thousand mana and two fifths of their casting time, against more Dispels than
+        // heals. Every healer was empty by the hundredth second and the raid wiped on it.
+        {
+            bool slowOnly = false;
+            for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                if (pProto->EffectApplyAuraName[i] == SPELL_AURA_MOD_DECREASE_SPEED)
+                    slowOnly = true;
+            for (uint8 i = 0; i < MAX_EFFECT_INDEX && slowOnly; ++i)
+                if (pProto->EffectApplyAuraName[i] != 0 && pProto->EffectApplyAuraName[i] != SPELL_AURA_MOD_DECREASE_SPEED)
+                    slowOnly = false;
+            if (slowOnly)
+                continue;
+        }
+
         // Anything a boss puts on the raid that can be dispelled is meant to be. The list below is
         // of aura kinds, and boss debuffs keep falling outside it: Lucifron's Curse doubles every
         // spell's cost, Shazzrah's Curse raises the magic damage taken, Garr's Magma Shackles is a
@@ -4102,6 +4165,10 @@ bool CombatBotBaseAI::IsWorthDispelling(Unit const* pTarget, SpellEntry const* p
                 case SPELL_AURA_MOD_POWER_COST_SCHOOL:
                 // More magic damage taken: Shazzrah's Curse.
                 case SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN:
+                // Mana burned and dealt as damage: Baron Geddon's Ignite Mana, 400 every three
+                // seconds for five minutes on everyone within forty five yards of him, which is
+                // the healers' mana gone before the fight is.
+                case SPELL_AURA_POWER_BURN_MANA:
                     return true;
                 default:
                     break;
@@ -4136,6 +4203,9 @@ Player* CombatBotBaseAI::SelectDispelTarget(SpellEntry const* pSpellEntry) const
     Group* pGroup = me->GetGroup();
     if (pGroup)
     {
+        float urgencyRadius = 0.0f;
+        Unit const* pUrgency = GetDispelUrgencyCentre(urgencyRadius);
+
         time_t const now = time(nullptr);
         uint32 const nowMs = WorldTimer::getMSTime();
         Player* pBest = nullptr;
@@ -4178,7 +4248,9 @@ Player* CombatBotBaseAI::SelectDispelTarget(SpellEntry const* pSpellEntry) const
                     if (s_dispelClaims.count(pMember->GetObjectGuid()))
                         continue;
 
-                    uint32 const priority = DispelPriority(GetEffectiveRole(pMember));
+                    uint32 const priority =
+                        (pUrgency && pMember->GetDistance(pUrgency, SizeFactor::None) < urgencyRadius)
+                        ? 0 : DispelPriority(GetEffectiveRole(pMember)) + 1;
                     if (!pBest || priority < bestPriority)
                     {
                         pBest = pMember;
@@ -4199,6 +4271,23 @@ Player* CombatBotBaseAI::SelectDispelTarget(SpellEntry const* pSpellEntry) const
     }
 
     return nullptr;
+}
+
+// SelectDispelTarget claims its answer before the caller has tried to cast at it: the member is
+// off limits to every dispeller for two seconds and to this one for eight. A cast that then does
+// not go out -- the global cooldown still running after the last Frostbolt, the member stepped out
+// of range, a spell already in flight -- spent both claims on nothing, and in a raid where a boss
+// curses forty people at once that is most of the dispels. On Gehennas a quarter of the curses
+// were still on after ten seconds with eleven mages in the raid.
+void CombatBotBaseAI::ReleaseDispelClaim(Player const* pTarget) const
+{
+    if (!pTarget)
+        return;
+
+    m_lastDispel.erase(pTarget->GetObjectGuid());
+
+    std::lock_guard<std::mutex> claimGuard(s_dispelClaimLock);
+    s_dispelClaims.erase(pTarget->GetObjectGuid());
 }
 
 // SelectDispelTarget asks for a helpful target, which a charmed member is not, so the one dispel
@@ -6095,6 +6184,13 @@ bool CombatBotBaseAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* p
     if (pTarget != me && pTarget->IsImmuneToSpell(pSpellEntry, false))
         return RefuseCast(pSpellEntry, "immune");
 
+    // Nor into a reflection. Majordomo puts Magic Reflection (20619, SPELL_AURA_REFLECT_SPELLS 50)
+    // on all eight of his adds for ten seconds every thirty, and a Frostbolt or Shadow Bolt sent
+    // into it comes back on the caster half the time. Melee, Shoot and heals are unaffected.
+    if (pTarget != me && pTarget->GetTotalAuraModifier(SPELL_AURA_REFLECT_SPELLS) >= 25 &&
+        pSpellEntry->IsReflectableSpell(me, pTarget))
+        return RefuseCast(pSpellEntry, "reflect");
+
     if (pSpellEntry->TargetAuraState &&
        !pTarget->HasAuraState(AuraState(pSpellEntry->TargetAuraState)))
         return RefuseCast(pSpellEntry, "targetstate");
@@ -7051,6 +7147,19 @@ static char const* GetReasonToSell(Player* pPlayer, CombatBotRoles role, ItemPro
     if (pProto->Quality >= ITEM_QUALITY_LEGENDARY)
         return nullptr;
 
+    // A profession's tool (Mining Pick, Blacksmith Hammer, Skinning Knife) is a weapon to the item
+    // table and worthless to the evaluator, but a spell the member knows cannot be cast without
+    // it. Ragnar sold both of his the moment he logged in.
+    for (auto const& kv : pPlayer->GetSpellMap())
+    {
+        if (kv.second.state == PLAYERSPELL_REMOVED)
+            continue;
+        if (SpellEntry const* pSpell = sSpellMgr.GetSpellEntry(kv.first))
+            for (uint32 totem : pSpell->Totem)
+                if (totem == pProto->ItemId)
+                    return nullptr;
+    }
+
     // Worth keeping until the level comes, which for a roster member it will.
     InventoryResult const usable = pPlayer->CanUseItem(pProto);
     if (usable == EQUIP_ERR_CANT_EQUIP_LEVEL_I)
@@ -7238,6 +7347,13 @@ void CombatBotBaseAI::EquipOrUseNewItem()
                     // Asked of CanEquipItem rather than FindEquipSlot, which only answers
                     // where a thing of that shape goes. Unique-equipped, class and level
                     // restrictions were all being walked past on the way to EquipItem.
+                    // Something this bot made at the anvil is for someone else. Worn, a bind on
+                    // equip piece would bind to the crafter and never reach the tank it was
+                    // made for (Ragnar is a tank, and his fire resistance wants the helm too).
+                    if (!pItem->IsSoulBound() && pItem->GetProto()->Bonding == BIND_WHEN_EQUIPPED &&
+                        pItem->GetGuidValue(ITEM_FIELD_CREATOR) == me->GetObjectGuid())
+                        break;
+
                     uint16 dest = 0;
                     if (me->CanEquipItem(NULL_SLOT, dest, pItem, true) != EQUIP_ERR_OK)
                         break;
@@ -8141,7 +8257,48 @@ bool CombatBotBaseAI::IsAheadOfTankOnPull(Unit const* pVictim) const
     if (!pTank || pTank == me || !pTank->IsAlive() || pTank->GetMapId() != me->GetMapId())
         return false;
 
-    return me->GetDistance(pVictim) < pTank->GetDistance(pVictim) + CB_TANK_LEAD_MARGIN;
+    if (me->GetDistance(pVictim) < pTank->GetDistance(pVictim) + CB_TANK_LEAD_MARGIN)
+        return true;
+
+    // The rest of its pack as well, not only the one the order named. On 2026-12-23 Plix and Grav
+    // walked at a Lava Elemental from the same side, Plix 22.0 yards out and Grav 21.8, and the
+    // Flameguard beside it, nearer to the mage, took her as the pull: the whole pack landed on a
+    // cloth wearer with the tank still walking, and Grav never had a mob for the next seven
+    // seconds. A bot nearer than the tank to any unpulled mob within a pack's width of the target
+    // waits. And one that is not melee, which has no reason to close inside a mob's aggro radius
+    // before the tank has the pack, keeps out of every one of them while the target is unpulled.
+    static float const CB_TANK_LEAD_PACK_RADIUS = 15.0f;
+    static float const CB_TANK_LEAD_AGGRO_MARGIN = 4.0f;
+    bool const melee = m_role == ROLE_MELEE_DPS;
+    std::list<Unit*> pack;
+    me->GetEnemyListInRadiusAround(pVictim, CB_TANK_LEAD_PACK_RADIUS, pack);
+    for (Unit* pUnit : pack)
+    {
+        Creature const* pMate = pUnit ? pUnit->ToCreature() : nullptr;
+        if (!pMate || pMate == pVictim || !me->IsUnengagedPullCandidate(pMate))
+            continue;
+        if (me->GetDistance(pMate) < pTank->GetDistance(pMate) + CB_TANK_LEAD_MARGIN)
+            return true;
+    }
+    if (!melee)
+    {
+        // The target itself by hand: it is this bot's victim, which the shared check skips.
+        if (Creature const* pTarget = pVictim->ToCreature())
+        {
+            float const aggro = pTarget->GetAttackDistance(me);
+            if (aggro > 0.0f && pTarget->GetDistance(me) < aggro + CB_TANK_LEAD_AGGRO_MARGIN)
+                return true;
+        }
+        for (Unit* pUnit : pack)
+        {
+            Creature const* pMate = pUnit ? pUnit->ToCreature() : nullptr;
+            if (pMate && pMate != pVictim &&
+                me->WouldPositionAggroCreature(pMate, me->GetPositionX(), me->GetPositionY(),
+                                               me->GetPositionZ(), CB_TANK_LEAD_AGGRO_MARGIN))
+                return true;
+        }
+    }
+    return false;
 }
 
 void CombatBotBaseAI::BeginChasing(Unit* pVictim) const
@@ -8228,7 +8385,11 @@ void CombatBotBaseAI::BeginChasing(Unit* pVictim) const
                 // Waiting means standing, not trailing the leader off somewhere while the tank
                 // walks in: a rogue that followed a mage backing out of a pull ended up further
                 // from the fight than where it started.
-                if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
+                // A chase already running too: the refusal above stops the next one starting, and
+                // on 2026-12-23 Plix's chase carried her from 26 yards to 22 while every tick
+                // logged her waiting.
+                MovementGeneratorType const moving = me->GetMotionMaster()->GetCurrentMovementGeneratorType();
+                if (moving == FOLLOW_MOTION_TYPE || moving == CHASE_MOTION_TYPE)
                 {
                     me->GetMotionMaster()->MoveIdle();
                     me->StopMoving();
@@ -9273,7 +9434,9 @@ SpellEntry const* CombatBotBaseAI::SelectTotemForSlot(TotemSlot slot, bool utili
             // A healer party drinks from Healing Stream less than it needs the mana, but the
             // totem the party is for is the one on the healers. Mana Spring still follows, so a
             // second shaman in the same party lays that instead of a second stream.
-            if (healerParty)
+            // Not in a raid: a raid fight outlasts the healers' mana, and there the mana is worth
+            // more than the trickle of healing.
+            if (healerParty && !(me->GetGroup() && me->GetGroup()->isRaidGroup()))
                 consider(m_totems.pHealingStream);
             if (audience.manaUsers || audience.selfWantsMana)
                 consider(m_totems.pManaSpring);

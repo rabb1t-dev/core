@@ -186,6 +186,12 @@ public:
 
     bool IsInOpeningRamp(Unit const* pTarget) const;
     void HoldOpeningSwings(Unit const* pTarget);
+    // A boss that wiped its own threat (Gate of Shazzrah) and is not yet back on a tank with
+    // threat of its own. Everybody else adds nothing to it until then, swings included.
+    bool IsWaitingForTankAfterWipe(Unit const* pTarget) const;
+    void HoldSwingsForTank(Unit const* pTarget);
+    mutable ObjectGuid m_wipeHoldGuid;
+    mutable uint32 m_wipeHoldSinceMs = 0;
     float GetThreatPullRatio(Unit const* pTarget) const;
     Player* GetThreatReferencePlayer(Unit const* pTarget) const;
     float GetThreatHeadroom(Unit const* pTarget) const;
@@ -217,6 +223,8 @@ public:
     // one dungeon.
     void RefreshDungeonTactics();
     float GetTacticalStandoff(Unit const* pTarget) const final;
+    Unit* GetDispelUrgencyCentre(float& radius) const final;
+    bool PurgeBossBuff();
     float GetMeleeChaseAngle(Unit const* pVictim) const override;
     bool MeleeFallsBackToFront(Unit const* pVictim) const override;
     bool WouldLeaveHeldGround(float x, float y, float z) const final;
@@ -292,12 +300,19 @@ public:
     bool StepClearOfDyingBurst();
     Creature* GetPackBossHold() const;
     bool HoldPackBoss();
+    bool CoverPackBoss();
+    bool KeepHeldOutOfZone();
+    bool WandIntoReflection();
+    time_t m_lastPackCoverLog = 0;
+    ObjectGuid m_packCoverArmed;
     bool BanishPackAdds();
     bool RefreshPackBanish();
     bool GetOpenerPlace(Creature const* pBoss, float& x, float& y, float& z) const;
     bool IsHeldPackAdd(Creature const* pAdd) const;
     ObjectGuid m_banishPackGuid;
     ObjectGuid m_banishReleasedGuid;
+    // Since when the only adds left are banished ones waiting for the raid to be ready.
+    uint32 m_banishReleaseWaitMs = 0;
     uint32 m_banishCastMs = 0;
     uint32 m_banishWalkMs = 0;
     // The pack opener: see StartPackOpener.
@@ -317,6 +332,7 @@ public:
     Player* GetAssignedHolder() const;
     bool HealAssignedHolder();
     bool ShieldBanishKeeper();
+    bool ShieldBombCarrier();
     void AssignOpenerAdds(Creature* pBoss);
     enum PackOpenerJob : uint8 { OPENER_NONE, OPENER_PULL, OPENER_TANK, OPENER_BANISH };
     ObjectGuid m_openerBoss;
@@ -394,7 +410,51 @@ public:
     float SpreadRadiusCarriedBy(Unit const* pUnit) const;
     // Step clear of an ally carrying one. True while the step is under way.
     bool SpreadFromMarkedAlly();
+    // The circle others are stepping out of right now round this ally, or zero.
+    float ActiveSpreadRadius(Player const* pAlly) const;
+    // A melee bot's victim stands inside such a circle (a tank carrying Living Bomb).
+    bool IsVictimInCarrierCircle(Unit const* pVictim) const;
     uint32 m_spreadSince = 0;
+
+    // Out of a boss's self-centred pulse (Geddon's Inferno and Armageddon) and kept out until it
+    // ends. True while walking or waiting outside it.
+    bool EscapeBossPulse();
+    Unit* FindPulsingBoss(float& radius, bool* pIsRing = nullptr) const;
+    bool IsPulsingOrLingering(Unit const* pUnit) const;
+    // Ranged and healers spread round a ring boss rather than standing in one clump.
+    bool SpreadOnRing(Unit const* pBoss, float clear);
+    uint32 m_ringSpreadMs = 0;
+    // A melee bot carrying a curse no decurser can reach walks out to one.
+    bool SeekDecurse();
+    uint32 m_seekDecurseSinceMs = 0;
+    // Instead of following someone who stands inside a pulsing boss's circle: the edge of it on
+    // this bot's side, or stay put there. True when it took the place of the follow.
+    bool ApproachPulseEdgeInstead(Unit const* pTarget, bool* pMoved = nullptr);
+    mutable uint32 m_pulseCacheMs = 0;
+    mutable ObjectGuid m_pulseCacheGuid;
+    mutable float m_pulseCacheRadius = 0.0f;
+    mutable bool m_pulseCacheIsRing = false;
+    // The last boss seen with a pulse aura, for the linger after the aura drops.
+    mutable ObjectGuid m_pulseSeenGuid;
+    mutable uint32 m_pulseSeenMs = 0;
+    mutable float m_pulseSeenRadius = 0.0f;
+    uint32 m_pulseEscapeSince = 0;
+    ObjectGuid m_pulseHomeBoss;
+    float m_pulseHomeX = 0.0f, m_pulseHomeY = 0.0f, m_pulseHomeZ = 0.0f;
+    time_t m_lastPulseLog = 0;
+
+    // The carrier of a run-out aura (Geddon's Living Bomb) walking clear of the raid. True while
+    // walking or standing clear.
+    bool CarryBombAway();
+    bool m_bombSpotValid = false;
+    float m_bombX = 0.0f, m_bombY = 0.0f, m_bombZ = 0.0f;
+    uint32 m_bombWalkMs = 0;
+    time_t m_lastBombLog = 0;
+    // Whether this unit is what some creature in a fight is hitting, so it cannot walk off without
+    // taking the creature with it.
+    static bool IsHoldingAnEnemy(Unit const* pUnit);
+    // Refuses an attack order on a boss that is standing too near another boss nobody is fighting.
+    static bool IsPullTooCloseToAnotherBoss(Creature const* pBoss, std::string* pWhy);
 
     // Get out of the front of a creature whose tactics give it a frontal cone, unless this bot is
     // the one it is facing on purpose. True while the walk is under way.
@@ -438,6 +498,89 @@ public:
     // Phase 3: whelps loose on healers and casters. Two mages AoE them, the nearest damage
     // dealers peel the rest. True when the tick was spent on it.
     bool OnyxiaHandleLooseWhelps(OnyxiaPlan const& plan, Creature* ony, OnyxiaPhase phase, bool& bail);
+
+    // A boss fought from a fixed plan (DungeonBossFormation): Ragnaros. Ordered by
+    // .raidguild start, or taken up by itself once the boss is in the room. True while this bot is
+    // walking to its spot; standing on it the tick falls through and the bot fights.
+    // An order, or "off" (nullptr), which also keeps the bot off the automatic plan until the
+    // next order: without that, "off" in his room changed nothing at all.
+    void SetFormationOrder(DungeonBossFormation const* pFormation) { m_formationOrder = pFormation; m_formationOff = !pFormation; m_formationSawFight = false; }
+    DungeonBossFormation const* GetFormationOrder() const { return m_formationOrder; }
+    Creature* FindFormationBoss(DungeonBossFormation const*& pFormation) const;
+    bool FormationSpotFor(DungeonBossFormation const& f, Creature const* pBoss, bool waiting,
+                          float& x, float& y, float& z, uint32& slot, char const*& kind) const;
+    void RefreshFormationPin();
+    bool UpdateFormationFight();
+    bool FormationWalkTo(DungeonBossFormation const& f, float x, float y, float z, char const* why);
+    bool FormationPlanRoute(DungeonBossFormation const& f, float tx, float ty, float tz, float clear,
+                            std::vector<DungeonFormationSpot>& route);
+    bool FormationFollowRoute(char const* why);
+    std::vector<DungeonFormationSpot> m_formationRoute;
+    size_t m_formationRouteNext = 0;
+    float m_formationRouteTX = 0.0f, m_formationRouteTY = 0.0f;
+    uint32 m_formationRouteFailMs = 0;
+    uint32 m_formationHoldLogMs = 0;
+    bool FormationRepullStand(DungeonBossFormation const& f, Creature const* pBoss, uint32 slot,
+                              float spotX, float spotY, float spotZ);
+    Player* FormationActingTank() const;
+    bool IsGroupOrderedOnto(Unit const* pUnit) const;
+    float m_formationRepullX = 0.0f, m_formationRepullY = 0.0f, m_formationRepullZ = 0.0f;
+    bool m_formationRepullSet = false;
+    uint32 m_formationRepullMs = 0;
+    DungeonBossFormation const* m_formationOrder = nullptr;
+    bool m_formationPinned = false;
+    uint32 m_formationLogMs = 0;
+    uint32 m_formationWalkMs = 0;
+    mutable ObjectGuid m_formationBossGuid;
+    mutable uint32 m_formationScanMs = 0;
+    mutable bool m_formationSawFight = false;
+    bool m_formationOff = false;
+    mutable uint32 m_formationSonsMs = 0;
+    mutable bool m_formationSons = false;
+
+    // Professions (PartyBotOnyxia.cpp): a miner who mines the deposits the leader walks past, a
+    // smith who smelts and crafts at the Black Forge and Anvil, and trades that hand over what
+    // was made. Driven by .raidguild gather / craft / buy / offer.
+public:
+    void SetGather(bool on) { m_gather = on; m_gatherNode.Clear(); m_gatherSkipped.clear(); }
+    bool IsGatherOn() const { return m_gather; }
+    // Queue casts of a recipe this bot knows; 0 means as many as the reagents allow. Returns the
+    // count queued, 0 with why filled in when it cannot be.
+    uint32 QueueCraft(uint32 spellId, uint32 count, std::string& why);
+    void QueueTradeOffer(uint32 itemEntry, uint32 count) { m_tradeOffers.push_back({ itemEntry, count }); }
+    std::vector<std::pair<uint32, uint32>> const& GetTradeOffers() const { return m_tradeOffers; }
+    // Walk to the vendor, buy the item and, for plans, learn the recipe they teach.
+    bool QueueBuy(Creature const* pVendor, uint32 itemEntry, std::string& why);
+    void SetProfessionReporter(ObjectGuid guid) { m_profReportTo = guid; }
+private:
+    bool UpdateProfessionWork();
+    bool UpdateCrafting();
+    bool UpdateGathering();
+    bool UpdateBuying();
+    // True while walking to within range of the object; false once there. Gives up (and sets
+    // failed) after twenty seconds without arriving.
+    bool ProfessionWalkTo(WorldObject const* pObject, float range, bool& failed);
+    uint32 m_buyItem = 0;
+    ObjectGuid m_buyVendor;
+    void UpdateTradeOffer();
+    void ProfessionReport(char const* fmt, ...) const;
+    bool m_profBusy = false;
+    ObjectGuid m_profReportTo;
+    bool m_gather = false;
+    ObjectGuid m_gatherNode;
+    uint32 m_gatherNodeSinceMs = 0;
+    uint32 m_gatherScanMs = 0;
+    uint32 m_gatherMined = 0;
+    std::vector<ObjectGuid> m_gatherSkipped;
+    uint32 m_craftSpell = 0;
+    uint32 m_craftLeft = 0;
+    uint32 m_craftDone = 0;
+    uint32 m_craftWalkSinceMs = 0;
+    ObjectGuid m_profWalkTarget;
+    std::vector<std::pair<uint32, uint32>> m_tradeOffers;
+    ObjectGuid m_tradeOfferedWith;
+    uint32 m_tradeSeenMs = 0;
+public:
     // The tunnel trash.
     bool HoldForWarderNova();
     bool PullWarderClearOfGroup();
@@ -445,6 +588,22 @@ public:
     // Keep a spare one of a creature the instance names out of the fight. See spareControlClass.
     // True on a tick spent casting or closing for it.
     bool HoldSpareUnderControl();
+    // Majordomo's Healers: all but the kill target polymorphed, one mage each (GetSheepAddEntry).
+    void UpdateSheepPlan() const;
+    bool IsSheepHold(Unit const* pTarget) const;
+    bool IsSheepKillTarget(Unit const* pTarget) const;
+    // The next Healer is still under the sheep its mage put on it while it waited; the group
+    // breaks it rather than leaving it the seven seconds the Polymorph has left.
+    bool IsControlMeantToBreak(Unit const* pTarget) const override { return IsSheepKillTarget(pTarget); }
+    bool HoldSheepAdd();
+    mutable uint32 m_sheepCheckedMs = 0;
+    mutable ObjectGuid m_sheepKillGuid;
+    mutable std::vector<ObjectGuid> m_sheepHeld;
+    mutable ObjectGuid m_sheepMine;
+    mutable ObjectGuid m_sheepMinePrimary;
+    mutable bool m_sheepMineBackup = false;
+    uint32 m_sheepLooseSinceMs = 0;
+    time_t m_lastSheepLog = 0;
     Creature* SelectSpareToControl(SpellEntry const* pControl, char const** pWhy = nullptr) const;
     Player* GetSpareOffTank() const;
     Creature* GetLooseSpareHold() const;
@@ -587,6 +746,16 @@ public:
     // Take a pet out of the fight its owner has just been ordered out of. Separate from HoldPet
     // because a stop is not a hold: the pet still defends its owner afterwards.
     void StopPet();
+    // Drop every standing instruction -- the group's attack order, a pull, a hold, a pack opener,
+    // a boss formation order -- and go back to following. What release, cometome and start off do.
+    void CancelOrders();
+    // Riding with a mounted leader: attackers are ignored and the bot keeps following.
+    bool KeepMountedTravel(Player* pLeader);
+    bool MountLikeLeader(Player* pLeader);
+    // The catch-up teleport's grace: since when the bot has been over the distance without
+    // closing it, and the nearest it has been in that time.
+    uint32 m_farFromLeaderSince = 0;
+    float m_farBestDistance = 0.0f;
     void CollectGroundHazards(std::vector<AvoidCircle>& out) const;
     bool KeepCasterStandoff();
     // When this bot last gave up a cast to reposition, so it does not shuffle instead of casting.

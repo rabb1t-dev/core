@@ -446,6 +446,22 @@ StatWeights const* ItemEvaluator::GetWeights(uint8 classId, std::string const& s
     return fallback;
 }
 
+// What one set bonus that is not a stat is worth: SET_EFFECT_STAT_POINTS of whatever this spec
+// values most. Not a weight row column, because each row is on its own scale -- a resto shaman's
+// point of healing is worth 5 and a point of its stamina 1.5 -- and a bonus is worth about the same
+// share of any character. Fifty is about two good stat lines: the collector of a set wears it once
+// the pieces unlock an effect. Twenty five was not enough for that: Crumble carried three Earthfury
+// pieces and kept them in his bags, since the totem radius at 25 points was worth less than the
+// healing on the belt, boots and gloves they would replace.
+static float const SET_EFFECT_STAT_POINTS = 50.0f;
+
+static float SetEffectWorth(StatWeights const& w)
+{
+    float const best = std::max({ w.stam, w.intellect, w.str, w.agi, w.ap, w.ranged_ap, w.spdmg,
+                                  w.spheal, w.defense });
+    return SET_EFFECT_STAT_POINTS * best;
+}
+
 float ItemEvaluator::Score(ResolvedStats const& s, StatWeights const& w) const
 {
     // The best of the spec's schools rather than their sum: a spec casting two schools
@@ -483,7 +499,8 @@ float ItemEvaluator::Score(ResolvedStats const& s, StatWeights const& w) const
          + float(s.mp5) * w.mp5
          + float(s.fire_res) * w.fire_res
          + float(s.nat_res) * w.nat_res
-         + float(s.frost_res) * w.frost_res;
+         + float(s.frost_res) * w.frost_res
+         + float(s.set_effects) * SetEffectWorth(w);
 }
 
 namespace
@@ -529,6 +546,7 @@ namespace
         dest.shadow_res += src.shadow_res;
         dest.arcane_res += src.arcane_res;
         dest.holy_res += src.holy_res;
+        dest.set_effects += src.set_effects;
 
         dest.avg_hit += src.avg_hit;
         dest.dps += src.dps;
@@ -575,6 +593,19 @@ namespace
     }
 }
 
+// Whether a resolved spell or item grants anything the weights could score.
+static bool HasAnyStat(ResolvedStats const& s)
+{
+    for (int32 v : s.spdmg_school)
+        if (v)
+            return true;
+    return s.armor || s.stam || s.spi || s.intellect || s.str || s.agi || s.ap || s.hit || s.crit ||
+           s.weapon_skill || s.defense || s.dodge || s.parry || s.block || s.block_value ||
+           s.ranged_ap || s.spdmg || s.sppen || s.sphit || s.spcrit || s.spheal || s.mp5 ||
+           s.fire_res || s.nat_res || s.frost_res || s.shadow_res || s.arcane_res || s.holy_res ||
+           s.avg_hit != 0.0f || s.dps != 0.0f || s.speed != 0.0f;
+}
+
 ResolvedStats ItemEvaluator::SetBonus(uint32 setId, uint32 count, Player const* pPlayer) const
 {
     ResolvedStats bonus;
@@ -606,6 +637,11 @@ ResolvedStats ItemEvaluator::SetBonus(uint32 setId, uint32 count, Player const* 
         // give.
         ResolvedStats one;
         ApplySpell(one, sSpellMgr.GetSpellEntry(pSet->spells[i]));
+        // A bonus that resolves to no stat at all is an effect: Earthfury's totem radius, its
+        // mana return, its jumping Healing Wave. Scored as nothing, they left every shaman
+        // passing every piece on 2026-12-24, since no piece is better on its stats alone.
+        if (!HasAnyStat(one))
+            one.set_effects = 1;
         AddStats(bonus, one);
     }
 

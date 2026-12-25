@@ -510,23 +510,75 @@ bool ChatHandler::HandleRaidGuildDismissCommand(char* args)
 // the path does not get that far. Typed into raid or party
 // chat it works while dead -- the server reads commands before it refuses a ghost's Say -- so a
 // wipe no longer needs somebody else to bring the raid back.
+//
+// .raidguild rez <spot> [member] brings the dead back at a named regroup spot instead, whatever is
+// nearby. The spots are places a raid has stood between pulls and found safe.
+struct RaidGuildRezSpot
+{
+    char const* name;
+    uint32 mapId;
+    float x, y, z;
+};
+
+static RaidGuildRezSpot const s_rezSpots[] =
+{
+    // Molten Core: the causeway north of Shazzrah's plateau, where the raid stood waiting to pull
+    // Baron Geddon. Seventy three yards from the nearest point of his patrol, and the trash on
+    // the way in is cleared by then.
+    { "geddon", 409, 700.13f, -718.01f, -209.34f },
+    // Molten Core: the approach west of Majordomo Executus's chamber, where the raid stood waiting
+    // to pull him. About seventy yards from his nearest add.
+    { "majordomo", 409, 680.98f, -1190.27f, -121.47f },
+    // Molten Core: north of Ragnaros, seventy seven yards from his centre, where the raid leader
+    // chose to regroup. He stays up after a wipe and pulls anybody within twenty three yards; the
+    // first version of this spot was twenty three yards out and pulled him on the rez, and the
+    // second was on a lava surface a path search had reported as floor.
+    { "ragnaros", 409, 846.54f, -755.20f, -224.17f },
+};
+
 bool ChatHandler::HandleRaidGuildRezCommand(char* args)
 {
-    Player* pAnchor = nullptr;
-    if (args && *args)
+    RaidGuildRezSpot const* pSpot = nullptr;
+    std::string rest = (args && *args) ? args : "";
     {
-        std::string name = args;
+        std::string first = rest.substr(0, rest.find(' '));
+        std::transform(first.begin(), first.end(), first.begin(), ::tolower);
+        for (RaidGuildRezSpot const& spot : s_rezSpots)
+        {
+            if (first == spot.name)
+            {
+                pSpot = &spot;
+                rest = rest.find(' ') == std::string::npos ? "" : rest.substr(rest.find(' ') + 1);
+                break;
+            }
+        }
+    }
+
+    Player* pAnchor = nullptr;
+    if (!rest.empty())
+    {
+        std::string name = rest;
         while (!name.empty() && name.back() == ' ')
             name.pop_back();
+        while (!name.empty() && name.front() == ' ')
+            name.erase(name.begin());
         normalizePlayerName(name);
         pAnchor = ObjectAccessor::FindPlayerByName(name.c_str());
     }
     else if (m_session)
         pAnchor = m_session->GetPlayer();
 
+    if (pSpot && pAnchor && pAnchor->IsInWorld() && pAnchor->GetMapId() != pSpot->mapId)
+    {
+        PSendSysMessage("RaidGuild: the '%s' spot is in map %u, and %s is in map %u.",
+                        pSpot->name, pSpot->mapId, pAnchor->GetName(), pAnchor->GetMapId());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
     if (!pAnchor || !pAnchor->IsInWorld())
     {
-        SendSysMessage("Syntax: .raidguild rez [member] -- from the console, name somebody in the group.");
+        SendSysMessage("Syntax: .raidguild rez [geddon|majordomo|ragnaros] [member] -- from the console, name somebody in the group.");
         SetSentErrorMessage(true);
         return false;
     }
@@ -564,7 +616,13 @@ bool ChatHandler::HandleRaidGuildRezCommand(char* args)
     bool moved = false;
     float safeX = 0.0f, safeY = 0.0f, safeZ = 0.0f;
     char const* where = "where they stand";
-    if (!bosses.empty())
+    if (pSpot)
+    {
+        safeX = pSpot->x; safeY = pSpot->y; safeZ = pSpot->z;
+        moved = true;
+        where = "at the named spot";
+    }
+    else if (!bosses.empty())
     {
         auto const clearOfBosses = [&bosses](float x, float y)
         {
@@ -639,7 +697,7 @@ bool ChatHandler::HandleRaidGuildRezCommand(char* args)
             continue;
         pMember->ResurrectPlayer(1.0f);
         pMember->SpawnCorpseBones();
-        if (moved)
+        if (moved && (!pSpot || pMember->GetMapId() == pSpot->mapId))
             pMember->NearTeleportTo(safeX, safeY, safeZ, pMember->GetOrientation());
         ++revived;
     }
@@ -2410,6 +2468,87 @@ bool ChatHandler::HandleRaidGuildResistCommand(char* args)
     return true;
 }
 
+// .raidguild start <boss|off> [leader]
+// Sends every bot in the leader's group to its spot in a boss's fixed plan (DungeonBossFormation)
+// and has it wait there until the boss can be fought. Made for Ragnaros, whose fight is started by
+// talking to Majordomo rather than by an attack order: give this, wait for the walk to finish,
+// then start the event. The plan is also taken up on its own once the boss is in the room, so this
+// only buys the time. An order is obeyed within 250 yards of the boss's spot, ends when the boss
+// dies, and "off" cancels it.
+bool ChatHandler::HandleRaidGuildStartCommand(char* args)
+{
+    char* nameStr = ExtractLiteralArg(&args);
+    std::string const name = nameStr ? nameStr : "";
+    DungeonBossFormation const* pFormation = nullptr;
+    if (name != "off")
+    {
+        pFormation = name.empty() ? nullptr : FindBossFormationByName(name.c_str());
+        if (!pFormation)
+        {
+            SendSysMessage("Syntax: .raidguild start ragnaros|off [leader]");
+            SetSentErrorMessage(true);
+            return false;
+        }
+    }
+
+    Player* pLeader = RaidGuildResolveLeader(&args);
+    if (!pLeader)
+    {
+        SetSentErrorMessage(true);
+        return false;
+    }
+    Group* pGroup = pLeader->GetGroup();
+    if (!pGroup)
+    {
+        SendSysMessage("RaidGuild: the leader is not in a group.");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    uint32 ordered = 0;
+    uint32 tooFar = 0;
+    std::string far;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || !pMember->IsBot())
+            continue;
+        PartyBotAI* pAI = dynamic_cast<PartyBotAI*>(pMember->AI());
+        if (!pAI)
+            continue;
+        if (!pFormation)
+        {
+            // Off cancels everything the bots were told to do, not only the formation.
+            pAI->CancelOrders();
+            pAI->SetFormationOrder(nullptr);
+            continue;
+        }
+        pAI->SetFormationOrder(pFormation);
+        ++ordered;
+        if (pMember->GetMapId() != pFormation->mapId ||
+            pMember->GetDistance2d(pFormation->bossX, pFormation->bossY) > 250.0f)
+        {
+            ++tooFar;
+            far += far.empty() ? "" : ", ";
+            far += pMember->GetName();
+        }
+    }
+
+    if (!pFormation)
+    {
+        PSendSysMessage("start off: the bots fight the ordinary way again, his plan included, until "
+                        "the next .raidguild start.");
+        return true;
+    }
+
+    PSendSysMessage("start %s: %u bots walking to their spots and waiting there until he can be hit.",
+                    pFormation->name, ordered);
+    if (tooFar)
+        PSendSysMessage("%u are more than 250 yards from his spot and will go when they are inside it: %s",
+                        tooFar, far.c_str());
+    return true;
+}
+
 // .raidguild give <from> <to> <item entry | item link | "item name">
 // Moves one carried item, as a trade would, between two characters in the world: the way to hand
 // a bot something without a trade window, soulbound items included. Worn items are not taken.
@@ -2549,5 +2688,371 @@ bool ChatHandler::HandleRaidGuildGiveCommand(char* args)
     pTo->SaveInventoryAndGoldToDB();
 
     PSendSysMessage("give: '%s' (%u) from %s to %s", pItem->GetProto()->Name1, entry, pFrom->GetName(), pTo->GetName());
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Professions: .raidguild gather / craft / buy / offer / mats. The work itself is the bot's
+// (PartyBotOnyxia.cpp, "Professions"); these only find the bot and hand it the order.
+// ---------------------------------------------------------------------------------------------
+
+namespace
+{
+PartyBotAI* FindProfessionBot(char const* name, Player*& pBot)
+{
+    pBot = nullptr;
+    if (!name)
+        return nullptr;
+    std::string n = name;
+    normalizePlayerName(n);
+    pBot = ObjectAccessor::FindPlayerByName(n.c_str());
+    if (!pBot || !pBot->IsInWorld() || !pBot->IsBot())
+        return nullptr;
+    return dynamic_cast<PartyBotAI*>(pBot->AI());
+}
+
+std::string LowerText(std::string text)
+{
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return text;
+}
+
+// The rest of the line as an item: an entry, a shift-clicked link, or a name matched against the
+// candidates (exactly first, then as a part of the name). 0 when nothing or more than one matches.
+uint32 MatchItem(char* args, std::vector<uint32> const& candidates, std::string& error)
+{
+    while (args && *args == ' ')
+        ++args;
+    if (!args || !*args)
+    {
+        error = "no item given";
+        return 0;
+    }
+    if (std::isdigit((unsigned char)*args) || *args == '|')
+    {
+        uint32 entry = 0;
+        char* p = args;
+        if (*args == '|')
+        {
+            char const* h = strstr(args, "Hitem:");
+            entry = h ? uint32(atoi(h + 6)) : 0;
+        }
+        else
+            entry = uint32(strtoul(p, nullptr, 10));
+        if (!entry)
+            error = "could not read the item";
+        return entry;
+    }
+    std::string wanted = args;
+    if (!wanted.empty() && wanted.front() == '"')
+        wanted.erase(0, 1);
+    while (!wanted.empty() && (wanted.back() == ' ' || wanted.back() == '"'))
+        wanted.pop_back();
+    std::string const needle = LowerText(wanted);
+    std::vector<uint32> partial;
+    for (uint32 entry : candidates)
+    {
+        ItemPrototype const* pProto = sObjectMgr.GetItemPrototype(entry);
+        if (!pProto)
+            continue;
+        std::string const name = LowerText(pProto->Name1);
+        if (name == needle)
+            return entry;
+        if (name.find(needle) != std::string::npos && std::find(partial.begin(), partial.end(), entry) == partial.end())
+            partial.push_back(entry);
+    }
+    if (partial.size() == 1)
+        return partial.front();
+    if (partial.empty())
+        error = "nothing called '" + wanted + "'";
+    else
+    {
+        error = "'" + wanted + "' matches several:";
+        for (uint32 e : partial)
+            error += std::string(" ") + sObjectMgr.GetItemPrototype(e)->Name1 + " (" + std::to_string(e) + ")";
+    }
+    return 0;
+}
+}
+
+// .raidguild gather on|off [bot]
+// Every bot in your group with Mining (or the one named) mines the deposits you walk within 30
+// yards of, when nothing hostile is alive next to them and the way there is free of lava.
+bool ChatHandler::HandleRaidGuildGatherCommand(char* args)
+{
+    char* modeStr = ExtractLiteralArg(&args);
+    std::string const mode = modeStr ? modeStr : "";
+    if (mode != "on" && mode != "off")
+    {
+        SendSysMessage("Syntax: .raidguild gather on|off [bot]");
+        SetSentErrorMessage(true);
+        return false;
+    }
+    bool const on = mode == "on";
+    Player* pSelf = GetSession() ? GetSession()->GetPlayer() : nullptr;
+
+    std::vector<std::pair<Player*, PartyBotAI*>> bots;
+    if (char* nameStr = ExtractArg(&args))
+    {
+        Player* pBot = nullptr;
+        PartyBotAI* pAI = FindProfessionBot(nameStr, pBot);
+        if (!pAI)
+        {
+            PSendSysMessage("RaidGuild: '%s' is not a party bot in the world.", nameStr);
+            SetSentErrorMessage(true);
+            return false;
+        }
+        bots.push_back({ pBot, pAI });
+    }
+    else if (Group* pGroup = pSelf ? pSelf->GetGroup() : nullptr)
+    {
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player* pMember = itr->getSource();
+            if (!pMember || !pMember->IsBot() || !pMember->GetSkillValue(SKILL_MINING))
+                continue;
+            if (PartyBotAI* pAI = dynamic_cast<PartyBotAI*>(pMember->AI()))
+                bots.push_back({ pMember, pAI });
+        }
+    }
+
+    std::string names;
+    for (auto const& b : bots)
+    {
+        b.second->SetGather(on);
+        if (pSelf)
+            b.second->SetProfessionReporter(pSelf->GetObjectGuid());
+        names += std::string(names.empty() ? "" : ", ") + b.first->GetName() + " (Mining " +
+                 std::to_string(b.first->GetSkillValue(SKILL_MINING)) + ")";
+    }
+    if (bots.empty())
+    {
+        SendSysMessage("RaidGuild: no bot in your group has Mining.");
+        SetSentErrorMessage(true);
+        return false;
+    }
+    PSendSysMessage("gather %s: %s", on ? "on" : "off", names.c_str());
+    return true;
+}
+
+// .raidguild craft <bot> <recipe | smelt> [count]
+// The bot walks to the forge or anvil the recipe needs (within 100 yards) and makes it, as many
+// as asked or, with no count, as many as its reagents allow. A recipe is matched by what it makes.
+bool ChatHandler::HandleRaidGuildCraftCommand(char* args)
+{
+    Player* pBot = nullptr;
+    PartyBotAI* pAI = FindProfessionBot(ExtractArg(&args), pBot);
+    if (!pAI || !args || !*args)
+    {
+        SendSysMessage("Syntax: .raidguild craft <bot> <item it makes | smelt> [count]   (count last, after the name)");
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    // A trailing number is the count.
+    std::string line = args;
+    while (!line.empty() && line.back() == ' ')
+        line.pop_back();
+    uint32 count = 0;
+    size_t const sp = line.find_last_of(' ');
+    if (sp != std::string::npos && line.find_first_not_of("0123456789", sp + 1) == std::string::npos)
+    {
+        count = uint32(std::stoul(line.substr(sp + 1)));
+        line.erase(sp);
+    }
+    if (LowerText(line) == "smelt")
+        line = "Dark Iron Bar";
+
+    // What each known recipe makes, to match the name against.
+    std::map<uint32, uint32> spellFor;  // item made -> recipe
+    std::vector<uint32> makes;
+    for (auto const& kv : pBot->GetSpellMap())
+    {
+        if (kv.second.state == PLAYERSPELL_REMOVED)
+            continue;
+        SpellEntry const* pSpell = sSpellMgr.GetSpellEntry(kv.first);
+        if (!pSpell)
+            continue;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (pSpell->Effect[i] == SPELL_EFFECT_CREATE_ITEM && pSpell->EffectItemType[i])
+            {
+                uint32 const item = uint32(pSpell->EffectItemType[i]);
+                if (!spellFor.count(item))
+                    makes.push_back(item);
+                spellFor[item] = kv.first;
+            }
+    }
+    std::string error;
+    std::vector<char> buf(line.begin(), line.end());
+    buf.push_back('\0');
+    uint32 const item = MatchItem(buf.data(), makes, error);
+    if (!item || !spellFor.count(item))
+    {
+        PSendSysMessage("RaidGuild: %s knows no recipe for that (%s).", pBot->GetName(), error.empty() ? "not known" : error.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    std::string why;
+    uint32 const queued = pAI->QueueCraft(spellFor[item], count, why);
+    if (!queued)
+    {
+        PSendSysMessage("RaidGuild: %s %s.", pBot->GetName(), why.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+    if (Player* pSelf = GetSession() ? GetSession()->GetPlayer() : nullptr)
+        pAI->SetProfessionReporter(pSelf->GetObjectGuid());
+    PSendSysMessage("craft: %s will make %u x %s.", pBot->GetName(), queued, sObjectMgr.GetItemPrototype(item)->Name1);
+    return true;
+}
+
+// .raidguild buy <bot> <item>
+// Target the vendor first. The bot walks to it and buys the item with its own money, under its own
+// reputation; plans and patterns are read on the spot.
+bool ChatHandler::HandleRaidGuildBuyCommand(char* args)
+{
+    Player* pBot = nullptr;
+    PartyBotAI* pAI = FindProfessionBot(ExtractArg(&args), pBot);
+    Creature* pVendor = GetSelectedCreature();
+    if (!pAI || !args || !*args)
+    {
+        SendSysMessage("Syntax: .raidguild buy <bot> <item>   (with the vendor targeted)");
+        SetSentErrorMessage(true);
+        return false;
+    }
+    if (!pVendor || !pVendor->IsVendor() || pVendor->GetMapId() != pBot->GetMapId() ||
+        !pBot->IsWithinDistInMap(pVendor, 60.0f))
+    {
+        SendSysMessage("RaidGuild: target the vendor first, within 60 yards of the bot.");
+        SetSentErrorMessage(true);
+        return false;
+    }
+    std::vector<uint32> sells;
+    for (VendorItemData const* pData : { pVendor->GetVendorItems(), pVendor->GetVendorTemplateItems() })
+        if (pData)
+            for (uint32 i = 0; i < pData->GetItemCount(); ++i)
+                if (VendorItem const* pItem = pData->GetItem(i))
+                    sells.push_back(pItem->item);
+    std::string error;
+    uint32 const item = MatchItem(args, sells, error);
+    if (!item || std::find(sells.begin(), sells.end(), item) == sells.end())
+    {
+        PSendSysMessage("RaidGuild: %s does not sell that (%s).", pVendor->GetName(), error.empty() ? "not on the list" : error.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+    std::string why;
+    if (!pAI->QueueBuy(pVendor, item, why))
+    {
+        PSendSysMessage("RaidGuild: %s cannot buy %s: %s.", pBot->GetName(), sObjectMgr.GetItemPrototype(item)->Name1, why.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+    if (Player* pSelf = GetSession() ? GetSession()->GetPlayer() : nullptr)
+        pAI->SetProfessionReporter(pSelf->GetObjectGuid());
+    PSendSysMessage("buy: %s is walking to %s for %s.", pBot->GetName(), pVendor->GetName(),
+                    sObjectMgr.GetItemPrototype(item)->Name1);
+    return true;
+}
+
+// .raidguild offer <bot> <item> [count]
+// Puts the item (all of it, or count) in the bot's side of the next trade you open with it. What
+// the bot crafted is offered without asking.
+bool ChatHandler::HandleRaidGuildOfferCommand(char* args)
+{
+    Player* pBot = nullptr;
+    PartyBotAI* pAI = FindProfessionBot(ExtractArg(&args), pBot);
+    if (!pAI || !args || !*args)
+    {
+        SendSysMessage("Syntax: .raidguild offer <bot> <item> [count]");
+        SetSentErrorMessage(true);
+        return false;
+    }
+    std::string line = args;
+    while (!line.empty() && line.back() == ' ')
+        line.pop_back();
+    uint32 count = 0;
+    size_t const sp = line.find_last_of(' ');
+    if (sp != std::string::npos && line.find_first_not_of("0123456789", sp + 1) == std::string::npos)
+    {
+        count = uint32(std::stoul(line.substr(sp + 1)));
+        line.erase(sp);
+    }
+    std::vector<uint32> carried;
+    std::map<uint32, uint32> have;
+    auto const note = [&](Item* p)
+    {
+        if (!have[p->GetEntry()])
+            carried.push_back(p->GetEntry());
+        have[p->GetEntry()] += p->GetCount();
+    };
+    for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
+        if (Item* p = pBot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
+            note(p);
+    for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
+        if (Bag* pBag = dynamic_cast<Bag*>(pBot->GetItemByPos(INVENTORY_SLOT_BAG_0, bag)))
+            for (uint32 i = 0; i < pBag->GetBagSize(); ++i)
+                if (Item* p = pBag->GetItemByPos(uint8(i)))
+                    note(p);
+    std::string error;
+    std::vector<char> buf(line.begin(), line.end());
+    buf.push_back('\0');
+    uint32 const item = MatchItem(buf.data(), carried, error);
+    if (!item || !have.count(item))
+    {
+        PSendSysMessage("RaidGuild: %s carries nothing like that (%s).", pBot->GetName(), error.empty() ? "none" : error.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+    pAI->QueueTradeOffer(item, count);
+    PSendSysMessage("offer: %s will put %s %s in the next trade you open with them (carrying %u).", pBot->GetName(),
+                    count ? std::to_string(count).c_str() : "all", sObjectMgr.GetItemPrototype(item)->Name1, have[item]);
+    return true;
+}
+
+// .raidguild mats
+// The Molten Core crafting materials your group carries, who carries them, and where each smith
+// stands with the Thorium Brotherhood.
+bool ChatHandler::HandleRaidGuildMatsCommand(char* /*args*/)
+{
+    Player* pSelf = GetSession() ? GetSession()->GetPlayer() : nullptr;
+    Group* pGroup = pSelf ? pSelf->GetGroup() : nullptr;
+    static uint32 const kMats[] = { 11370, 11371, 17010, 17011, 17012, 11382 };
+    std::vector<Player*> members;
+    if (pGroup)
+    {
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+            if (Player* p = itr->getSource())
+                members.push_back(p);
+    }
+    else if (pSelf)
+        members.push_back(pSelf);
+
+    for (uint32 entry : kMats)
+    {
+        uint32 total = 0;
+        std::string who;
+        for (Player* p : members)
+            if (uint32 n = p->GetItemCount(entry, p == pSelf))
+            {
+                total += n;
+                who += std::string(who.empty() ? "" : ", ") + p->GetName() + " " + std::to_string(n);
+            }
+        ItemPrototype const* pProto = sObjectMgr.GetItemPrototype(entry);
+        PSendSysMessage("%s: %u%s%s%s", pProto ? pProto->Name1 : "?", total, who.empty() ? "" : " (", who.c_str(),
+                        who.empty() ? "" : ")");
+    }
+    static char const* const kRank[] = { "Hated", "Hostile", "Unfriendly", "Neutral", "Friendly", "Honored", "Revered", "Exalted" };
+    for (Player* p : members)
+    {
+        if (!p->GetSkillValue(SKILL_BLACKSMITHING) && !p->GetSkillValue(SKILL_MINING))
+            continue;
+        FactionEntry const* pThorium = sObjectMgr.GetFactionEntry(59);
+        uint32 const rank = pThorium ? uint32(p->GetReputationMgr().GetRank(pThorium)) : 0;
+        PSendSysMessage("%s: Mining %u, Blacksmithing %u, Thorium Brotherhood %s (%d)", p->GetName(),
+                        p->GetSkillValue(SKILL_MINING), p->GetSkillValue(SKILL_BLACKSMITHING),
+                        rank < 8 ? kRank[rank] : "?", pThorium ? p->GetReputationMgr().GetReputation(pThorium) : 0);
+    }
     return true;
 }

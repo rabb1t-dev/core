@@ -76,6 +76,11 @@ struct ResolvedStats
     int32 arcane_res = 0;
     int32 holy_res = 0;
 
+    // Set bonuses that are not a stat at all -- a proc, a totem's radius, a heal that jumps --
+    // counted rather than resolved. Each is worth SET_EFFECT_STAT_POINTS of the spec's best stat
+    // (ItemEvaluator::Score), so a set whose bonuses are all effects is still worth collecting.
+    int32 set_effects = 0;
+
     // Weapon shape. avg_hit is average damage per swing, dps is damage per second, speed
     // is swing time in seconds. They are meaningful only for weapons and are left at zero
     // for everything else so a weight that ignores them cannot accidentally credit them.

@@ -31,6 +31,7 @@
 #include "GameObject.h"
 #include "Group.h"
 #include "Map.h"
+#include "Maps/PathFinder.h"
 #include "MotionMaster.h"
 #include "Spell.h"
 #include "World.h"
@@ -41,7 +42,11 @@
 #include "Maps/CellImpl.h"
 
 #include <cmath>
+#include <limits>
+#include <map>
 #include <mutex>
+#include <set>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 #include <algorithm>
@@ -1843,4 +1848,1428 @@ bool PartyBotAI::UpdateOnyxiaFight()
         }
     }
     return false;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bosses fought from a fixed plan (DungeonBossFormation). Ragnaros is the one.
+//
+// He never moves, so the whole fight is where people stand, and the opening gives no time to
+// work that out: the raid talks to Majordomo, Ragnaros is summoned 28 seconds later immune and
+// unselectable, kills Majordomo at 76, and turns on the zone about ten seconds after that. So
+// the plan is taken up as soon as he is in the room (or earlier, by .raidguild start ragnaros),
+// every bot walks to its spot and waits there, and the main tank is in his reach the moment he
+// can be hit.
+//
+// Melee and tanks stand on an arc 20.3 yards from his centre: inside his 22.8 yard melee reach,
+// outside the 18 yard Wrath of Ragnaros, so the knockback hits nobody and the only thing it still
+// does is wipe his threat -- which the main tank answers with Taunt and everybody else answers by
+// waiting (HoldsForTankAfterThreatWipe). Mana users stand on spread spots so Intense Heat catches
+// few of them, and walk back to their spot when it throws them. While he is under the lava the
+// Sons of Flame are fought the ordinary way, piled on the main tank, who waits on his spot.
+// ---------------------------------------------------------------------------------------------
+
+static constexpr float FORM_ARRIVE = 2.5f;          // close enough to a ranged or healer spot
+static constexpr float FORM_MELEE_SLOT_SLACK = 4.0f; // how far along the arc a melee bot may drift
+static constexpr float FORM_RANGED_SLACK = 6.0f;     // how far a ranged bot or healer may drift in the fight
+static constexpr float FORM_SCAN = 150.0f;          // the boss is "in the room" inside this
+static constexpr float FORM_ORDER_RANGE = 250.0f;   // an order is obeyed from this far from his spot
+static constexpr uint32 FORM_SCAN_MS = 1000;
+static constexpr uint32 FORM_SON_ENTRY = 12143;     // Son of Flame
+
+Creature* PartyBotAI::FindFormationBoss(DungeonBossFormation const*& pFormation) const
+{
+    pFormation = nullptr;
+    // Without an order, the plan is taken up only once he is fighting, and not at all after
+    // "start off". It used to be taken up whenever he was in the room: after a wipe he stays up,
+    // so the bots walked back to their spots on every rez and no command could stop them.
+    DungeonBossFormation const* f = m_formationOrder;
+    bool const automatic = !f || f->mapId != me->GetMapId();
+    if (automatic)
+    {
+        if (m_formationOff)
+            return nullptr;
+        f = GetBossFormation(me->GetMapId(), 11502);
+    }
+    if (!f || f->mapId != me->GetMapId())
+        return nullptr;
+
+    Creature* pBoss = nullptr;
+    if (!m_formationBossGuid.IsEmpty())
+        pBoss = me->GetMap()->GetCreature(m_formationBossGuid);
+    if (!pBoss || !pBoss->IsAlive() || !pBoss->IsInWorld())
+    {
+        pBoss = nullptr;
+        uint32 const now = WorldTimer::getMSTime();
+        if (!m_formationScanMs || WorldTimer::getMSTimeDiff(m_formationScanMs, now) >= FORM_SCAN_MS)
+        {
+            m_formationScanMs = now ? now : 1;
+            pBoss = me->FindNearestCreature(f->bossEntry, FORM_SCAN, true);
+            m_formationBossGuid = pBoss ? pBoss->GetObjectGuid() : ObjectGuid();
+        }
+    }
+
+    float const fromSpot = me->GetDistance2d(f->bossX, f->bossY);
+    if (pBoss)
+    {
+        if (me->GetDistance2d(pBoss) > FORM_SCAN)
+            return nullptr;
+        bool const fighting = pBoss->IsInCombat() && !pBoss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PLAYER);
+        if (automatic && !fighting)
+            return nullptr;
+        if (fighting)
+            m_formationSawFight = true;
+        pFormation = f;
+        return pBoss;
+    }
+
+    // Not in the room. An order still stands before he is summoned, but not after he has been
+    // fought and is gone: he despawns as he dies.
+    if (m_formationSawFight)
+    {
+        m_formationSawFight = false;
+        const_cast<PartyBotAI*>(this)->m_formationOrder = nullptr;
+        return nullptr;
+    }
+    if (m_formationOrder && fromSpot <= FORM_ORDER_RANGE)
+        pFormation = f;
+    return nullptr;
+}
+
+bool PartyBotAI::FormationSpotFor(DungeonBossFormation const& f, Creature const* pBoss, bool waiting,
+                                  float& x, float& y, float& z, uint32& slot, char const*& kind) const
+{
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return false;
+
+    Player* pMainTank = GetGroupMainTank();
+    std::vector<Player*> melee, tanks, healers, ranged;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || pMember->GetMapId() != me->GetMapId())
+            continue;
+        CombatBotRoles const role = pMember == me ? m_role : GetEffectiveRole(pMember);
+        switch (role)
+        {
+            case ROLE_TANK:      if (pMember != pMainTank) tanks.push_back(pMember); break;
+            case ROLE_MELEE_DPS: melee.push_back(pMember); break;
+            case ROLE_HEALER:    healers.push_back(pMember); break;
+            case ROLE_RANGE_DPS: ranged.push_back(pMember); break;
+            default: break;
+        }
+    }
+    auto byGuid = [](Player const* a, Player const* b) { return a->GetGUIDLow() < b->GetGUIDLow(); };
+    std::sort(tanks.begin(), tanks.end(), byGuid);
+    std::sort(melee.begin(), melee.end(), byGuid);
+    std::sort(healers.begin(), healers.end(), byGuid);
+    std::sort(ranged.begin(), ranged.end(), byGuid);
+
+    // The tanks on the front arc; the melee damage dealers there too, after the tanks, unless the
+    // plan puts them behind him.
+    bool const rear = !f.rearAngles.empty();
+    std::vector<Player*> arc;
+    if (pMainTank && pMainTank->GetMapId() == me->GetMapId())
+        arc.push_back(pMainTank);
+    arc.insert(arc.end(), tanks.begin(), tanks.end());
+    if (!rear)
+        arc.insert(arc.end(), melee.begin(), melee.end());
+
+    float const bx = pBoss ? pBoss->GetPositionX() : f.bossX;
+    float const by = pBoss ? pBoss->GetPositionY() : f.bossY;
+
+    auto indexOf = [this](std::vector<Player*> const& list) -> int
+    {
+        for (size_t i = 0; i < list.size(); ++i)
+            if (list[i] == me)
+                return int(i);
+        return -1;
+    };
+
+    int i = rear ? indexOf(melee) : -1;
+    if (i >= 0)
+    {
+        slot = uint32(i);
+        kind = "melee";
+        float const angle = f.rearAngles[slot % f.rearAngles.size()] * float(M_PI) / 180.0f;
+        float const r = waiting ? f.meleeWaitRadius : f.meleeRadius;
+        x = bx + r * std::cos(angle);
+        y = by + r * std::sin(angle);
+        z = f.bossZ + 4.0f;
+        me->UpdateAllowedPositionZ(x, y, z);
+        return true;
+    }
+
+    i = indexOf(arc);
+    if (i >= 0 && !f.meleeAngles.empty())
+    {
+        slot = uint32(i);
+        kind = slot == 0 && pMainTank == me ? "maintank" : "melee";
+        float const angle = f.meleeAngles[slot % f.meleeAngles.size()] * float(M_PI) / 180.0f;
+        float const r = waiting ? f.meleeWaitRadius : f.meleeRadius;
+        x = bx + r * std::cos(angle);
+        y = by + r * std::sin(angle);
+        z = f.bossZ + 4.0f;
+        me->UpdateAllowedPositionZ(x, y, z);
+        return true;
+    }
+
+    i = indexOf(healers);
+    if (i >= 0 && f.tankTotemSpot.x != 0.0f && pMainTank && pMainTank != me)
+    {
+        // The first shaman healer in the main tank's party heals from where its totems reach him.
+        Player const* pTotemer = nullptr;
+        for (Player const* pHealer : healers)
+            if (pHealer->GetClass() == CLASS_SHAMAN && pHealer->IsInSameGroupWith(pMainTank))
+            {
+                pTotemer = pHealer;
+                break;
+            }
+        if (pTotemer == me)
+        {
+            slot = uint32(i);
+            kind = "healer";
+            x = f.tankTotemSpot.x; y = f.tankTotemSpot.y; z = f.tankTotemSpot.z;
+            return true;
+        }
+    }
+    if (i >= 0 && !f.healerSpots.empty())
+    {
+        slot = uint32(i);
+        kind = "healer";
+        DungeonFormationSpot const& s = f.healerSpots[slot % f.healerSpots.size()];
+        x = s.x; y = s.y; z = s.z;
+        return true;
+    }
+
+    i = indexOf(ranged);
+    if (i >= 0 && !f.rangedSpots.empty())
+    {
+        slot = uint32(i);
+        kind = "ranged";
+        DungeonFormationSpot const& s = f.rangedSpots[slot % f.rangedSpots.size()];
+        x = s.x; y = s.y; z = s.z;
+        return true;
+    }
+    return false;
+}
+
+// Whether this bot's feet belong to the plan right now. Called every tick after the Onyxia hold,
+// which clears the pin first.
+void PartyBotAI::RefreshFormationPin()
+{
+    m_formationPinned = false;
+
+    // Dead after he was fought: the order is spent. A wipe used to leave it standing, and every
+    // rez walked the raid back to its spots. A bot rezzed in the fight still takes its spot from
+    // the automatic plan while he is fighting; a new attempt needs a new ".raidguild start".
+    if (!me->IsAlive())
+    {
+        if (m_formationOrder && m_formationSawFight)
+        {
+            m_formationOrder = nullptr;
+            m_formationSawFight = false;
+        }
+        return;
+    }
+
+    DungeonBossFormation const* f = nullptr;
+    Creature* pBoss = FindFormationBoss(f);
+    if (!f)
+        return;
+
+    bool const waiting = !pBoss || !pBoss->IsInCombat() ||
+                         pBoss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PLAYER);
+    bool const submerged = !waiting && pBoss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+
+    // Something else to fight before he is up (the trash on the way in): the ordinary rules.
+    Unit* pVictim = me->GetVictim();
+    if (waiting && pVictim && pVictim != pBoss && me->IsInCombat())
+        return;
+
+    bool const isMainTank = GetGroupMainTank() == me;
+    uint32 const nowMs = WorldTimer::getMSTime();
+    if (!m_formationSonsMs || WorldTimer::getMSTimeDiff(m_formationSonsMs, nowMs) >= 500)
+    {
+        m_formationSonsMs = nowMs ? nowMs : 1;
+        m_formationSons = pBoss && me->FindNearestCreature(FORM_SON_ENTRY, FORM_SCAN, true) != nullptr;
+    }
+    bool const sons = m_formationSons;
+    if (!waiting && sons && !isMainTank && m_role != ROLE_HEALER)
+        return;
+    if (submerged && !isMainTank && m_role != ROLE_HEALER)
+        return;
+
+    m_formationPinned = true;
+    m_encounterPinned = true;
+}
+
+// The tank who holds him: the main tank while alive, then the other tanks in guid order. The
+// rest stand by on the arc without touching him, so his threat after every Wrath is a contest
+// between one tank and the damage dealers who are waiting for that tank, not between three.
+// On the first attempt the off-tanks built tank threat of their own, Ragnaros spent half the
+// fight on Vexa and Ragnar while the healers watched Grav, and both died holding him.
+Player* PartyBotAI::FormationActingTank() const
+{
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return nullptr;
+    Player* pMainTank = GetGroupMainTank();
+    if (pMainTank && pMainTank->IsAlive() && pMainTank->IsInWorld() && pMainTank->GetMapId() == me->GetMapId())
+        return pMainTank;
+    Player* pBest = nullptr;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || !pMember->IsAlive() || pMember->GetMapId() != me->GetMapId())
+            continue;
+        CombatBotRoles const role = pMember == me ? m_role : GetEffectiveRole(pMember);
+        if (role != ROLE_TANK)
+            continue;
+        if (!pBest || pMember->GetGUIDLow() < pBest->GetGUIDLow())
+            pBest = pMember;
+    }
+    return pBest;
+}
+
+// The nearest a walk along these points comes to (bx, by), every segment and not only the
+// corners: a path that bends round him can cut inside his reach between two points that are each
+// outside it.
+static float FormationPathMinDist(Movement::PointsArray const& points, float bx, float by)
+{
+    if (points.empty())
+        return std::numeric_limits<float>::max();
+    float best = std::hypot(points[0].x - bx, points[0].y - by);
+    for (size_t i = 0; i + 1 < points.size(); ++i)
+    {
+        float const ax = points[i].x, ay = points[i].y;
+        float const dx = points[i + 1].x - ax, dy = points[i + 1].y - ay;
+        float const len2 = dx * dx + dy * dy;
+        float t = len2 > 0.0001f ? ((bx - ax) * dx + (by - ay) * dy) / len2 : 0.0f;
+        t = std::max(0.0f, std::min(1.0f, t));
+        best = std::min(best, std::hypot(ax + t * dx - bx, ay + t * dy - by));
+    }
+    return best;
+}
+
+// Whether a walk along these points wades through lava anywhere, sampled every yard. The
+// navigation mesh cannot be asked: around Ragnaros it treats lava a yard deep as floor, and the
+// shortest path from the north end of his room walked the raid through it. The terrain's liquid
+// data can. The first skipFirst yards are not judged, for a bot already standing in lava whose
+// way out necessarily starts in it.
+static bool FormationPathInLava(TerrainInfo const* pTerrain, Movement::PointsArray const& points, float skipFirst)
+{
+    float walked = 0.0f;
+    for (size_t i = 0; i + 1 < points.size(); ++i)
+    {
+        Vector3 const& a = points[i];
+        Vector3 const& b = points[i + 1];
+        float const len = std::hypot(b.x - a.x, b.y - a.y);
+        uint32 const steps = std::max<uint32>(1, uint32(std::ceil(len)));
+        for (uint32 k = 0; k <= steps; ++k)
+        {
+            float const t = float(k) / float(steps);
+            if (walked + t * len < skipFirst)
+                continue;
+            float const px = a.x + t * (b.x - a.x);
+            float const py = a.y + t * (b.y - a.y);
+            float const pz = a.z + t * (b.z - a.z);
+            GridMapLiquidData liquid;
+            GridMapLiquidStatus const status =
+                pTerrain->getLiquidStatus(px, py, pz + 0.1f, MAP_LIQUID_TYPE_MAGMA, &liquid);
+            if (status != LIQUID_MAP_NO_WATER && status != LIQUID_MAP_ABOVE_WATER && liquid.level >= pz)
+                return true;
+        }
+        walked += len;
+    }
+    return false;
+}
+
+static bool FormationInLava(Unit const* pUnit)
+{
+    GridMapLiquidData liquid;
+    GridMapLiquidStatus const status = pUnit->GetTerrain()->getLiquidStatus(
+        pUnit->GetPositionX(), pUnit->GetPositionY(), pUnit->GetPositionZ() + 0.1f, MAP_LIQUID_TYPE_MAGMA, &liquid);
+    return status != LIQUID_MAP_NO_WATER && status != LIQUID_MAP_ABOVE_WATER &&
+           liquid.level >= pUnit->GetPositionZ();
+}
+
+struct FormationLeg
+{
+    bool ok = false;
+    float length = 0.0f;
+    float minDist = 0.0f;   // nearest approach to the boss's spot
+};
+
+// One leg of a walk: a real path (not the straight-line stand-in used without a mesh) that gets
+// there and touches no lava.
+static FormationLeg FormationEvaluateLeg(Unit const* pUnit, Vector3 const& from, Vector3 const& to,
+                                         float bx, float by, float skipFirst)
+{
+    FormationLeg leg;
+    PathInfo path(pUnit);
+    path.calculate(from, to);
+    PathType const type = path.getPathType();
+    if (!(type & PATHFIND_NORMAL) || (type & PATHFIND_NOT_USING_PATH))
+        return leg;
+    Vector3 const end = path.getActualEndPosition();
+    if (std::hypot(end.x - to.x, end.y - to.y) > 2.0f)
+        return leg;
+    Movement::PointsArray const& points = path.getPath();
+    if (FormationPathInLava(pUnit->GetTerrain(), points, skipFirst))
+        return leg;
+    for (size_t i = 0; i + 1 < points.size(); ++i)
+        leg.length += (points[i + 1] - points[i]).length();
+    leg.minDist = FormationPathMinDist(points, bx, by);
+    leg.ok = true;
+    return leg;
+}
+
+// Legs between two waypoints of a plan, worked out once and kept: the ground does not change.
+static std::mutex s_formationLegLock;
+static std::map<std::tuple<DungeonBossFormation const*, uint16, uint16>, FormationLeg> s_formationLegs;
+
+static constexpr float FORM_ROUTE_START_REACH = 40.0f; // waypoints a walk may start towards
+static constexpr float FORM_ROUTE_LEG_REACH = 30.0f;   // waypoint to waypoint
+static constexpr float FORM_ROUTE_POINT_REACHED = 2.0f;
+
+// A way to (tx, ty, tz) that touches no lava and, when clear is given, never comes within that
+// distance of the boss's spot: straight there when the path search's own route qualifies,
+// otherwise the shortest chain of the plan's waypoints. The legs to walk, ending with the
+// target, go in route.
+bool PartyBotAI::FormationPlanRoute(DungeonBossFormation const& f, float tx, float ty, float tz, float clear,
+                                    std::vector<DungeonFormationSpot>& route)
+{
+    route.clear();
+    float const bx = f.bossX, by = f.bossY;
+    Vector3 const start(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ());
+    Vector3 const target(tx, ty, tz);
+    float const skip = FormationInLava(me) ? 8.0f : 0.0f;
+    auto const usable = [clear](FormationLeg const& leg) { return leg.ok && (clear <= 0.0f || leg.minDist >= clear); };
+
+    if (usable(FormationEvaluateLeg(me, start, target, bx, by, skip)))
+    {
+        route.push_back({ tx, ty, tz });
+        return true;
+    }
+
+    size_t const n = f.waypoints.size();
+    if (!n)
+        return false;
+
+    // Dijkstra over the waypoints, the start and the target. Fifty odd nodes, so the plain
+    // quadratic form; the start's and the target's legs are worked out as they are needed.
+    size_t const startNode = n, targetNode = n + 1;
+    std::vector<float> dist(n + 2, std::numeric_limits<float>::max());
+    std::vector<int> prev(n + 2, -1);
+    std::vector<bool> done(n + 2, false);
+    auto const pos = [&](size_t i) -> Vector3
+    {
+        if (i == startNode) return start;
+        if (i == targetNode) return target;
+        return Vector3(f.waypoints[i].x, f.waypoints[i].y, f.waypoints[i].z);
+    };
+
+    dist[startNode] = 0.0f;
+    for (;;)
+    {
+        size_t u = n + 2;
+        for (size_t i = 0; i < n + 2; ++i)
+            if (!done[i] && dist[i] < std::numeric_limits<float>::max() && (u == n + 2 || dist[i] < dist[u]))
+                u = i;
+        if (u == n + 2 || u == targetNode)
+            break;
+        done[u] = true;
+        Vector3 const pu = pos(u);
+
+        for (size_t v = 0; v < n + 2; ++v)
+        {
+            if (done[v] || v == startNode || v == u)
+                continue;
+            Vector3 const pv = pos(v);
+            float const straight = std::hypot(pv.x - pu.x, pv.y - pu.y);
+            FormationLeg leg;
+            if (u == startNode)
+            {
+                if (v == targetNode || straight > FORM_ROUTE_START_REACH)
+                    continue;
+                leg = FormationEvaluateLeg(me, pu, pv, bx, by, skip);
+            }
+            else if (v == targetNode)
+            {
+                if (straight > FORM_ROUTE_START_REACH)
+                    continue;
+                leg = FormationEvaluateLeg(me, pu, pv, bx, by, 0.0f);
+            }
+            else
+            {
+                if (straight > FORM_ROUTE_LEG_REACH)
+                    continue;
+                auto const key = std::make_tuple(&f, uint16(std::min(u, v)), uint16(std::max(u, v)));
+                bool known = false;
+                {
+                    std::lock_guard<std::mutex> guard(s_formationLegLock);
+                    auto const itr = s_formationLegs.find(key);
+                    if (itr != s_formationLegs.end())
+                    {
+                        leg = itr->second;
+                        known = true;
+                    }
+                }
+                if (!known)
+                {
+                    leg = FormationEvaluateLeg(me, pos(std::min(u, v)), pos(std::max(u, v)), bx, by, 0.0f);
+                    std::lock_guard<std::mutex> guard(s_formationLegLock);
+                    s_formationLegs[key] = leg;
+                }
+            }
+            if (!usable(leg))
+                continue;
+            if (dist[u] + leg.length < dist[v])
+            {
+                dist[v] = dist[u] + leg.length;
+                prev[v] = int(u);
+            }
+        }
+    }
+
+    if (prev[targetNode] < 0)
+        return false;
+    std::vector<size_t> chain;
+    for (int i = int(targetNode); i >= 0 && size_t(i) != startNode; i = prev[i])
+        chain.push_back(size_t(i));
+    std::reverse(chain.begin(), chain.end());
+    for (size_t i : chain)
+    {
+        Vector3 const p = pos(i);
+        route.push_back({ p.x, p.y, p.z });
+    }
+    return true;
+}
+
+// Walks the current route leg by leg. False once the last leg is reached or there is none.
+bool PartyBotAI::FormationFollowRoute(char const* why)
+{
+    if (m_formationRoute.empty())
+        return false;
+    while (m_formationRouteNext + 1 < m_formationRoute.size() &&
+           me->GetDistance2d(m_formationRoute[m_formationRouteNext].x, m_formationRoute[m_formationRouteNext].y) <=
+               FORM_ROUTE_POINT_REACHED)
+        ++m_formationRouteNext;
+
+    DungeonFormationSpot const& leg = m_formationRoute[m_formationRouteNext];
+    if (m_formationRouteNext + 1 == m_formationRoute.size() && me->GetDistance2d(leg.x, leg.y) <= FORM_ARRIVE)
+    {
+        m_formationRoute.clear();
+        m_formationRouteNext = 0;
+        return false;
+    }
+
+    if (me->IsMoving() && me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+    {
+        float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+        if (me->GetMotionMaster()->GetDestination(dx, dy, dz) && std::hypot(dx - leg.x, dy - leg.y) < 1.5f)
+            return true;
+    }
+
+    me->GetMotionMaster()->Clear(false, true);
+    TagMove(__func__)->MovePoint(0, leg.x, leg.y, leg.z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+    m_formationWalkMs = WorldTimer::getMSTime();
+
+    if (IsCombatLogged())
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] formationwalk bot='%s' role=%s to (%.1f %.1f) from (%.1f %.1f) %.1fy "
+                 "leg=%u/%u why=%s",
+                 me->GetName(), GetRoleName(m_role), leg.x, leg.y, me->GetPositionX(), me->GetPositionY(),
+                 me->GetDistance2d(leg.x, leg.y), uint32(m_formationRouteNext + 1), uint32(m_formationRoute.size()),
+                 why);
+    return true;
+}
+
+static void FormationStopWalking(Player* pBot)
+{
+    MovementGeneratorType const gen = pBot->GetMotionMaster()->GetCurrentMovementGeneratorType();
+    if (gen == POINT_MOTION_TYPE || gen == CHASE_MOTION_TYPE || gen == FOLLOW_MOTION_TYPE)
+    {
+        pBot->GetMotionMaster()->Clear(false, true);
+        pBot->GetMotionMaster()->MoveIdle();
+    }
+}
+
+// A re-pull: he is up, out of combat and attackable, and anybody who walks within his reach
+// pulls him. Stand on the own spot when it and the whole way to it are outside that reach and
+// out of the lava, otherwise on the first staging spot (taken in slot order) that is, otherwise
+// where already standing. Returns true while walking. The choice is kept until it is reached,
+// and searched again at most every two seconds, because each candidate costs path searches.
+bool PartyBotAI::FormationRepullStand(DungeonBossFormation const& f, Creature const* pBoss, uint32 slot,
+                                      float spotX, float spotY, float spotZ)
+{
+    float const bx = pBoss->GetPositionX(), by = pBoss->GetPositionY();
+    float const clear = f.repullClearRadius;
+
+    if (m_formationRepullSet)
+    {
+        if (me->GetDistance2d(m_formationRepullX, m_formationRepullY) <= FORM_ARRIVE)
+        {
+            m_formationRoute.clear();
+            FormationStopWalking(me);
+            return false;
+        }
+        if (!m_formationRoute.empty() &&
+            std::hypot(m_formationRouteTX - m_formationRepullX, m_formationRouteTY - m_formationRepullY) < 1.5f &&
+            FormationFollowRoute("to wait for the re-pull"))
+            return true;
+    }
+
+    uint32 const now = WorldTimer::getMSTime();
+    if (m_formationRepullMs && WorldTimer::getMSTimeDiff(m_formationRepullMs, now) < 2000)
+        return false;
+    m_formationRepullMs = now ? now : 1;
+
+    std::vector<DungeonFormationSpot> candidates;
+    if (std::hypot(spotX - bx, spotY - by) >= clear)
+        candidates.push_back({ spotX, spotY, spotZ });
+    for (size_t k = 0; k < f.stagingSpots.size(); ++k)
+        candidates.push_back(f.stagingSpots[(slot + k) % f.stagingSpots.size()]);
+
+    for (DungeonFormationSpot const& c : candidates)
+    {
+        // Never a spot in lava, whatever the table says: a path search ends on a lava surface
+        // as readily as on a floor, and the first re-pull rez spot was one.
+        GridMapLiquidData liquid;
+        GridMapLiquidStatus const status = me->GetTerrain()->getLiquidStatus(c.x, c.y, c.z + 0.1f, MAP_LIQUID_TYPE_MAGMA, &liquid);
+        if (status != LIQUID_MAP_NO_WATER && status != LIQUID_MAP_ABOVE_WATER && liquid.level >= c.z)
+            continue;
+        if (me->GetDistance2d(c.x, c.y) <= FORM_ARRIVE)
+        {
+            m_formationRepullSet = true;
+            m_formationRepullX = c.x; m_formationRepullY = c.y; m_formationRepullZ = c.z;
+            return false;
+        }
+        std::vector<DungeonFormationSpot> route;
+        if (!FormationPlanRoute(f, c.x, c.y, c.z, clear, route))
+            continue;
+        m_formationRepullSet = true;
+        m_formationRepullX = c.x; m_formationRepullY = c.y; m_formationRepullZ = c.z;
+        m_formationRoute = route;
+        m_formationRouteNext = 0;
+        m_formationRouteTX = c.x; m_formationRouteTY = c.y;
+        return FormationFollowRoute("to wait for the re-pull");
+    }
+
+    // Nowhere to go without passing him or wading: stay put rather than pull him.
+    m_formationRepullSet = false;
+    m_formationRoute.clear();
+    FormationStopWalking(me);
+    if (IsCombatLogged() && (!m_formationHoldLogMs || WorldTimer::getMSTimeDiff(m_formationHoldLogMs, now) >= 15000))
+    {
+        m_formationHoldLogMs = now ? now : 1;
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] formationhold bot='%s' at (%.1f %.1f) boss=%.1fy why=no way clear of him and the lava",
+                 me->GetName(), me->GetPositionX(), me->GetPositionY(), me->GetDistance2d(bx, by));
+    }
+    return false;
+}
+
+bool PartyBotAI::FormationWalkTo(DungeonBossFormation const& f, float x, float y, float z, char const* why)
+{
+    // Already on a route there: keep walking it.
+    if (!m_formationRoute.empty() && std::hypot(m_formationRouteTX - x, m_formationRouteTY - y) < 1.5f)
+    {
+        if (FormationFollowRoute(why))
+            return true;
+    }
+    m_formationRoute.clear();
+    m_formationRouteNext = 0;
+
+    // Already on the way there: leave the spline alone.
+    if (me->IsMoving() &&
+        me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+    {
+        float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+        if (me->GetMotionMaster()->GetDestination(dx, dy, dz) && std::hypot(dx - x, dy - y) < 1.5f)
+            return true;
+    }
+
+    uint32 const now = WorldTimer::getMSTime();
+    bool const inLava = FormationInLava(me);
+    if (inLava || !m_formationRouteFailMs || WorldTimer::getMSTimeDiff(m_formationRouteFailMs, now) >= 3000)
+    {
+        std::vector<DungeonFormationSpot> route;
+        if (FormationPlanRoute(f, x, y, z, 0.0f, route))
+        {
+            m_formationRouteFailMs = 0;
+            m_formationRoute = route;
+            m_formationRouteNext = 0;
+            m_formationRouteTX = x; m_formationRouteTY = y;
+            return FormationFollowRoute(why);
+        }
+        m_formationRouteFailMs = now ? now : 1;
+    }
+
+    // No way there that stays out of the lava. Standing in it already, the straight line out is
+    // still better than staying; otherwise stay where it is safe.
+    if (inLava)
+    {
+        me->GetMotionMaster()->Clear(false, true);
+        TagMove(__func__)->MovePoint(0, x, y, z, MOVE_RUN_MODE);
+        m_formationWalkMs = now;
+        if (IsCombatLogged())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] formationwalk bot='%s' role=%s to (%.1f %.1f) from (%.1f %.1f) %.1fy "
+                     "leg=0/0 why=straight out of the lava",
+                     me->GetName(), GetRoleName(m_role), x, y, me->GetPositionX(), me->GetPositionY(),
+                     me->GetDistance2d(x, y));
+        return true;
+    }
+
+    FormationStopWalking(me);
+    if (IsCombatLogged() && (!m_formationHoldLogMs || WorldTimer::getMSTimeDiff(m_formationHoldLogMs, now) >= 15000))
+    {
+        m_formationHoldLogMs = now ? now : 1;
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] formationhold bot='%s' at (%.1f %.1f) spot (%.1f %.1f) why=no way there out of the lava",
+                 me->GetName(), me->GetPositionX(), me->GetPositionY(), x, y);
+    }
+    return false;
+}
+
+bool PartyBotAI::UpdateFormationFight()
+{
+    if (!m_formationPinned)
+        return false;
+    if (!me->IsAlive() || me->IsTaxiFlying() ||
+        me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL))
+        return false;
+
+    DungeonBossFormation const* f = nullptr;
+    Creature* pBoss = FindFormationBoss(f);
+    if (!f)
+        return false;
+
+    bool const immune = pBoss && pBoss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PLAYER);
+    bool waiting = !pBoss || !pBoss->IsInCombat() || immune;
+    bool const submerged = !waiting && pBoss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+
+    // After a wipe he stays up, out of combat and attackable, and pulls anyone who comes near.
+    // Everyone waits clear of him until the tank who holds him has been told to go.
+    bool const repull = pBoss && !pBoss->IsInCombat() && !immune;
+    Player* pActingTank = FormationActingTank();
+    bool const isActing = pActingTank == me;
+    bool const pulling = repull && isActing &&
+                         (IsGroupOrderedOnto(pBoss) || me->GetVictim() == pBoss);
+    if (pulling)
+        waiting = false;
+
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    uint32 slot = 0;
+    char const* kind = "";
+    if (!FormationSpotFor(*f, pBoss, waiting, x, y, z, slot, kind))
+        return false;
+    if (!repull)
+        m_formationRepullSet = false;
+
+    bool const melee = kind[0] == 'm';
+    bool const isTankRole = m_role == ROLE_TANK;
+    float const bx = pBoss ? pBoss->GetPositionX() : f->bossX;
+    float const by = pBoss ? pBoss->GetPositionY() : f->bossY;
+    float const fromBoss = me->GetDistance2d(bx, by);
+    float const fromSpot = me->GetDistance2d(x, y);
+
+    // Nobody but the tank who is pulling lays a finger on him before he is fought: a Frostbolt
+    // from the staging ground reaches him, and so would a pet.
+    if (waiting && !pulling && pBoss)
+    {
+        if (me->GetVictim() == pBoss)
+            me->AttackStop();
+        if (repull)
+            return FormationRepullStand(*f, pBoss, slot, x, y, z) || IsGroupOrderedOnto(pBoss);
+    }
+
+    if (pulling && me->GetVictim() != pBoss)
+        AttackStart(pBoss);
+
+    // The tank who holds him takes him, and takes him back after every Wrath: it zeroes his threat
+    // list, and from zero whoever does anything first owns him. Taunt sets the tank's threat to
+    // the top of the list and forces three seconds of swings, which is all the lead the rest
+    // need. The other tanks stand by on the arc without attacking, and step in only when the
+    // holding tank is dead or thrown out of his reach.
+    bool standBy = false;
+    if (pBoss && !waiting && !submerged && isTankRole)
+    {
+        Unit* pHolder = pBoss->GetVictim();
+        bool const wiped = pBoss->GetThreatManager().getThreat(me) <= 0.0f;
+        bool wantTaunt = false;
+        if (isActing)
+        {
+            if (me->GetVictim() != pBoss)
+                AttackStart(pBoss);
+            wantTaunt = pHolder != me || wiped;
+
+            // Elemental Fire is most of what kills the tank holding him: an absorb for it at the
+            // pull and whenever it has been used up and the potion timer is back.
+            if (!me->HasAura(BOT_SPELL_GREATER_FIRE_PROTECTION) &&
+                me->GetHealthPercent() >= CB_POTION_HEALTH_PERCENT && TryUseFireProtectionPotion())
+            {
+                if (IsCombatLogged())
+                    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                             "[BotCombat] formationfirepot bot='%s' hp=%.0f",
+                             me->GetName(), me->GetHealthPercent());
+                return true;
+            }
+        }
+        else
+        {
+            standBy = true;
+            if (me->GetVictim() == pBoss)
+                me->AttackStop();
+            bool const holderIsTank = pHolder && pHolder->IsPlayer() &&
+                                      GetEffectiveRole(pHolder->ToPlayer()) == ROLE_TANK;
+            bool const actingCannotHold = !pActingTank || !pBoss->CanReachWithMeleeAutoAttack(pActingTank);
+            wantTaunt = pHolder && pHolder->IsPlayer() && !holderIsTank && actingCannotHold;
+        }
+
+        if (wantTaunt && me->GetClass() == CLASS_WARRIOR && pBoss->CanReachWithMeleeAutoAttack(me) &&
+            m_spells.warrior.pTaunt && CanTryToCastSpell(pBoss, m_spells.warrior.pTaunt) &&
+            DoCastSpell(pBoss, m_spells.warrior.pTaunt) == SPELL_CAST_OK)
+        {
+            if (IsCombatLogged())
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                         "[BotCombat] formationtaunt bot='%s' main=%u holder='%s' wiped=%u",
+                         me->GetName(), uint32(isActing), pHolder ? pHolder->GetName() : "none",
+                         uint32(wiped));
+            return true;
+        }
+    }
+
+    // Damage dealers on him once he can be hit and nothing else is up.
+    if (pBoss && !waiting && !submerged && m_role != ROLE_HEALER && !isTankRole && !me->GetVictim())
+        AttackStart(pBoss);
+
+    // Where to be. Ranged and healers get some slack before walking back: a knockback or a step
+    // of the class's own positioning is not worth a cast, and a hunter on a five yard leash spent
+    // a whole fight walking to its spot instead of shooting.
+    bool needWalk;
+    if (melee && !waiting)
+        needWalk = fromBoss < f->meleeMinRadius || fromBoss > f->meleeMaxRadius ||
+                   fromSpot > FORM_MELEE_SLOT_SLACK;
+    else if (!melee && !waiting)
+        needWalk = fromSpot > FORM_RANGED_SLACK;
+    else
+        needWalk = fromSpot > FORM_ARRIVE;
+    // Standing in lava is never inside the slack.
+    if (!needWalk && fromSpot > 1.0f && FormationInLava(me))
+        needWalk = true;
+
+    if (IsCombatLogged())
+    {
+        uint32 const now = WorldTimer::getMSTime();
+        if (!m_formationLogMs || WorldTimer::getMSTimeDiff(m_formationLogMs, now) >= 15000)
+        {
+            m_formationLogMs = now ? now : 1;
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] formation bot='%s' kind=%s slot=%u state=%s at (%.1f %.1f) "
+                     "spot (%.1f %.1f) off=%.1f boss=%.1fy reach=%u walk=%u acting=%u",
+                     me->GetName(), kind, slot,
+                     pulling ? "pull" : waiting ? "wait" : submerged ? "submerged" : "fight",
+                     me->GetPositionX(), me->GetPositionY(), x, y, fromSpot, fromBoss,
+                     uint32(pBoss && pBoss->CanReachWithMeleeAutoAttack(me)), uint32(needWalk),
+                     uint32(isActing));
+        }
+    }
+
+    if (needWalk)
+        return FormationWalkTo(*f, x, y, z, pulling ? "to pull him" : waiting ? "to the spot before the pull" : "back to the spot");
+
+    // On the spot: stop whatever generator would carry the bot off it, and face him.
+    MovementGeneratorType const gen = me->GetMotionMaster()->GetCurrentMovementGeneratorType();
+    if (gen == POINT_MOTION_TYPE || gen == CHASE_MOTION_TYPE || gen == FOLLOW_MOTION_TYPE ||
+        gen == DISTANCING_MOTION_TYPE)
+    {
+        me->GetMotionMaster()->Clear(false, true);
+        me->GetMotionMaster()->MoveIdle();
+    }
+    Unit* pFace = me->GetVictim() ? me->GetVictim() : pBoss;
+    if (pFace && !me->IsMoving() && !me->IsNonMeleeSpellCasted(false) && !me->HasInArc(pFace, float(M_PI) / 3.0f))
+        me->SetFacingToObject(pFace);
+    return standBy;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Professions: the miner, the smith, and the trade that hands over what was made.
+//
+// Gathering follows the leader rather than a route. A deposit is mined when the leader has walked
+// within PROF_GATHER_NEAR_LEADER of it, nothing hostile is alive within PROF_NODE_CLEAR of it, and
+// the way there is a real path that touches no lava; the raid's own pace decides what gets mined,
+// and the bot never wanders into a pack the raid has not reached. Crafting and buying are explicit
+// orders (.raidguild craft / buy): the bot walks to the forge, anvil or vendor and works there.
+// ---------------------------------------------------------------------------------------------
+
+#include "Chat.h"
+#include "Bag.h"
+#include "TradeData.h"
+#include "SpellMgr.h"
+#include "ObjectAccessor.h"
+#include "Packets/Loot.h"
+#include "Packets/Trade.h"
+#include <cstdarg>
+
+static constexpr float PROF_GATHER_NEAR_LEADER = 30.0f;  // the leader has walked this close to it
+static constexpr float PROF_GATHER_MAX_WALK = 60.0f;     // and the bot is no further than this
+static constexpr float PROF_NODE_CLEAR = 25.0f;          // nothing hostile alive within this of it
+static constexpr float PROF_NODE_REACH = 3.5f;           // close enough to mine
+static constexpr uint32 PROF_WALK_GIVE_UP_MS = 20000;
+static constexpr uint32 PROF_GATHER_SCAN_MS = 1000;
+static constexpr uint32 PROF_TRADE_SETTLE_MS = 700;     // let the window open before filling it
+static constexpr uint32 PROF_MINING_PICK = 2901;
+static constexpr uint32 PROF_SPELL_GENERIC_LEARN = 483;
+
+namespace
+{
+// The Mining skill a gameobject's lock asks for: 0 when it is not a mining node at all, and at
+// least 1 for one that asks for none (copper).
+uint32 MiningSkillFor(GameObject const* go)
+{
+    if (!go || go->GetGoType() != GAMEOBJECT_TYPE_CHEST)
+        return 0;
+    LockEntry const* lock = sLockStore.LookupEntry(go->GetGOInfo()->GetLockId());
+    if (!lock)
+        return 0;
+    for (uint32 j = 0; j < MAX_LOCK_CASE; ++j)
+        if (lock->Type[j] == LOCK_KEY_SKILL && lock->Index[j] == LOCKTYPE_MINING)
+            return std::max<uint32>(1, lock->Skill[j]);
+    return 0;
+}
+
+struct MiningNodeCheck
+{
+    bool operator()(GameObject* go) const
+    {
+        return go && go->isSpawned() && go->getLootState() == GO_READY && MiningSkillFor(go) != 0;
+    }
+};
+
+struct SpellFocusCheck
+{
+    uint32 focusId;
+    bool operator()(GameObject* go) const
+    {
+        return go && go->isSpawned() && go->GetGoType() == GAMEOBJECT_TYPE_SPELL_FOCUS &&
+               go->GetGOInfo()->spellFocus.focusId == focusId;
+    }
+};
+
+// Something that would come for a bot mining next to it: alive, hostile, selectable and a
+// creature rather than a player or a hidden trigger.
+struct NodeGuardCheck
+{
+    WorldObject const* node;
+    Unit const* bot;
+    float range;
+    WorldObject const& GetFocusObject() const { return *node; }
+    bool operator()(Unit* u) const
+    {
+        if (!u || !u->IsAlive() || u->IsPlayer() || u->IsCharmerOrOwnerPlayerOrPlayerItself())
+            return false;
+        if (u->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE))
+            return false;
+        return node->IsWithinDistInMap(u, range) && bot->IsHostileTo(u);
+    }
+};
+
+template <class F>
+void ForEachCarriedItem(Player* p, F&& f)
+{
+    for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
+        if (Item* pItem = p->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
+            f(pItem);
+    for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
+        if (Bag* pBag = dynamic_cast<Bag*>(p->GetItemByPos(INVENTORY_SLOT_BAG_0, bag)))
+            for (uint32 i = 0; i < pBag->GetBagSize(); ++i)
+                if (Item* pItem = pBag->GetItemByPos(uint8(i)))
+                    f(pItem);
+}
+
+// The highest rank of Mining this bot knows, the spell that opens a deposit.
+uint32 KnownMiningSpell(Player const* p)
+{
+    for (uint32 id : { 10248u, 3564u, 2576u, 2575u })
+        if (p->HasSpell(id))
+            return id;
+    return 0;
+}
+}
+
+void PartyBotAI::ProfessionReport(char const* fmt, ...) const
+{
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+
+    Player* pTo = m_profReportTo ? ObjectAccessor::FindPlayer(m_profReportTo) : nullptr;
+    if (!pTo)
+        pTo = GetPartyLeader();
+    if (pTo && pTo->GetSession() && !pTo->IsBot())
+        ChatHandler(pTo).PSendSysMessage("%s: %s", me->GetName(), buf);
+
+    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] prof bot='%s' %s", me->GetName(), buf);
+}
+
+bool PartyBotAI::ProfessionWalkTo(WorldObject const* pObject, float range, bool& failed)
+{
+    failed = false;
+    uint32 const now = WorldTimer::getMSTime();
+    if (me->GetDistance(pObject) <= range)
+    {
+        m_profWalkTarget.Clear();
+        m_craftWalkSinceMs = 0;
+        MovementGeneratorType const gen = me->GetMotionMaster()->GetCurrentMovementGeneratorType();
+        if (gen == POINT_MOTION_TYPE || gen == FOLLOW_MOTION_TYPE || gen == CHASE_MOTION_TYPE)
+        {
+            me->StopMoving();
+            me->GetMotionMaster()->Clear(false, true);
+            me->GetMotionMaster()->MoveIdle();
+        }
+        return false;
+    }
+
+    if (m_profWalkTarget != pObject->GetObjectGuid())
+    {
+        m_profWalkTarget = pObject->GetObjectGuid();
+        m_craftWalkSinceMs = now ? now : 1;
+    }
+    else if (WorldTimer::getMSTimeDiff(m_craftWalkSinceMs, now) > PROF_WALK_GIVE_UP_MS)
+    {
+        m_profWalkTarget.Clear();
+        m_craftWalkSinceMs = 0;
+        failed = true;
+        return false;
+    }
+
+    if (me->IsMoving() && me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+    {
+        float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+        if (me->GetMotionMaster()->GetDestination(dx, dy, dz) &&
+            std::hypot(dx - pObject->GetPositionX(), dy - pObject->GetPositionY()) < 1.0f)
+            return true;
+    }
+    me->GetMotionMaster()->Clear(false, true);
+    TagMove(__func__)->MovePoint(0, pObject->GetPositionX(), pObject->GetPositionY(), pObject->GetPositionZ(),
+                                 MOVE_PATHFINDING | MOVE_RUN_MODE);
+    return true;
+}
+
+bool PartyBotAI::UpdateProfessionWork()
+{
+    m_profBusy = false;
+    if (!me->IsAlive() || me->IsInCombat())
+        return false;
+    // Mid-cast on a deposit or at the anvil: stay put until it lands.
+    if (me->IsNonMeleeSpellCasted(false))
+        return m_profBusy = bool(m_craftSpell || m_gatherNode);
+    if (Player* pLeader = GetPartyLeader())
+        if (pLeader->IsInCombat())
+            return false;
+
+    if (m_buyItem && UpdateBuying())
+        return m_profBusy = true;
+    if (m_craftSpell && UpdateCrafting())
+        return m_profBusy = true;
+    if (m_gather && UpdateGathering())
+        return m_profBusy = true;
+    return false;
+}
+
+bool PartyBotAI::UpdateGathering()
+{
+    uint32 const skill = me->GetSkillValue(SKILL_MINING);
+    uint32 const spellId = KnownMiningSpell(me);
+    Player* pLeader = GetPartyLeader();
+    if (!skill || !spellId || !pLeader || pLeader->GetMapId() != me->GetMapId())
+        return false;
+    if (!me->HasItemCount(PROF_MINING_PICK, 1))
+    {
+        ProfessionReport("gather off: no Mining Pick in the bags.");
+        m_gather = false;
+        return false;
+    }
+
+    GameObject* pNode = m_gatherNode ? me->GetMap()->GetGameObject(m_gatherNode) : nullptr;
+
+    // A deposit opened by the last cast: take everything and let it go. A deposit with uses left
+    // comes back ready, and the next pass mines it again.
+    if (pNode && me->GetLootGuid() == pNode->GetObjectGuid())
+    {
+        WorldSession* pSession = me->GetSession();
+        uint32 const maxSlot = pNode->loot.GetMaxSlotInLootFor(me->GetGUIDLow());
+        for (uint32 slot = 0; slot < maxSlot; ++slot)
+        {
+            WorldPackets::Loot::AutoStoreLootItem take;
+            take.lootSlot = uint8(slot);
+            pSession->HandleAutostoreLootItemOpcode(take);
+        }
+        pSession->DoLootRelease(pNode->GetObjectGuid());
+        ++m_gatherMined;
+        if (IsCombatLogged())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] prof bot='%s' mined entry=%u at (%.1f %.1f) ore_now=%u",
+                     me->GetName(), pNode->GetEntry(), pNode->GetPositionX(), pNode->GetPositionY(),
+                     me->GetItemCount(11370));
+        return true;
+    }
+
+    if (pNode && (!pNode->isSpawned() || pNode->getLootState() != GO_READY ||
+                  !pLeader->IsWithinDistInMap(pNode, PROF_GATHER_MAX_WALK)))
+    {
+        if (!pNode->isSpawned() || pNode->getLootState() != GO_READY)
+            ProfessionReport("mined out %s; carrying %u Dark Iron Ore.", pNode->GetGOInfo()->name.c_str(),
+                             me->GetItemCount(11370));
+        m_gatherNode.Clear();
+        pNode = nullptr;
+    }
+
+    if (!pNode)
+    {
+        uint32 const now = WorldTimer::getMSTime();
+        if (m_gatherScanMs && WorldTimer::getMSTimeDiff(m_gatherScanMs, now) < PROF_GATHER_SCAN_MS)
+            return false;
+        m_gatherScanMs = now ? now : 1;
+
+        std::list<GameObject*> found;
+        MiningNodeCheck check;
+        MaNGOS::GameObjectListSearcher<MiningNodeCheck> searcher(found, check);
+        Cell::VisitGridObjects(pLeader, searcher, PROF_GATHER_NEAR_LEADER);
+
+        float best = std::numeric_limits<float>::max();
+        for (GameObject* go : found)
+        {
+            if (MiningSkillFor(go) > skill || !pLeader->IsWithinDistInMap(go, PROF_GATHER_NEAR_LEADER) ||
+                !me->IsWithinDistInMap(go, PROF_GATHER_MAX_WALK))
+                continue;
+            if (std::find(m_gatherSkipped.begin(), m_gatherSkipped.end(), go->GetObjectGuid()) != m_gatherSkipped.end())
+                continue;
+
+            Unit* pGuard = nullptr;
+            NodeGuardCheck guard{ go, me, PROF_NODE_CLEAR };
+            MaNGOS::UnitSearcher<NodeGuardCheck> guardSearch(pGuard, guard);
+            Cell::VisitAllObjects(go, guardSearch, PROF_NODE_CLEAR);
+            if (pGuard)
+                continue;
+
+            float const d = me->GetDistance(go);
+            if (d < best)
+            {
+                best = d;
+                pNode = go;
+            }
+        }
+        if (!pNode)
+            return false;
+
+        // The whole way, not just the end: deposits in this place sit beside lava, and the
+        // navigation mesh walks through the shallow kind.
+        PathInfo path(me);
+        Vector3 const from(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ());
+        Vector3 const to(pNode->GetPositionX(), pNode->GetPositionY(), pNode->GetPositionZ());
+        path.calculate(from, to);
+        PathType const type = path.getPathType();
+        Vector3 const end = path.getActualEndPosition();
+        bool const reaches = (type & PATHFIND_NORMAL) && !(type & PATHFIND_NOT_USING_PATH) &&
+                             std::hypot(end.x - to.x, end.y - to.y) <= PROF_NODE_REACH + 1.0f;
+        if (!reaches || FormationPathInLava(me->GetTerrain(), path.getPath(), 0.0f))
+        {
+            m_gatherSkipped.push_back(pNode->GetObjectGuid());
+            ProfessionReport("skipping %s at (%.0f %.0f): %s.", pNode->GetGOInfo()->name.c_str(), pNode->GetPositionX(),
+                             pNode->GetPositionY(), reaches ? "the way there crosses lava" : "no path to it");
+            return false;
+        }
+
+        m_gatherNode = pNode->GetObjectGuid();
+        ProfessionReport("going to mine %s, %.0f yards away.", pNode->GetGOInfo()->name.c_str(), me->GetDistance(pNode));
+    }
+
+    bool failed = false;
+    if (ProfessionWalkTo(pNode, PROF_NODE_REACH, failed))
+        return true;
+    if (failed)
+    {
+        m_gatherSkipped.push_back(pNode->GetObjectGuid());
+        m_gatherNode.Clear();
+        ProfessionReport("could not reach %s, leaving it.", pNode->GetGOInfo()->name.c_str());
+        return false;
+    }
+
+    me->SetFacingToObject(pNode);
+    SpellCastResult const res = me->CastSpell(pNode, spellId, false);
+    if (res != SPELL_CAST_OK)
+    {
+        m_gatherSkipped.push_back(pNode->GetObjectGuid());
+        m_gatherNode.Clear();
+        ProfessionReport("cannot mine %s (cast result %u), leaving it.", pNode->GetGOInfo()->name.c_str(), uint32(res));
+        return false;
+    }
+    return true;
+}
+
+uint32 PartyBotAI::QueueCraft(uint32 spellId, uint32 count, std::string& why)
+{
+    SpellEntry const* pSpell = sSpellMgr.GetSpellEntry(spellId);
+    if (!pSpell || !me->HasSpell(spellId))
+    {
+        why = "does not know that recipe";
+        return 0;
+    }
+    uint32 most = std::numeric_limits<uint32>::max();
+    for (uint32 i = 0; i < MAX_SPELL_REAGENTS; ++i)
+    {
+        if (pSpell->Reagent[i] <= 0 || !pSpell->ReagentCount[i])
+            continue;
+        most = std::min(most, me->GetItemCount(uint32(pSpell->Reagent[i])) / pSpell->ReagentCount[i]);
+    }
+    if (most == std::numeric_limits<uint32>::max())
+        most = count ? count : 1;
+    if (!most)
+    {
+        why = "is short of reagents";
+        return 0;
+    }
+    m_craftSpell = spellId;
+    m_craftLeft = count ? std::min(count, most) : most;
+    m_craftDone = 0;
+    m_profWalkTarget.Clear();
+    return m_craftLeft;
+}
+
+bool PartyBotAI::UpdateCrafting()
+{
+    SpellEntry const* pSpell = sSpellMgr.GetSpellEntry(m_craftSpell);
+    auto const finish = [&](char const* why)
+    {
+        uint32 made = 0;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (pSpell && pSpell->Effect[i] == SPELL_EFFECT_CREATE_ITEM)
+                made = uint32(pSpell->EffectItemType[i]);
+        ItemPrototype const* pMade = made ? sObjectMgr.GetItemPrototype(made) : nullptr;
+        ProfessionReport("%s %u x %s%s%s; now carrying %u.", m_craftDone ? "made" : "made none of", m_craftDone,
+                         pMade ? pMade->Name1 : "?", why ? ", stopped: " : "", why ? why : "",
+                         made ? me->GetItemCount(made) : 0);
+        m_craftSpell = 0;
+        m_craftLeft = 0;
+        m_craftDone = 0;
+        return false;
+    };
+    if (!pSpell)
+        return finish("unknown spell");
+    if (!m_craftLeft)
+        return finish(nullptr);
+    for (uint32 i = 0; i < MAX_SPELL_REAGENTS; ++i)
+        if (pSpell->Reagent[i] > 0 && pSpell->ReagentCount[i] &&
+            me->GetItemCount(uint32(pSpell->Reagent[i])) < pSpell->ReagentCount[i])
+        {
+            ItemPrototype const* pR = sObjectMgr.GetItemPrototype(uint32(pSpell->Reagent[i]));
+            static char msg[128];
+            snprintf(msg, sizeof(msg), "out of %s", pR ? pR->Name1 : "a reagent");
+            return finish(msg);
+        }
+
+    if (pSpell->RequiresSpellFocus)
+    {
+        std::list<GameObject*> found;
+        SpellFocusCheck check{ pSpell->RequiresSpellFocus };
+        MaNGOS::GameObjectListSearcher<SpellFocusCheck> searcher(found, check);
+        Cell::VisitGridObjects(me, searcher, 100.0f);
+        GameObject* pFocus = nullptr;
+        for (GameObject* go : found)
+            if (!pFocus || me->GetDistance(go) < me->GetDistance(pFocus))
+                pFocus = go;
+        if (!pFocus)
+            return finish(pSpell->RequiresSpellFocus == 543 ? "no Black Forge within 100 yards" :
+                          pSpell->RequiresSpellFocus == 623 ? "no Black Anvil within 100 yards" :
+                                                              "the forge it needs is not within 100 yards");
+        float const reach = std::max(2.0f, float(pFocus->GetGOInfo()->spellFocus.dist) - 3.0f);
+        bool failed = false;
+        if (ProfessionWalkTo(pFocus, reach, failed))
+            return true;
+        if (failed)
+            return finish("could not reach the forge");
+    }
+
+    SpellCastResult const res = me->CastSpell(me, m_craftSpell, false);
+    if (res != SPELL_CAST_OK)
+    {
+        static char msg[64];
+        snprintf(msg, sizeof(msg), "cast result %u", uint32(res));
+        return finish(msg);
+    }
+    --m_craftLeft;
+    ++m_craftDone;
+    return true;
+}
+
+bool PartyBotAI::QueueBuy(Creature const* pVendor, uint32 itemEntry, std::string& why)
+{
+    ItemPrototype const* pProto = sObjectMgr.GetItemPrototype(itemEntry);
+    if (!pProto)
+    {
+        why = "no such item";
+        return false;
+    }
+    if (me->GetMoney() < pProto->BuyPrice)
+    {
+        why = "needs " + std::to_string(pProto->BuyPrice / 10000) + "g " + std::to_string(pProto->BuyPrice / 100 % 100) +
+              "s and has " + std::to_string(me->GetMoney() / 10000) + "g " + std::to_string(me->GetMoney() / 100 % 100) + "s";
+        return false;
+    }
+    if (pProto->RequiredSkill && me->GetSkillValue(pProto->RequiredSkill) < pProto->RequiredSkillRank)
+    {
+        why = "needs " + std::to_string(pProto->RequiredSkillRank) + " in the profession it is for";
+        return false;
+    }
+    m_buyItem = itemEntry;
+    m_buyVendor = pVendor->GetObjectGuid();
+    m_profWalkTarget.Clear();
+    return true;
+}
+
+bool PartyBotAI::UpdateBuying()
+{
+    uint32 const entry = m_buyItem;
+    Creature* pVendor = me->GetMap()->GetCreature(m_buyVendor);
+    ItemPrototype const* pProto = sObjectMgr.GetItemPrototype(entry);
+    auto const stop = [&](char const* why)
+    {
+        ProfessionReport("did not buy %s: %s.", pProto ? pProto->Name1 : "it", why);
+        m_buyItem = 0;
+        m_buyVendor.Clear();
+        return false;
+    };
+    if (!pVendor || !pVendor->IsAlive() || !pProto)
+        return stop("the vendor is gone");
+
+    bool failed = false;
+    if (ProfessionWalkTo(pVendor, INTERACTION_DISTANCE - 1.5f, failed))
+        return true;
+    if (failed)
+        return stop("could not reach the vendor");
+
+    uint32 const before = me->GetItemCount(entry);
+    if (!me->BuyItemFromVendor(pVendor->GetObjectGuid(), entry, 1, NULL_BAG, NULL_SLOT) ||
+        me->GetItemCount(entry) <= before)
+        return stop("the vendor refused (reputation, money or bag space)");
+
+    m_buyItem = 0;
+    m_buyVendor.Clear();
+
+    // Plans and patterns teach through a spell whose effect is the learning; read them now.
+    uint32 learned = 0;
+    for (auto const& s : pProto->Spells)
+    {
+        if (!s.SpellId || s.SpellId == PROF_SPELL_GENERIC_LEARN)
+            continue;
+        if (SpellEntry const* pTeach = sSpellMgr.GetSpellEntry(s.SpellId))
+            for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                if (pTeach->Effect[i] == SPELL_EFFECT_LEARN_SPELL && pTeach->EffectTriggerSpell[i])
+                    learned = pTeach->EffectTriggerSpell[i];
+    }
+    if (learned && !me->HasSpell(learned))
+    {
+        me->LearnSpell(learned, false);
+        me->DestroyItemCount(entry, 1, true);
+        SpellEntry const* pLearned = sSpellMgr.GetSpellEntry(learned);
+        ProfessionReport("bought %s and learned %s.", pProto->Name1, pLearned ? pLearned->SpellName[0].c_str() : "it");
+    }
+    else
+        ProfessionReport("bought %s.", pProto->Name1);
+    me->SaveToDB();
+    return false;
+}
+
+// A real player in the group opened a trade with this bot: put in what it has to hand over. That
+// is everything queued with .raidguild offer, and every piece of armour or weapon the bot crafted
+// itself (an item its own recipes create and that none of them consume). Taking what the player
+// puts in needs nothing here: the bot accepts whatever the other side accepts.
+void PartyBotAI::UpdateTradeOffer()
+{
+    TradeData* pTrade = me->GetTradeData();
+    if (!pTrade)
+    {
+        m_tradeOfferedWith.Clear();
+        m_tradeSeenMs = 0;
+        return;
+    }
+    Player* pTrader = pTrade->GetTrader();
+    if (!pTrader || pTrader->IsBot() || m_tradeOfferedWith == pTrader->GetObjectGuid() || !pTrader->GetTradeData())
+        return;
+    uint32 const now = WorldTimer::getMSTime();
+    if (!m_tradeSeenMs)
+    {
+        m_tradeSeenMs = now ? now : 1;
+        return;
+    }
+    if (WorldTimer::getMSTimeDiff(m_tradeSeenMs, now) < PROF_TRADE_SETTLE_MS)
+        return;
+    m_tradeOfferedWith = pTrader->GetObjectGuid();
+    if (!me->IsInSameRaidWith(pTrader))
+        return;
+
+    std::set<uint32> made, consumed;
+    for (auto const& kv : me->GetSpellMap())
+    {
+        if (kv.second.state == PLAYERSPELL_REMOVED)
+            continue;
+        SpellEntry const* pSpell = sSpellMgr.GetSpellEntry(kv.first);
+        if (!pSpell)
+            continue;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (pSpell->Effect[i] == SPELL_EFFECT_CREATE_ITEM && pSpell->EffectItemType[i])
+                made.insert(uint32(pSpell->EffectItemType[i]));
+        for (uint32 i = 0; i < MAX_SPELL_REAGENTS; ++i)
+            if (pSpell->Reagent[i] > 0)
+                consumed.insert(uint32(pSpell->Reagent[i]));
+    }
+
+    std::vector<Item*> offer;
+    std::map<uint32, uint32> wanted;
+    for (auto const& o : m_tradeOffers)
+        wanted[o.first] += o.second ? o.second : std::numeric_limits<uint32>::max() / 2;
+    ForEachCarriedItem(me, [&](Item* pItem)
+    {
+        if (offer.size() >= TRADE_SLOT_TRADED_COUNT || !pItem->CanBeTraded())
+            return;
+        uint32 const entry = pItem->GetEntry();
+        auto w = wanted.find(entry);
+        if (w != wanted.end() && w->second)
+        {
+            offer.push_back(pItem);
+            w->second = w->second > pItem->GetCount() ? w->second - pItem->GetCount() : 0;
+            return;
+        }
+        ItemPrototype const* pProto = pItem->GetProto();
+        if (made.count(entry) && !consumed.count(entry) &&
+            (pProto->Class == ITEM_CLASS_ARMOR || pProto->Class == ITEM_CLASS_WEAPON))
+            offer.push_back(pItem);
+    });
+    m_tradeOffers.clear();
+
+    WorldSession* pSession = me->GetSession();
+    std::string names;
+    uint8 tradeSlot = 0;
+    for (Item* pItem : offer)
+    {
+        WorldPackets::Trade::SetTradeItem set;
+        set.tradeSlot = tradeSlot;
+        set.bag = pItem->GetBagSlot();
+        set.slot = pItem->GetSlot();
+        pSession->HandleSetTradeItemOpcode(set);
+        if (pTrade->GetItem(TradeSlots(tradeSlot)) != pItem)
+            continue;
+        ++tradeSlot;
+        names += std::string(names.empty() ? "" : ", ") + pItem->GetProto()->Name1;
+        if (pItem->GetCount() > 1)
+            names += " x" + std::to_string(pItem->GetCount());
+    }
+    if (pTrader->GetSession())
+        ChatHandler(pTrader).PSendSysMessage("%s: %s", me->GetName(),
+            names.empty() ? "nothing to hand over; anything you put in I will take." : ("offering " + names + ".").c_str());
 }

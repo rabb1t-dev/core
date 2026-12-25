@@ -365,6 +365,8 @@ public:
     Player* SelectBuffTarget(SpellEntry const* pSpellEntry) const;
     Player* SelectBuffTarget(SpellEntry const* pSingleSpellEntry, SpellEntry const* pGroupSpellEntry, SpellEntry const*& pSelectedSpellEntry) const;
     Player* SelectDispelTarget(SpellEntry const* pSpellEntry) const;
+    // Hands back the claim SelectDispelTarget took when the cast it was taken for did not go out.
+    void ReleaseDispelClaim(Player const* pTarget) const;
     // A group member a creature has charmed in a way this hostile dispel takes off.
     Player* SelectDominatedMember(SpellEntry const* pSpellEntry) const;
     static bool IsFreeablyDominatedPlayer(Unit const* pUnit);
@@ -384,6 +386,9 @@ public:
     // Control the instance asked for that the engine does not count as breakable: a Fear breaks
     // on damage through a proc rather than an interrupt flag. False without dungeon tactics.
     virtual bool IsHeldByTactics(Unit const* /*pTarget*/) const { return false; }
+    // Controlled, and the group is meant to break it now: the instance's sheep that has become
+    // the kill target (Majordomo's next Healer while its Polymorph runs out).
+    virtual bool IsControlMeantToBreak(Unit const* /*pTarget*/) const { return false; }
     bool IsValidHostileTarget(Unit const* pTarget) const;
     bool IsValidDispelTarget(Unit const* pTarget, SpellEntry const* pSpellEntry) const;
     bool FindAndPreHealTarget();
@@ -454,6 +459,10 @@ public:
     // lives on this class, and answered here as "no opinion" so that a battleground bot, which
     // has no dungeon to have tactics for, is unaffected.
     virtual float GetTacticalStandoff(Unit const* /*pTarget*/) const { return 0.0f; }
+    // A creature whose area damage makes a debuff on anyone standing near it worth removing
+    // first (Shazzrah's Curse doubles his Arcane Explosion on whoever is in it). Null, the
+    // default, leaves the dispel order to role alone.
+    virtual Unit* GetDispelUrgencyCentre(float& /*radius*/) const { return nullptr; }
 
     // Where melee stands, as an angle added to the victim's facing. Pi is directly behind, which
     // is right for Backstab and wrong for a tail swipe: Onyxia's rear is the ability that kills

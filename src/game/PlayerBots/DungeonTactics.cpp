@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cmath>
 #include <list>
+#include <string>
 
 namespace
 {
@@ -200,6 +201,7 @@ enum MaraudonSpells
     SPELL_NOXIOUS_CLOUD          = 21070,
     SPELL_LAVA_BOMB_CONFLAGRATION = 19428,   // Magmadar's Lava Bomb trap (gameobject 177704)
     SPELL_GEHENNAS_RAIN_OF_FIRE   = 19717,
+    SPELL_INTENSE_HEAT            = 20533,   // Hot Coal (gameobject 178164), the pit in Majordomo's room
 };
 
 // Outside the ten yard band, which is the radius Earth Song Falls and Poison Falls have settled
@@ -311,10 +313,42 @@ enum MoltenCoreCreatures
     NPC_FIRESWORN               = 12099,
     NPC_GOLEMAGG                = 11988,
     NPC_RAGNAROS                = 11502,
+    NPC_SON_OF_FLAME            = 12143,
     NPC_BARON_GEDDON            = 12056,
     NPC_GARR                    = 12057,
     NPC_SULFURON_HARBINGER      = 12098,
     NPC_GEHENNAS                = 12259,
+    NPC_SHAZZRAH                = 12264,
+    NPC_FLAMEWAKER_HEALER       = 11663,
+    NPC_FLAMEWAKER_ELITE        = 11664,
+    NPC_MAJORDOMO_EXECUTUS      = 12018,
+    // The elite trash, each read off its spell list or script (see McTrashTactic).
+    NPC_MOLTEN_GIANT            = 11658,
+    NPC_MOLTEN_DESTROYER        = 11659,
+    NPC_LAVA_ANNIHILATOR        = 11665,
+    NPC_FIREWALKER              = 11666,
+    NPC_FLAMEGUARD              = 11667,
+    NPC_FIRELORD                = 11668,
+    NPC_LAVA_ELEMENTAL          = 12076,
+    NPC_LAVA_REAVER             = 12100,
+    NPC_LAVA_SURGER             = 12101,
+    NPC_FLAMEWAKER_PROTECTOR    = 12119,
+};
+
+enum MoltenCoreSpells
+{
+    // Baron Geddon. Living Bomb (20475) triggers Explosion (20476) on its carrier after eight
+    // seconds: 3200 fire and a knockback on every player within radius index 19, eighteen yards.
+    // Inferno (19695) roots him for eight seconds while boss_baron_geddon.cpp pulses 19698 every
+    // second for 500, 500, 1000, 1000, 2000, 2000, 3000 and 5000 fire across radius index 9,
+    // twenty yards -- fifteen thousand in all, so nobody survives standing in it. Armageddon
+    // (20478) at two percent health is the same shape once: 7600 fire across twenty yards after
+    // eight seconds.
+    SPELL_GEDDON_LIVING_BOMB    = 20475,
+    SPELL_GEDDON_INFERNO        = 19695,
+    SPELL_GEDDON_ARMAGEDDON     = 20478,
+    SPELL_SHAZZRAH_DEADEN_MAGIC = 19714,
+    SPELL_SHAZZRAH_CURSE        = 19713,
 };
 
 // The raids whose only entry so far is the totems their fights want. See GetTotemTactics.
@@ -346,12 +380,14 @@ enum RaidTotemCreatures
 
 // A creature whose whole entry is the totems its fight wants: every positioning, control and
 // interrupt field left at the zero that means "leave it alone".
-DungeonCreatureTactic TotemTactic(uint32 creatureEntry, uint8 wantedTotems, bool wantsTremor = false)
+DungeonCreatureTactic TotemTactic(uint32 creatureEntry, uint8 wantedTotems, bool wantsTremor = false,
+                                  uint8 tankPartyTotems = 0)
 {
     DungeonCreatureTactic tactic = {};
     tactic.creatureEntry = creatureEntry;
     tactic.wantsTremorTotem = wantsTremor;
     tactic.wantedTotems = wantedTotems;
+    tactic.tankPartyTotems = tankPartyTotems;
     return tactic;
 }
 
@@ -365,12 +401,77 @@ DungeonCreatureTactic ConeTactic(uint32 creatureEntry, float coneRange)
     return tactic;
 }
 
+// Baron Geddon. Ranged and healers stand outside Inferno and Armageddon, which reach twenty yards
+// from his centre to theirs. The standoff is measured the way GetDistance measures, net of both
+// bounding radii, and his is four: twenty one leaves a caster about twenty five and a half from his
+// centre, and the three yard deadband in HoldTacticalStandoff never lets one settle inside twenty
+// two. His combat reach is eight, so every caster's thirty yards still reaches him from there.
+DungeonCreatureTactic GeddonTactic()
+{
+    DungeonCreatureTactic tactic = TotemTactic(NPC_BARON_GEDDON, DT_TOTEM_FIRE_RESISTANCE);
+    tactic.rangedStandoff = 21.0f;
+    tactic.healerStandoff = 21.0f;
+    return tactic;
+}
+
+// Shazzrah. The ring in GetBossRings keeps ranged and healers outside Arcane Explosion; this is the
+// chase distance that matches it. A caster chase distance is net of both combat reaches (Unit::
+// GetMaxChaseDistance), his four and a half and a player's one and a half, so twenty eight lets a
+// caster that walks in after him stop at most thirty four from his centre: outside the explosion's
+// thirty and inside the thirty six a thirty yard spell reaches from.
+DungeonCreatureTactic ShazzrahTactic()
+{
+    DungeonCreatureTactic tactic = {};
+    tactic.creatureEntry = NPC_SHAZZRAH;
+    tactic.rangedStandoff = 28.0f;
+    tactic.healerStandoff = 28.0f;
+    return tactic;
+}
+
+// Majordomo's adds. Ranged and healers stand outside the area each one hits around itself:
+// Shadow Shock (20603) from a Healer, radius index 9, twenty yards, which in Era hit about nineteen
+// players a cast for ~840 shadow; Blast Wave (20229) from an Elite, radius index 13, ten yards.
+// The standoff is net of both bounding radii, so twenty one keeps a caster out of the shock.
+DungeonCreatureTactic MajordomoAddTactic(uint32 creatureEntry, float standoff)
+{
+    DungeonCreatureTactic tactic = {};
+    tactic.creatureEntry = creatureEntry;
+    tactic.rangedStandoff = standoff;
+    tactic.healerStandoff = standoff;
+    // One at a time, Healers first: an area spell spreads the raid's damage over eight adds that
+    // each have to die anyway, and every one of them hit also hits whichever Healer is sheeped.
+    tactic.keepAreaDamageOff = true;
+    return tactic;
+}
+
+// Molten Core's elite trash: a frontal cone the tank turns away and everyone else keeps off, a
+// standoff for the ranged and the healers outside an area pulse around the mob, and the fire
+// resistance totem for the fire ones. Any of the three may be zero.
+DungeonCreatureTactic McTrashTactic(uint32 creatureEntry, float cone, float standoff, uint8 totems)
+{
+    DungeonCreatureTactic tactic = TotemTactic(creatureEntry, totems);
+    tactic.frontalConeRange = cone;
+    tactic.rangedStandoff = standoff;
+    tactic.healerStandoff = standoff;
+    return tactic;
+}
+
 // A creature the casters keep their area spells off, so a pack meant to die one at a time does.
 DungeonCreatureTactic NoAreaTactic(uint32 creatureEntry)
 {
     DungeonCreatureTactic tactic = {};
     tactic.creatureEntry = creatureEntry;
     tactic.keepAreaDamageOff = true;
+    return tactic;
+}
+
+// Garr's Firesworn: no area damage on them, and the casters outside Eruption (19497, fifteen
+// yards) of any that is not banished.
+DungeonCreatureTactic FireswornTactic()
+{
+    DungeonCreatureTactic tactic = NoAreaTactic(NPC_FIRESWORN);
+    tactic.rangedStandoff = 19.0f;
+    tactic.healerStandoff = 19.0f;
     return tactic;
 }
 
@@ -1666,7 +1767,12 @@ DungeonTactics const g_dungeonTactics[] =
         // Garr's eight Firesworn. The group focus holds one until it dies, so they go one at a
         // time -- for Garr that is the point, since each explodes on death (Eruption, 15 yards)
         // and a stack of them dying together is the wipe.
-        /* focusFirst */ { NPC_FLAMEWAKER_PRIEST, NPC_FLAMEWAKER, NPC_FIRESWORN },
+        //
+        // Majordomo's eight adds last, Healers before Elites: the Healers' Shadow Shock is the
+        // raid-wide damage (twenty yards around each, every ~18 s), and the Elites, immune to
+        // stun, polymorph and interrupt, are the ones worth leaving on the tanks.
+        /* focusFirst */ { NPC_FLAMEWAKER_PRIEST, NPC_FIREWALKER, NPC_FLAMEWAKER, NPC_FIRESWORN,
+                           NPC_FLAMEWAKER_HEALER, NPC_FLAMEWAKER_ELITE },
 
 
         /* creatures */
@@ -1698,11 +1804,61 @@ DungeonTactics const g_dungeonTactics[] =
             // yards, on whoever stands in front of it. Named so the tank turns it away from the
             // raid and everybody else keeps off its front half.
             ConeTactic(NPC_ANCIENT_CORE_HOUND, 35.0f),
+            // The elite trash, from the pull of 2026-12-23 that killed seventeen: a Flameguard, a
+            // Firewalker and two Lava Elementals, with Grav holding three of them facing the raid.
+            // Ranges from spell_template radius indices (13 ten yards, 17 thirteen, 9 twenty);
+            // standoffs net of bounding radii, a couple of yards past the pulse.
+            //
+            // Flameguard (spell list 116670): Cone of Fire (19630), 1,400-1,600 in a twenty yard
+            // cone at its victim, every 13-16 s -- twenty players and Grav in one cast -- and Fire
+            // Shield (19626), 250 every two seconds to everyone within ten, which hit eighteen to
+            // twenty people for the whole fight. Melt Armor (19631) strips 1,000 armour within
+            // thirty and is nobody's to avoid.
+            McTrashTactic(NPC_FLAMEGUARD, 20.0f, 12.0f, DT_TOTEM_FIRE_RESISTANCE),
+            // Lava Elemental (120760): Pyroclast Barrage (19641), a twenty yard cone that stuns and
+            // burns, every 9-14 s; twenty four hit at once when the banished one came back.
+            McTrashTactic(NPC_LAVA_ELEMENTAL, 20.0f, 0.0f, DT_TOTEM_FIRE_RESISTANCE),
+            // Firewalker (mob_firewalker): Fire Blossom (19637), six hits of 2,775-3,225 fire on
+            // random players in forty yards every 11-19 s, and Incite Flames (19635), minus 51 fire
+            // resistance within thirty. Nothing to stand out of; it dies first (focusFirst) and the
+            // totem soaks what it can.
+            TotemTactic(NPC_FIREWALKER, DT_TOTEM_FIRE_RESISTANCE),
+            // Molten Giant: Smash (18944), 810 within ten yards every 5-10 s. Molten Destroyer:
+            // Massive Tremor (19129), 900 within thirteen and an interrupt. Melee eats them; the
+            // casters and healers do not have to.
+            McTrashTactic(NPC_MOLTEN_GIANT, 0.0f, 13.0f, 0),
+            McTrashTactic(NPC_MOLTEN_DESTROYER, 0.0f, 16.0f, 0),
+            // Flame Imp (spell list 116690): Fire Nova (20602), radius index 13, ten yards, about
+            // 490 fire to everyone in it, every 7-18 s per imp. Nothing kept the casters out, so
+            // the whole raid fought from six or seven yards: the seventeen imp pack on 2026-12-24
+            // hit 44 players with every nova, 11-13 a cast and up to 30, and wiped the raid twice.
+            // Ten imps (the 12-19 and 12-23 pulls) was survivable at that; seventeen is not. Melee
+            // eats it; Blizzard reaches thirty, so the mages lose nothing standing back.
+            McTrashTactic(NPC_FLAME_IMP, 0.0f, MARA_TEN_YARD_AOE_STANDOFF, DT_TOTEM_FIRE_RESISTANCE),
+            // Cleave (19642, 20605), a melee cleave in front: the cone keeps the melee at the back.
+            McTrashTactic(NPC_LAVA_REAVER, 8.0f, 0.0f, 0),
+            McTrashTactic(NPC_FLAMEWAKER_PROTECTOR, 8.0f, 0.0f, 0),
+            // Firelord: Soul Burn (19393) on its target, and Lava Spawns. Fire, nothing to avoid.
+            TotemTactic(NPC_FIRELORD, DT_TOTEM_FIRE_RESISTANCE),
             // Area damage would chip the next Firesworn while the focus kills this one, and two
             // finishing together is two Eruptions on the same melee.
-            NoAreaTactic(NPC_FIRESWORN),
-            TotemTactic(NPC_BARON_GEDDON, DT_TOTEM_FIRE_RESISTANCE),
-            TotemTactic(NPC_GARR, DT_TOTEM_FIRE_RESISTANCE),
+            //
+            // And the ranged and the healers stand outside its Eruption: fifteen yards from its
+            // centre, plus margin and its bounding radius. The step out at ten percent cannot do
+            // it, because the raid takes a Firesworn from forty percent to dead in two seconds.
+            // On the attempt of 2026-12-24 one died among the casters and hit twenty eight for
+            // 54,600, a third of all healing needed in the first hundred seconds, and every
+            // healer was dry by the hundredth. Banished ones are exempt (GetTacticalStandoff).
+            FireswornTactic(),
+            GeddonTactic(),
+            ShazzrahTactic(),
+            MajordomoAddTactic(NPC_FLAMEWAKER_HEALER, 21.0f),
+            MajordomoAddTactic(NPC_FLAMEWAKER_ELITE, MARA_TEN_YARD_AOE_STANDOFF),
+            // For the parties in his melee only. The fire is the Firesworn's Eruption and Immolate,
+            // and on the kill of 2026-12-24 five ticks of it reached all eleven healers together,
+            // while Fire Resistance had Mana Spring's slot in their parties and every one of them
+            // was out of mana from 130 seconds of 230.
+            TotemTactic(NPC_GARR, DT_TOTEM_FIRE_RESISTANCE, false, DT_TOTEM_FIRE_RESISTANCE),
             TotemTactic(NPC_GOLEMAGG, DT_TOTEM_FIRE_RESISTANCE),
             TotemTactic(NPC_SULFURON_HARBINGER, DT_TOTEM_FIRE_RESISTANCE),
             TotemTactic(NPC_GEHENNAS, DT_TOTEM_FIRE_RESISTANCE),
@@ -1736,12 +1892,18 @@ DungeonTactics const g_dungeonTactics[] =
 
         // Fire on the floor. Lava Bomb is a trap gameobject rather than a DynamicObject, which is
         // why the hazard scan reads both; a Magmadar wipe was the raid standing in it.
-        /* groundHazardSpellIds */ { SPELL_LAVA_BOMB_CONFLAGRATION, SPELL_GEHENNAS_RAIN_OF_FIRE },
+        // Hot Coal is the same kind of trap, ten yards at the centre of Majordomo's room, 642 to
+        // 866 a tick in Era (logged there as environmental "Fire"); his Teleport puts his victim
+        // in it, and on the first attempt the pets stood in it for 46 seconds.
+        /* groundHazardSpellIds */ { SPELL_LAVA_BOMB_CONFLAGRATION, SPELL_GEHENNAS_RAIN_OF_FIRE, SPELL_INTENSE_HEAT },
         /* interceptEntries */ {},
         /* interceptSparesTank */ false,
         /* neverControlEntries */ {},
         /* trapEntries */ {},
-        /* spreadAuras */ {},
+        // Living Bomb's Explosion reaches eighteen yards from its carrier. IsRunOutAura has the
+        // carrier walk out; this is the rule for everybody else, who step away only once the
+        // carrier has had its chance, or at once from a tank that has to stay on Geddon.
+        /* spreadAuras */ { { SPELL_GEDDON_LIVING_BOMB, 18.0f } },
         /* stealthedEntries */ {},
         /* evadeFailEntries */ {},
 
@@ -3278,17 +3440,185 @@ DungeonAddHold GetAddHoldStyle(uint32 mapId, uint32 creatureEntry)
 {
     if (mapId != MAP_MOLTEN_CORE)
         return DT_ADD_HOLD_NONE;
-    if (creatureEntry == NPC_CORE_HOUND)
+    // Ragnaros's Sons of Flame too: each one opens on a random raid member and burns 150 mana every
+    // three seconds from everyone within ten yards of it (Lava Shield, 21857/21858), so a
+    // warrior takes each one off the casters and walks it to the main tank, who is waiting at his
+    // spot for Ragnaros to come back up. Warriors have no mana to burn.
+    if (creatureEntry == NPC_CORE_HOUND || creatureEntry == NPC_SON_OF_FLAME)
         return DT_ADD_HOLD_PILE;
-    if (creatureEntry == NPC_FIRESWORN)
+    // Sulfuron's priests too: one to each off-tank (or shield-carrying damage warrior), the main
+    // tank on Sulfuron, as Era raids take them. Unlike Garr's they die first, held or not
+    // (GetKillFirstAddBoss), and none is banished -- they are immune to it.
+    // Majordomo's Healers and Elites the same way, one warrior each and Grav on Majordomo, who
+    // cannot be killed and is beaten when the eight are dead.
+    if (creatureEntry == NPC_FIRESWORN || creatureEntry == NPC_FLAMEWAKER_PRIEST ||
+        creatureEntry == NPC_FLAMEWAKER_HEALER || creatureEntry == NPC_FLAMEWAKER_ELITE)
         return DT_ADD_HOLD_SPREAD;
-    return DT_ADD_HOLD_NONE;
+    if (creatureEntry == NPC_CORE_RAGER)
+        return DT_ADD_HOLD_AWAY;
+    // The elite trash, two to four to a pack. Grav keeps the kill target and each other tank (or
+    // shield carrier) takes one of the rest and keeps it, rather than every tank following the
+    // focus and leaving Grav under the whole pack: five pulls on 2026-12-23, Grav took nearly
+    // every swing of both mobs in three, and died under three of four in the next.
+    switch (creatureEntry)
+    {
+        case NPC_MOLTEN_GIANT:
+        case NPC_MOLTEN_DESTROYER:
+        case NPC_LAVA_ANNIHILATOR:
+        case NPC_FIREWALKER:
+        case NPC_FLAMEGUARD:
+        case NPC_FIRELORD:
+        case NPC_LAVA_ELEMENTAL:
+        case NPC_LAVA_REAVER:
+        case NPC_LAVA_SURGER:
+        case NPC_ANCIENT_CORE_HOUND:
+        case NPC_FLAMEWAKER_PROTECTOR:
+            return DT_ADD_HOLD_TANKS;
+        default:
+            return DT_ADD_HOLD_NONE;
+    }
 }
 
 uint32 GetAddHoldBoss(uint32 mapId, uint32 creatureEntry)
 {
     if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FIRESWORN)
         return NPC_GARR;
+    if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FLAMEWAKER_PRIEST)
+        return NPC_SULFURON_HARBINGER;
+    if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_CORE_RAGER)
+        return NPC_GOLEMAGG;
+    if (mapId == MAP_MOLTEN_CORE && (creatureEntry == NPC_FLAMEWAKER_HEALER || creatureEntry == NPC_FLAMEWAKER_ELITE))
+        return NPC_MAJORDOMO_EXECUTUS;
+    return 0;
+}
+
+// Core Ragers. Golemagg's Trust (20556, boss_golemagg.cpp) buffs every Rager within 30 yards of
+// him each second with +500 physical damage and +50% attack speed, so each is held past that; a
+// Rager more than 100 yards (2D) from him sends him to evade and resets the fight, so not far
+// past it. Forty five keeps both holders inside a healer's forty from the middle of the room.
+// Era raids mostly tank them beside Golemagg (3 to 7 yards, 4 of 5 logged kills); one held them
+// at 30 to 36. Our tanks have under 6,000 health, which is the case for out of reach.
+bool GetAddHoldAwayBand(uint32 mapId, uint32 creatureEntry, float& clear, float& keepWithin)
+{
+    if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_CORE_RAGER)
+    {
+        clear = 35.0f;
+        keepWithin = 45.0f;
+        return true;
+    }
+    // Majordomo's Elites, held out of the pile his Healers die in. Each Elite's Blast Wave (20229)
+    // reaches ten yards around it; piled, all four landed on every holder and every melee in the
+    // pile, and a damage warrior holding an Elite in Defensive Stance has about 4,500 health.
+    // Twenty to twenty eight from Majordomo, his adds piled within about thirteen of his centre,
+    // so a Blast Wave reaches its own holder and not the pile. The room is walkable at
+    // twenty six in every direction (.harness path, 2026-12-22).
+    // Majordomo's Elites used to be held in a band twenty to twenty eight yards off him; they now
+    // have fixed spots (GetAddHoldSpot), because he moves and the band went with him.
+    return false;
+}
+
+// Sulfuron's four Flamewaker Priests. Each casts Dark Mending (19775, 2 s, 27,750-32,250) on the
+// most injured ally about every six seconds (Era logs), so a raid on the boss with the priests up
+// is healed back faster than it hits. An attack order on Sulfuron is the usual pull, and an order
+// outranks the focus rule: without this the raid would stay on him the whole fight.
+uint32 GetKillFirstAddBoss(uint32 mapId, uint32 creatureEntry)
+{
+    if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FLAMEWAKER_PRIEST)
+        return NPC_SULFURON_HARBINGER;
+    // Majordomo cannot be killed (static flag UNKILLABLE, and Aegis of Ragnaros below half); the
+    // encounter ends when his eight adds are dead, so an order on him is an order on them.
+    if (mapId == MAP_MOLTEN_CORE && (creatureEntry == NPC_FLAMEWAKER_HEALER || creatureEntry == NPC_FLAMEWAKER_ELITE))
+        return NPC_MAJORDOMO_EXECUTUS;
+    return 0;
+}
+
+// Majordomo's four Flamewaker Healers: mechanic_immune_mask 612505567 leaves Polymorph (17) open,
+// and the Elites' 646659935 closes it. Every Era kill sheeped two to four of them. Majordomo's
+// Immunity (21087) goes onto the survivors once four adds are dead, so with the Healers killed
+// first the sheep holds the whole way through.
+// Majordomo's room: the coal pit in the middle is a sunken model with a rim, and a creature tanked
+// in it cannot be seen from the floor around it. On the third sheep attempt every refused Frostbolt
+// and every heal a healer could reach and not see was at something within about thirteen yards of
+// the pit's centre. Majordomo and all eight adds spawn twenty to twenty one yards out, on the rim;
+// his Teleport is what takes the main tank, and him after it, into the middle.
+bool GetHoldKeepOut(uint32 mapId, uint32 creatureEntry, float& x, float& y, float& radius)
+{
+    if (mapId == MAP_MOLTEN_CORE && (creatureEntry == NPC_FLAMEWAKER_HEALER ||
+        creatureEntry == NPC_FLAMEWAKER_ELITE || creatureEntry == NPC_MAJORDOMO_EXECUTUS))
+    {
+        x = 736.7f;
+        y = -1176.5f;
+        radius = 18.0f;
+        return true;
+    }
+    return false;
+}
+
+// Where Majordomo summons his adds (boss_majordomo_executus.cpp m_aBosspawnLocs), in that order.
+// They despawn the moment they die, so an index into the live list moves under every death; the
+// summon point does not.
+struct DungeonSpot { float x, y, z; };
+static DungeonSpot const s_majordomoEliteSpawns[] =
+    { { 737.945f, -1156.48f, -118.9f }, { 752.520f, -1191.02f, -118.2f },
+      { 752.953f, -1163.94f, -118.9f }, { 738.814f, -1197.40f, -118.0f } };
+static DungeonSpot const s_majordomoHealerSpawns[] =
+    { { 746.939f, -1194.87f, -118.0f }, { 747.132f, -1158.87f, -118.9f },
+      { 757.116f, -1170.12f, -118.8f }, { 755.910f, -1184.46f, -118.4f } };
+
+// Where each Elite is held, by its summon index. Flat floor on the raid's side of the coal pit,
+// clear of the pit by 24 yards and more, 14 yards and more from each other so no Blast Wave
+// (20229, ten yards) reaches a second holder, and 19 to 33 yards from where the raid stands
+// (706, -1176). The Elites used to be held twenty to twenty eight yards off Majordomo, and he
+// moves: on the fourth sheep attempt that put Slam on the south west slope at (700, -1216), forty
+// yards from Grav and out of his healers' sight, and he died with no heal in his last ten seconds.
+// Every spot is reachable from the rez point (.harness path, 2026-12-22).
+static DungeonSpot const s_majordomoEliteHoldSpots[] =
+    { { 712.0f, -1152.0f, -120.9f }, { 726.0f, -1200.0f, -118.8f },
+      { 726.0f, -1150.0f, -120.0f }, { 712.0f, -1194.0f, -119.4f } };
+
+int GetAddSpawnIndex(uint32 mapId, uint32 creatureEntry, float summonX, float summonY, uint32* pCount)
+{
+    DungeonSpot const* spawns = nullptr;
+    if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FLAMEWAKER_ELITE)
+        spawns = s_majordomoEliteSpawns;
+    else if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FLAMEWAKER_HEALER)
+        spawns = s_majordomoHealerSpawns;
+    if (!spawns)
+        return -1;
+    if (pCount)
+        *pCount = 4;
+    int best = -1;
+    float bestD = 25.0f;
+    for (int i = 0; i < 4; ++i)
+    {
+        float const d = sqrt((spawns[i].x - summonX) * (spawns[i].x - summonX) +
+                             (spawns[i].y - summonY) * (spawns[i].y - summonY));
+        if (d < bestD)
+        {
+            bestD = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+bool GetAddHoldSpot(uint32 mapId, uint32 creatureEntry, float summonX, float summonY, float& x, float& y, float& z)
+{
+    if (mapId != MAP_MOLTEN_CORE || creatureEntry != NPC_FLAMEWAKER_ELITE)
+        return false;
+    int const index = GetAddSpawnIndex(mapId, creatureEntry, summonX, summonY, nullptr);
+    if (index < 0)
+        return false;
+    x = s_majordomoEliteHoldSpots[index].x;
+    y = s_majordomoEliteHoldSpots[index].y;
+    z = s_majordomoEliteHoldSpots[index].z;
+    return true;
+}
+
+uint32 GetSheepAddEntry(uint32 mapId)
+{
+    if (mapId == MAP_MOLTEN_CORE)
+        return NPC_FLAMEWAKER_HEALER;
     return 0;
 }
 
@@ -3297,6 +3627,216 @@ float GetDeathBurstRadius(uint32 mapId, uint32 creatureEntry)
     // Firesworn: Eruption (19497) on death, radius index 18, fifteen yards, 1850 fire and a knockback.
     if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FIRESWORN)
         return 15.0f;
+    return 0.0f;
+}
+
+std::vector<DungeonPulseAura> const& GetBossPulseAuras(uint32 mapId)
+{
+    // Both twenty yards, measured from Geddon's centre to the player's: a player target gets no
+    // combat reach added to an area radius (SpellNotifierCreatureAndPlayer).
+    static std::vector<DungeonPulseAura> const moltenCore =
+    {
+        { SPELL_GEDDON_INFERNO,    20.0f },
+        { SPELL_GEDDON_ARMAGEDDON, 20.0f },
+    };
+    static std::vector<DungeonPulseAura> const none;
+    return mapId == MAP_MOLTEN_CORE ? moltenCore : none;
+}
+
+std::vector<DungeonBossRing> const& GetBossRings(uint32 mapId)
+{
+    // Shazzrah's Arcane Explosion (19712): radius index 10, thirty yards, measured from his centre
+    // to the player's, every 3.2 to 5.4 seconds for the whole fight, 925 to 1075 arcane and double
+    // that under his curse. Ranged and healers lose nothing by standing outside it: his combat
+    // reach is four and a half, so a thirty yard spell reaches him from thirty six of his centre.
+    static std::vector<DungeonBossRing> const moltenCore =
+    {
+        { NPC_SHAZZRAH, 30.0f },
+    };
+    static std::vector<DungeonBossRing> const none;
+    return mapId == MAP_MOLTEN_CORE ? moltenCore : none;
+}
+
+bool IsSeekDecurseAura(uint32 mapId, uint32 spellId)
+{
+    // Shazzrah's Curse doubles the magic damage taken, and the melee stand in Arcane Explosion:
+    // a rogue carrying it dies to two explosions. The mages stand outside thirty yards of him, so
+    // the melee on his far side are out of their reach -- all five rogues died cursed on the first
+    // kill while every mage had stopped decursing for want of a target it could reach.
+    return mapId == MAP_MOLTEN_CORE && spellId == SPELL_SHAZZRAH_CURSE;
+}
+
+bool IsPurgeableBossBuff(uint32 mapId, uint32 spellId)
+{
+    // Deaden Magic: half of all magic damage taken, thirty seconds, recast every 6.5 to 8.5, and
+    // dispel type magic, so a shaman's Purge takes it off. Half the raid's damage is frost and
+    // shadow.
+    return mapId == MAP_MOLTEN_CORE && spellId == SPELL_SHAZZRAH_DEADEN_MAGIC;
+}
+
+bool HoldsForTankAfterThreatWipe(uint32 mapId, uint32 creatureEntry)
+{
+    // Gate of Shazzrah: every 41 to 50 seconds (first at 30 to 34) he zeroes his whole threat
+    // list, teleports to a random player and attacks them. From zero, whoever does damage first
+    // owns him; a raid that keeps casting through the Gate hands him to a mage.
+    //
+    // Wrath of Ragnaros does the same with DoResetThreat every 27 to 33.5 seconds, and Classic Era
+    // logs show what follows: he swings at whoever is in melee reach with any threat, which in one
+    // kill was a rogue taking 2859 a second after the Wrath. Nobody but the tank touches him until
+    // the tank has him back.
+    return mapId == MAP_MOLTEN_CORE &&
+          (creatureEntry == NPC_SHAZZRAH || creatureEntry == NPC_RAGNAROS);
+}
+
+// Ragnaros, measured. Combat reach 20 (creature_display_info_addon 11121), so his melee reaches a
+// player out to 20 + 1.5 + 4/3 = 22.8 yards centre to centre, while Wrath of Ragnaros (20566) is
+// radius index 19, eighteen yards, centre to centre. Melee at 20.3 hit him and are never thrown.
+// Spell range is measured to his combat reach (Spell::CheckRange, GetCombatDistance), so a thirty
+// yard spell reaches him from 51.5 yards and the ranged can stand well back.
+//
+// The floor was read with .harness path from inside the lair on a five yard grid: players do not
+// path through lava (PathInfo excludes NAV_MAGMA), so every spot below is one a bot can walk to,
+// and each was checked again individually. He sits on an island of rock reached by a land bridge
+// on the south-west, with lava between it and the west and north floors.
+//
+// The melee arc runs from 165 to 95 degrees south of west, where it is 23 to 27 yards from every
+// Lava Burst point but the west one (812 -821) -- Magma Splash (21158) is radius index 20, 25 yards.
+// The main tank stands at 130 degrees.
+//
+// Intense Heat (21155) is radius index 9, twenty yards round a random mana user, and throws
+// everyone in it about 23 yards; Era raids took 3.2 victims a cast. The healer and ranged spots
+// below are spread against it (see the comment on the healer list for how and by how much).
+DungeonBossFormation const* GetBossFormation(uint32 mapId, uint32 bossEntry)
+{
+    static DungeonBossFormation const ragnaros =
+    {
+        MAP_MOLTEN_CORE, NPC_RAGNAROS, "ragnaros",
+        838.308f, -831.466f, -232.185f,
+        20.3f, 19.3f, 22.0f, 24.5f,
+        { -130.0f, -125.0f, -135.0f, -120.0f, -140.0f, -115.0f, -145.0f, -110.0f, -150.0f,
+          -105.0f, -155.0f, -100.0f, -160.0f, -95.0f, -165.0f },
+        // Healers, and the ranged below, re-chosen on 2026-12-23 from the same verified floor
+        // (every spot below already stood in this table or its lava-free walk list) to spread
+        // the mana users against Intense Heat rather than to line them up. The first layout put
+        // twelve healers and ranged in a strip ten yards wide down the west side, five yards
+        // apart, and every Might of Ragnaros there hit all twelve: the attempt that reached 15
+        // percent took 199,000 from Intense Heat, a third of all its damage, at 9 victims a cast
+        // against Era's 3.2. Chosen by local search over the candidates to minimise how many of
+        // the raid stand within twenty yards of each mana user, counting the melee arc, the tanks
+        // and the totem shaman's spot: 6.6 for the old layout, 3.8 for this one.
+        //
+        // Every healer spot is 28 or more from his centre, in reach of at most one Lava Burst
+        // point, and within 38 yards of either the main tank's slot or the melee behind him. The
+        // first four are the main tank's healers (GetAssignedHolder), all within 37 yards of
+        // his slot; the rest alternate between the melee to the north and the tank.
+        {
+            { 815.0f, -865.0f, -227.1f }, { 795.0f, -860.0f, -226.1f }, { 807.5f, -877.5f, -225.9f },
+            { 792.5f, -862.5f, -224.8f }, { 837.5f, -780.0f, -225.9f }, { 792.5f, -830.0f, -227.9f },
+            { 847.5f, -777.5f, -226.1f }, { 797.5f, -872.5f, -225.7f }, { 857.5f, -777.5f, -226.3f },
+            { 855.0f, -777.5f, -226.4f }, { 805.0f, -852.5f, -228.0f },
+        },
+        // Ranged: 28 to 50.5 yards from his centre so a thirty yard spell reaches him, at most one
+        // Lava Burst point in reach, west, north and south only (from the east the mages there had
+        // no line of sight to him). In farthest-point order, so a raid with few ranged still
+        // fills the room rather than one corner of it.
+        {
+            { 850.0f, -857.5f, -228.8f }, { 817.5f, -790.0f, -226.0f }, { 792.5f, -850.0f, -226.8f },
+            { 847.5f, -785.0f, -226.7f }, { 792.5f, -820.0f, -226.5f }, { 805.0f, -800.0f, -226.0f },
+            { 802.5f, -840.0f, -228.8f }, { 797.5f, -807.5f, -226.2f }, { 827.5f, -787.5f, -226.7f },
+            { 792.5f, -840.0f, -228.1f }, { 797.5f, -827.5f, -228.7f }, { 797.5f, -850.0f, -227.4f },
+            { 815.0f, -792.5f, -226.0f }, { 800.0f, -807.5f, -226.3f },
+        },
+        // Re-pull. After a wipe he stays up, out of combat and attackable, and pulls whoever comes
+        // within 23 yards of his centre (20 detection plus 3 for the level gap, measured in three
+        // dimensions). Lava fills everything from about 23 to 33 yards, so the only ground
+        // outside his reach is past the far end of the south west land bridge. The raid waits
+        // there, and every walk until the main tank has him must stay this far out along its
+        // whole path, not just at its end.
+        28.0f,
+        {
+            { 810.0f, -855.0f, -227.6f }, { 815.0f, -860.0f, -227.6f }, { 810.0f, -860.0f, -227.0f },
+            { 805.0f, -855.0f, -227.7f }, { 815.0f, -865.0f, -227.1f }, { 800.0f, -850.0f, -227.5f },
+            { 805.0f, -860.0f, -227.1f }, { 800.0f, -855.0f, -227.1f },
+        },
+        // The shaman in the main tank's party heals from here: 16.6 yards from the main tank's
+        // slot, so the Fire Resistance Totem it drops at its feet (20 yards, +60) reaches him. On
+        // the first attempt every totem went down on a healer spot 24 or more yards from the arc
+        // and the tanks fought on 42 to 83 fire resistance.
+        { 815.0f, -860.0f, -227.6f },
+        // Ground at least four yards from any lava, eleven or more apart, read off the server's
+        // own liquid data on a 2.5 yard grid of the room. The navigation mesh treats the shallow
+        // lava along the west side of his ring as floor, and the shortest path from the north
+        // walked the raid through it; a walk whose path touches lava goes by these instead.
+        {
+            { 877.5f, -900.0f, -225.0f }, { 835.0f, -890.0f, -223.7f }, { 822.5f, -885.0f, -226.4f }, { 807.5f, -877.5f, -225.9f },
+            { 797.5f, -872.5f, -225.7f }, { 837.5f, -865.0f, -229.1f }, { 792.5f, -862.5f, -224.8f }, { 815.0f, -860.0f, -227.6f },
+            { 832.5f, -855.0f, -229.5f }, { 850.0f, -855.0f, -228.8f }, { 805.0f, -852.5f, -228.0f }, { 792.5f, -850.0f, -226.8f },
+            { 820.0f, -850.0f, -229.0f }, { 857.5f, -845.0f, -228.5f }, { 802.5f, -840.0f, -228.8f }, { 777.5f, -837.5f, -223.6f },
+            { 790.0f, -837.5f, -227.8f }, { 820.0f, -837.5f, -229.9f }, { 857.5f, -832.5f, -228.6f }, { 785.0f, -827.5f, -226.2f },
+            { 797.5f, -827.5f, -228.7f }, { 890.0f, -825.0f, -227.3f }, { 775.0f, -822.5f, -224.8f }, { 787.5f, -815.0f, -226.0f },
+            { 850.0f, -815.0f, -229.5f }, { 885.0f, -815.0f, -227.4f }, { 832.5f, -812.5f, -229.0f }, { 800.0f, -807.5f, -226.3f },
+            { 790.0f, -802.5f, -225.5f }, { 882.5f, -802.5f, -226.9f }, { 905.0f, -800.0f, -227.0f }, { 802.5f, -792.5f, -225.9f },
+            { 815.0f, -792.5f, -226.0f }, { 872.5f, -790.0f, -227.7f }, { 827.5f, -787.5f, -226.7f }, { 905.0f, -787.5f, -227.4f },
+            { 847.5f, -785.0f, -226.7f }, { 797.5f, -782.5f, -223.5f }, { 817.5f, -780.0f, -225.9f }, { 837.5f, -780.0f, -225.9f },
+            { 857.5f, -777.5f, -226.3f }, { 872.5f, -777.5f, -225.0f }, { 827.5f, -775.0f, -225.4f }, { 847.5f, -770.0f, -225.7f },
+            { 865.0f, -767.5f, -225.2f }, { 885.0f, -767.5f, -224.4f }, { 822.5f, -765.0f, -224.6f }, { 837.5f, -765.0f, -224.7f },
+            { 875.0f, -762.5f, -224.3f }, { 852.5f, -760.0f, -224.7f }, { 842.5f, -755.0f, -223.9f },
+        },
+        // Melee damage dealers stand behind him, opposite the main tank's slot at -130: he
+        // turns to whoever he is hitting, and from behind nothing is parried or blocked. On the
+        // first attempt every melee stood in front with the tank, and of 1,215 swings at him 165
+        // were parried and 55 blocked. Kept between +36 and +84 because the ground at the
+        // 24.5 yard waiting ring behind him is lava from +10 to +30. Wrath's knockback does not
+        // move a bot, so standing with the lava moat behind them costs them nothing.
+        { 60.0f, 56.0f, 64.0f, 52.0f, 68.0f, 48.0f, 72.0f, 44.0f, 76.0f, 40.0f, 80.0f, 36.0f, 84.0f },
+    };
+    if (mapId == ragnaros.mapId && bossEntry == ragnaros.bossEntry)
+        return &ragnaros;
+    return nullptr;
+}
+
+DungeonBossFormation const* FindBossFormationByName(char const* name)
+{
+    if (!name)
+        return nullptr;
+    std::string wanted = name;
+    std::transform(wanted.begin(), wanted.end(), wanted.begin(), ::tolower);
+    if (wanted == "ragnaros" || wanted == "rag")
+        return GetBossFormation(MAP_MOLTEN_CORE, NPC_RAGNAROS);
+    return nullptr;
+}
+
+bool IsRunOutAura(uint32 mapId, uint32 spellId)
+{
+    return mapId == MAP_MOLTEN_CORE && spellId == SPELL_GEDDON_LIVING_BOMB;
+}
+
+float GetPullClearance(uint32 mapId, uint32 creatureEntry, std::vector<uint32>& keepClearOf)
+{
+    keepClearOf.clear();
+    if (mapId != MAP_MOLTEN_CORE)
+        return 0.0f;
+
+    // Geddon's waypoint loop (creature_movement, guid 56655) passes nineteen to thirty one yards
+    // from Shazzrah's spawn and seventy two from Golemagg's. The raid gathers twenty five to thirty
+    // yards round him and the Inferno walk-outs add twenty four more, and Shazzrah notices a player
+    // at about twenty six: eighty keeps the whole of that clear. Sampled along the loop at his
+    // walking speed, the attack is allowed from (651 -848), between his third and fourth
+    // waypoints, to (734 -947) short of his ninth, and again from (733 -942) back to (663 -809)
+    // short of his fourteenth: about a hundred and twenty seconds of every two hundred.
+    if (creatureEntry == NPC_BARON_GEDDON)
+    {
+        keepClearOf = { NPC_SHAZZRAH, NPC_GOLEMAGG };
+        return 80.0f;
+    }
+
+    // And the other way round, for as long as Geddon is still alive.
+    if (creatureEntry == NPC_SHAZZRAH)
+    {
+        keepClearOf = { NPC_BARON_GEDDON };
+        return 80.0f;
+    }
+
     return 0.0f;
 }
 

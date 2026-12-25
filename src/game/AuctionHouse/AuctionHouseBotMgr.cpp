@@ -659,7 +659,27 @@ void AuctionHouseBotMgr::UpdateMarketHouse(AuctionHouseEntry const* houseEntry, 
         double const buyersPerDay = BuyersPerDay(houseId, market);
         if (buyersPerDay <= 0.0)
             continue;
-        uint32 arrivals = PoissonDraw(buyersPerDay * hour * DayFactor(local, consumable) / ticksPerDay);
+        // Bargain hunters. A player listing under the going price draws buyers beyond the item's
+        // ordinary trade, more the deeper the discount, as a live house's snipers and flippers
+        // did: Nox's Dungeon Set belts and bracers went up at 8 to 14 gold against 16 to 22, three
+        // times each, and every one expired, because the arrival rate took no notice of price and
+        // a gear item sees under one buyer a day in a house. At least one a day for a player
+        // listing at or under the price, then the square of the discount, at most eight times.
+        double arrivalsPerDay = buyersPerDay;
+        if (listings && !listings->empty())
+        {
+            uint32 cheapestPlayer = 0;
+            for (AuctionEntry const* auction : *listings)
+                if (auction->owner != 0 && (!cheapestPlayer || UnitPrice(auction) < cheapestPlayer))
+                    cheapestPlayer = UnitPrice(auction);
+            double const going = CurrentPrice(houseId, market, now);
+            if (cheapestPlayer && cheapestPlayer <= going)
+            {
+                double const ratio = going / std::max<double>(1.0, cheapestPlayer);
+                arrivalsPerDay = std::max(buyersPerDay, 1.0) * std::min(8.0, ratio * ratio);
+            }
+        }
+        uint32 arrivals = PoissonDraw(arrivalsPerDay * hour * DayFactor(local, consumable) / ticksPerDay);
         if (!arrivals)
             continue;
 
@@ -669,12 +689,17 @@ void AuctionHouseBotMgr::UpdateMarketHouse(AuctionHouseEntry const* houseEntry, 
         float const step = float(m_market.pressure / std::max(0.5, buyersPerDay));
         while (arrivals--)
         {
+            // Only the item's ordinary buyers move its price; a bargain hunter drawn in by one
+            // cheap listing is not demand for the item at the going rate.
+            bool const ordinary = arrivalsPerDay <= buyersPerDay || rand_norm() < buyersPerDay / arrivalsPerDay;
             if (!listings || listings->empty())
             {
-                Nudge(houseId, market.item, 1.5f * step, now);     // wanted it, found none
+                if (ordinary)
+                    Nudge(houseId, market.item, 1.5f * step, now);     // wanted it, found none
                 continue;
             }
-            Nudge(houseId, market.item, step, now);
+            if (ordinary)
+                Nudge(houseId, market.item, step, now);
 
             double const willing = CurrentPrice(houseId, market, now) * std::exp(m_market.buyerSpread * NormalDraw());
             auto cheapest = std::min_element(listings->begin(), listings->end(),

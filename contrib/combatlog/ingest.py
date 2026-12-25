@@ -433,13 +433,21 @@ def server_logs():
 
 def ingest_bot_log(c, quiet=False):
     """[BotCombat] lines into bot_log, reading each file from where the last run stopped. A file
-    is known by its inode, so the live log keeps its place when rotation moves it to the archive."""
+    is known by its inode, or for a newly archived one by its first line."""
     n = 0
     for path in server_logs():
         st = os.stat(path)
         with open(path, "rb") as fh:
             head = fh.readline(200).decode(errors="replace")
             row = c.execute("SELECT head, offset FROM _logfiles WHERE inode=?", (st.st_ino,)).fetchone()
+            if not row and os.path.basename(path) != "Server.log":
+                # Rotation copies the live log and truncates it, so an archived log is a new inode
+                # holding lines already read as Server.log. Carry on from there, and give those
+                # lines the archive's name; reading it afresh stored every line twice.
+                row = c.execute("SELECT head, offset FROM _logfiles WHERE head=? AND offset<=?",
+                                (head, st.st_size)).fetchone()
+                if row:
+                    c.execute("UPDATE bot_log SET run=? WHERE run='Server.log'", (os.path.basename(path),))
             off = row[1] if row and row[0] == head and row[1] <= st.st_size else 0
             if off >= st.st_size:
                 continue

@@ -1378,6 +1378,16 @@ bool ChatHandler::HandlePartyBotAttackStartCommand(char* args)
     // instead -- banishes, tanks on their adds and the main tank on the boss, all at once.
     if (Creature* pBoss = pTarget->ToCreature())
     {
+        // A boss that patrols past another one. Every bot runs to the target on this order, and
+        // gathered on Baron Geddon beside Shazzrah the raid is standing in both.
+        std::string tooClose;
+        if (PartyBotAI::IsPullTooCloseToAnotherBoss(pBoss, &tooClose))
+        {
+            SendSysMessage(tooClose.c_str());
+            SetSentErrorMessage(true);
+            return false;
+        }
+
         std::string refusal;
         if (PartyBotAI::StartPackOpener(pGroup, pBoss, pPlayer, &refusal))
         {
@@ -1858,11 +1868,9 @@ bool HandlePartyBotComeToMeHelper(Player* pBot, Player* pPlayer)
             // them is not what asking it to come over means. Ordinary AI issues the follow once it
             // finds the bot standing still, so clearing these is all that is needed for it to fall
             // back in behind the group on arrival.
-            if (pAI->IsPulling())
-                pAI->EndPull();
-
-            if (pAI->IsHolding())
-                pAI->ReleaseHold();
+            // And every other standing instruction: the group's attack order, a pack opener, a
+            // boss formation order. A boss order outlived every wipe and nothing cancelled it.
+            pAI->CancelOrders();
 
             pBot->InterruptSpellsWithInterruptFlags(SPELL_INTERRUPT_FLAG_MOVEMENT);
 

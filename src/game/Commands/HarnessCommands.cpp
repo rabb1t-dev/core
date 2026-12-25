@@ -511,7 +511,14 @@ bool ChatHandler::HandleHarnessGroundCommand(char* args)
         for (float x = x0; x <= x1 + 0.01f; x += step)
         {
             float const height = pMap->GetHeight(x, y, probeZ, true);
-            PSendSysMessage("ground x=%.1f y=%.1f z=%.2f", x, y, height);
+            // And any liquid over that ground: a path search ends on a lava surface as readily
+            // as on a floor, and only the liquid data tells the two apart.
+            GridMapLiquidData liquid;
+            GridMapLiquidStatus const status =
+                pMap->GetTerrain()->getLiquidStatus(x, y, height + 0.1f, MAP_ALL_LIQUIDS, &liquid);
+            PSendSysMessage("ground x=%.1f y=%.1f z=%.2f liquid=%u flags=%u level=%.2f", x, y, height,
+                            uint32(status), status != LIQUID_MAP_NO_WATER ? liquid.type_flags : 0u,
+                            status != LIQUID_MAP_NO_WATER ? liquid.level : 0.0f);
 
             if (++points >= 400)
             {
@@ -1089,9 +1096,16 @@ bool ChatHandler::HandleHarnessEnemyCommand(char* args)
         // stage left it; a standoff is measured from the creature. A Maraudon run that checked
         // whether its casters were outside Dust Field had nothing to measure against without
         // this, and the leader's own distance is not it.
+        // Line of sight from the character, once as the server judges it and once with game
+        // object models left out, so a blocked line can be put down to the terrain or to an
+        // object standing in it (Hot Coal in Majordomo's room).
+        bool const los = pTarget->IsWithinLOSInMap(pCreature);
+        bool const losStatic = pTarget->GetMap()->isInLineOfSight(
+            pTarget->GetPositionX(), pTarget->GetPositionY(), pTarget->GetPositionZ() + 2.0f,
+            pCreature->GetPositionX(), pCreature->GetPositionY(), pCreature->GetPositionZ() + 2.0f, false);
         PSendSysMessage("enemy guid=%u entry=%u alive=%u health=%u maxhealth=%u percent=%.1f "
                         "incombat=%u combat=%u dist=%.1f attackers=%u x=%.2f y=%.2f z=%.2f "
-                        "victim=%s name=%s",
+                        "los=%u losstatic=%u victim=%s name=%s",
             pCreature->GetGUIDLow(),
             pCreature->GetEntry(),
             pCreature->IsAlive() ? 1 : 0,
@@ -1101,6 +1115,7 @@ bool ChatHandler::HandleHarnessEnemyCommand(char* args)
             pTarget->GetDistance(pCreature),
             uint32(pCreature->GetAttackers().size()),
             pCreature->GetPositionX(), pCreature->GetPositionY(), pCreature->GetPositionZ(),
+            uint32(los ? 1 : 0), uint32(losStatic ? 1 : 0),
             pVictim ? pVictim->GetName() : "-",
             pCreature->GetName());
     }
