@@ -1,3 +1,5 @@
+INSERT INTO `migrations` VALUES ('20261219000001');
+
 -- Raid guild bots: take away the Temple of Ahn'Qiraj book ranks they never looted.
 --
 -- Before 878a67156 (2026-12-17) LearnClassSpellsForLevel walked every skill line ability and
