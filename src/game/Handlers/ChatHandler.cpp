@@ -657,7 +657,7 @@ void WorldSession::HandleChatMessageOpcode(WorldPackets::Chat::ChatMessage const
 
 void WorldSession::HandleEmoteOpcode(WorldPackets::Misc::Emote const& packet)
 {
-    if (!GetPlayer()->IsAlive() || GetPlayer()->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_PREVENT_ANIM))
+    if (!GetPlayer()->IsAlive()  || GetPlayer()->IsCharmed() || GetPlayer()->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NO_EMOTE_ANIM))
         return;
 
     if (!GetPlayer()->CanSpeak())
@@ -687,17 +687,14 @@ public:
     void operator()(WorldPacket& data, int32 loc_idx)
     {
         char const* nam = i_target ? i_target->GetNameForLocaleIdx(loc_idx) : nullptr;
-        uint32 namlen = (nam ? strlen(nam) : 0) + 1;
 
-        data.Initialize(SMSG_TEXT_EMOTE, (20 + namlen));
-        data << ObjectGuid(i_player.GetObjectGuid());
-        data << uint32(i_text_emote);
-        data << uint32(i_emote_num);
-        data << uint32(namlen);
-        if (namlen > 1)
-            data.append(nam, namlen);
-        else
-            data << uint8(0x00);
+        WorldPackets::Misc::TextEmoteNotify packet;
+        packet.sourceGuid = i_player.GetObjectGuid();
+        packet.textEmote = i_text_emote;
+        packet.emoteNum = i_emote_num;
+        if (nam)
+            packet.targetName = nam;
+        packet.WritePacket(data);
     }
 
 private:
@@ -710,7 +707,7 @@ private:
 
 void WorldSession::HandleTextEmoteOpcode(WorldPackets::Misc::TextEmote const& packet)
 {
-    if (!GetPlayer()->IsAlive() || GetPlayer()->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_PREVENT_ANIM))
+    if (!GetPlayer()->IsAlive() || GetPlayer()->IsCharmed() || GetPlayer()->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NO_EMOTE_ANIM))
         return;
 
     if (!GetPlayer()->CanSpeak())

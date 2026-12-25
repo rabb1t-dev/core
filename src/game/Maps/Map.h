@@ -38,12 +38,13 @@
 #include "SQLStorages.h"
 #include "ScriptCommands.h"
 #include "CreatureLinkingMgr.h"
+#include "CreatureGroups.h"
 
 #include <bitset>
 #include <list>
 #include <set>
 #include <mutex>
-#include <shared_mutex>
+#include "nonstd/shared_mutex.hpp"
 
 using Movement::Vector3;
 
@@ -53,7 +54,6 @@ class Creature;
 class Unit;
 class WorldPacket;
 class InstanceData;
-class CreatureGroup;
 class MapPersistentState;
 class WorldPersistentState;
 class DungeonPersistentState;
@@ -178,7 +178,6 @@ struct AreaLocale
 
 #define MIN_UNLOAD_DELAY      1                             // immediate unload
 
-typedef std::map<uint32, CreatureGroup*> CreatureGroupHolderType;
 using MapMutexType = std::mutex; // can be replaced with a null mutex
 
 // Instance IDs reserved for internal use (instanced continent parts, ...)
@@ -457,6 +456,7 @@ class Map : public GridRefManager<NGridType>
         void SendMonsterTextToMap(int32 textId, Language language, ChatMsg chatMsg, uint32 creatureId, WorldObject const* pSource = nullptr, Unit const* pTarget = nullptr);
 
         // Send a Packet to all players in a zone
+        bool SendToPlayersInZone(std::unique_ptr<ServerPacket const> packet, uint32 zoneId) const; // return false if no player found
         bool SendToPlayersInZone(WorldPacket const* data, uint32 zoneId) const; // return false if no player found
         void PlayDirectSoundToMap(uint32 soundId, uint32 zoneId = 0) const;
 
@@ -522,17 +522,17 @@ class Map : public GridRefManager<NGridType>
 
         template <typename T> void InsertObject(ObjectGuid const& guid, T* ptr)
         {
-            std::lock_guard<std::shared_timed_mutex> lock(m_objectsStore_lock);
+            std::lock_guard<nonstd::shared_mutex> lock(m_objectsStore_lock);
             m_objectsStore.insert<T>(guid, ptr);
         }
         template <typename T> void EraseObject(ObjectGuid const& guid)
         {
-            std::lock_guard<std::shared_timed_mutex> lock(m_objectsStore_lock);
+            std::lock_guard<nonstd::shared_mutex> lock(m_objectsStore_lock);
             m_objectsStore.erase<T>(guid, (T*)nullptr);
         }
         template <typename T> T* GetObject(ObjectGuid const& guid)
         {
-            std::shared_lock<std::shared_timed_mutex> lock(m_objectsStore_lock);
+            std::shared_lock<nonstd::shared_mutex> lock(m_objectsStore_lock);
             return m_objectsStore.find<T>(guid, (T*)nullptr);
         }
         void AddUpdateObject(Object *obj);
@@ -598,6 +598,7 @@ class Map : public GridRefManager<NGridType>
 
         // Get Holder for Creature Linking
         CreatureLinkingHolder* GetCreatureLinkingHolder() { return &m_creatureLinkingHolder; }
+        CreatureGroupsManager* GetCreatureGroupsManager() { return &m_creatureGroupManager; }
 
         // Teleport all players in that map to choosed location
         void TeleportAllPlayersTo(TeleportLocation loc);
@@ -682,7 +683,7 @@ class Map : public GridRefManager<NGridType>
         float m_visibilityDistance;
         float m_gridActivationDistance;
 
-        mutable std::shared_timed_mutex   m_dynamicTreeLock;
+        mutable nonstd::shared_mutex   m_dynamicTreeLock;
         DynamicMapTree m_dynamicTree;
 
         MapPersistentState* m_persistentState = nullptr;
@@ -695,7 +696,7 @@ class Map : public GridRefManager<NGridType>
         ActiveNonPlayers::iterator m_activeNonPlayersIter;
 
         typedef TypeUnorderedMapContainer<AllMapStoredObjectTypes, ObjectGuid> MapStoredObjectTypesContainer;
-        mutable std::shared_timed_mutex m_objectsStore_lock;
+        mutable nonstd::shared_mutex m_objectsStore_lock;
         MapStoredObjectTypesContainer m_objectsStore;
 
         // Objects that must update even in inactive grids without activating them
@@ -758,6 +759,7 @@ class Map : public GridRefManager<NGridType>
 
         // Holder for information about linked mobs
         CreatureLinkingHolder m_creatureLinkingHolder;
+        CreatureGroupsManager m_creatureGroupManager;
 
         // WeatherSystem
         WeatherSystem* m_weatherSystem;
@@ -865,6 +867,7 @@ class Map : public GridRefManager<NGridType>
         bool ScriptCommand_StartScriptOnGroup(ScriptInfo const& script, WorldObject* source, WorldObject* target);
         bool ScriptCommand_LoadCreatureSpawn(ScriptInfo const& script, WorldObject* source, WorldObject* target);
         bool ScriptCommand_StartScriptOnZone(ScriptInfo const& script, WorldObject* source, WorldObject* target);
+        bool ScriptCommand_FollowEscort(ScriptInfo const& script, WorldObject* source, WorldObject* target);
 
         // Add any new script command functions to the array.
         ScriptCommandFunction const m_ScriptCommands[SCRIPT_COMMAND_MAX] =
@@ -962,10 +965,10 @@ class Map : public GridRefManager<NGridType>
             &Map::ScriptCommand_StartScriptOnGroup,     // 90
             &Map::ScriptCommand_LoadCreatureSpawn,      // 91
             &Map::ScriptCommand_StartScriptOnZone,      // 92
+            &Map::ScriptCommand_FollowEscort,           // 93
         };
 
     public:
-        CreatureGroupHolderType CreatureGroupHolder;
         uint32 GetLastPlayerLeftTime() const { return m_lastPlayerLeftTime; }
 };
 

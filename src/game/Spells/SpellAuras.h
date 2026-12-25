@@ -159,6 +159,7 @@ class SpellAuraHolder
         bool IsPositive() const;
         bool IsAreaAura() const;                            // if one from auras of holder applied as area aura
         bool IsWeaponBuffCoexistableWith(SpellAuraHolder const* ref) const;
+        bool IsManuallyCancelableBy(Unit const* user) const;
         bool IsNeedVisibleSlot(Unit const* caster) const;
         bool IsRemovedOnShapeLost() const { return m_isRemovedOnShapeLost; }
         void SetRemovedOnShapeLost(bool removed) { m_isRemovedOnShapeLost = removed; }
@@ -357,6 +358,7 @@ class Aura
         void HandlePeriodicEnergize(bool Apply, bool Real);
         void HandleAuraModResistanceExclusive(bool Apply, bool Real);
         void HandleAuraSafeFall(bool Apply, bool Real);
+        void HandleAuraPersuaded(bool Apply, bool Real);
         void HandleModStealth(bool Apply, bool Real);
         void HandleInvisibility(bool Apply, bool Real);
         void HandleInvisibilityDetect(bool Apply, bool Real);
@@ -495,6 +497,8 @@ class Aura
             m_periodicTimer = periodicTimerMs;
             m_modifier.periodictime = periodicTimerMs;
         }
+        
+        void HandlePeriodicFoodSpellVisualKit(bool apply);
 
         bool IsPositive() const { return m_positive; }
         bool IsPersistent() const { return m_isPersistent; }
@@ -558,6 +562,7 @@ class Aura
 
         bool IsLastAuraOnHolder();
         SpellModifier* GetSpellModifier() const { return m_spellmod; }
+        void Heartbeat();
     protected:
         Aura(SpellEntry const* spellproto, SpellEffectIndex eff, int32* currentBasePoints, SpellAuraHolder* holder, Unit* target, Unit* caster = nullptr, Item* castItem = nullptr);
 

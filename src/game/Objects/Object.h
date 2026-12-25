@@ -71,6 +71,8 @@ typedef std::unordered_map<Player*, UpdateData> UpdateDataMapType;
 
 static constexpr float QUEST_SHARE_DISTANCE = 14.0f;
 
+static constexpr Milliseconds const HEARTBEAT_INTERVAL = Milliseconds(BATCHING_INTERVAL * 13);
+
 //use this class to measure time between world update ticks
 //essential for units updating their spells after cells become active
 class WorldUpdateCounter
@@ -167,7 +169,7 @@ class Object
         void BuildValuesUpdateBlockForPlayerWithFlags(UpdateData& data, Player* target, UpdateFieldFlags flags, bool includingEmpty = false) const;
         void BuildValuesUpdateBlockForPlayer(UpdateData& data, UpdateMask& updateMask, Player* target) const;
         void BuildOutOfRangeUpdateBlock(UpdateData& data) const;
-        void BuildMovementUpdateBlock(UpdateData& data, uint8 flags = 0) const;
+        void BuildMovementUpdateBlock(UpdateData& data) const; // only for units
 
         void BuildMovementUpdate(ByteBuffer* data, uint8 updateFlags) const;
         void BuildValuesUpdate(uint8 updatetype, ByteBuffer* data, UpdateMask* updateMask, Player* target) const;
@@ -488,6 +490,8 @@ class WorldObject : public Object
         virtual ~WorldObject () override {}
 
         virtual void Update(uint32 /*update_diff*/, uint32 /*time_diff*/);
+        virtual void Heartbeat() {}
+        Milliseconds m_heartbeatTimer;
 
         void _Create(uint32 guidlow, HighGuid guidhigh);
 
@@ -648,7 +652,6 @@ class WorldObject : public Object
         uint32 GetUnitMovementFlags() const { return m_movementInfo.moveFlags; }
         void SetUnitMovementFlags(uint32 f) { m_movementInfo.moveFlags = f; }
 
-        bool IsLevitating() const { return m_movementInfo.HasMovementFlag(MOVEFLAG_LEVITATING); }
         bool IsFlying() const { return m_movementInfo.HasMovementFlag(MOVEFLAG_FLYING); }
         bool IsWalking() const { return m_movementInfo.HasMovementFlag(MOVEFLAG_WALK_MODE); }
         bool IsWalkingBackward() const { return m_movementInfo.HasMovementFlag(MOVEFLAG_BACKWARD); }
@@ -745,6 +748,8 @@ class WorldObject : public Object
         //obtain terrain data for map where this object belong...
         TerrainInfo const* GetTerrain() const;
         bool HasMMapsForCurrentMap() const;
+        virtual bool IsInWater() const;
+        virtual bool IsUnderwater() const;
 
         void SetZoneScript();
         virtual ZoneScript* GetZoneScript() const { return m_zoneScript; }

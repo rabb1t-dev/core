@@ -139,10 +139,7 @@ public:
 
 void WorldSession::HandleCharEnum(std::unique_ptr<QueryResult> result)
 {
-    WorldPacket data(SMSG_CHAR_ENUM, 100);                  // we guess size
-
-    uint8 num = 0;
-    data << num;
+    auto packet = std::make_unique<WorldPackets::Character::CharEnumResponse>();
 
     if (result)
     {
@@ -154,16 +151,16 @@ void WorldSession::HandleCharEnum(std::unique_ptr<QueryResult> result)
                 m_characterMaxLevel = level;
 
             sLog.Out(LOG_BASIC, LOG_LVL_DETAIL, "Build enum data for char guid %u from account %u.", guidlow, GetAccountId());
-            if (Player::BuildEnumData(result, &data))
-                ++num;
+            WorldPackets::Character::CharEnumData character;
+            if (Player::BuildEnumData(result, character))
+                packet->characters.push_back(std::move(character));
         }
         while (result->NextRow());
     }
 
-    data.put<uint8>(0, num);
-    m_charactersCount = num;
+    m_charactersCount = packet->characters.size();
 
-    SendPacket(&data);
+    SendPacket(std::move(packet));
 }
 
 void WorldSession::HandleCharEnumOpcode(NullClientPacket const& /*packet*/)
@@ -382,7 +379,12 @@ void WorldSession::HandlePlayerLoginOpcode(WorldPackets::Character::PlayerLogin 
     LoginQueryHolder* holder = new LoginQueryHolder(GetAccountId(), packet.guid);
     if (!holder->Initialize())
     {
+        sLog.Out(LOG_BASIC, LOG_LVL_ERROR, "LoginQueryHolder::Initialize failed for character guid %u", packet.guid.GetCounter());
         delete holder;                                      // delete all unprocessed queries
+
+        auto loginFailedPacket = std::make_unique<WorldPackets::Character::CharacterLoginFailed>();
+        loginFailedPacket->result = 1;
+        SendPacket(std::move(loginFailedPacket));
         return;
     }
     m_playerLoading = true;

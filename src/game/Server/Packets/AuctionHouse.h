@@ -99,6 +99,7 @@ namespace WorldPackets { namespace AuctionHouse
         uint32 randomPropertyId = 0; // random property (value > 0) or suffix (value < 0)
 
         explicit AuctionRemovedNotification() : ServerPacket(SMSG_AUCTION_REMOVED_NOTIFICATION) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -109,6 +110,7 @@ namespace WorldPackets { namespace AuctionHouse
         uint32 houseId = 0;
 
         explicit AuctionHelloResponse() : ServerPacket(MSG_AUCTION_HELLO) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -124,6 +126,7 @@ namespace WorldPackets { namespace AuctionHouse
         uint32 randomPropertyId = 0;
 
         explicit AuctionBidderNotification() : ServerPacket(SMSG_AUCTION_BIDDER_NOTIFICATION) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -138,6 +141,7 @@ namespace WorldPackets { namespace AuctionHouse
         uint32 randomPropertyId = 0;
 
         explicit AuctionOwnerNotification() : ServerPacket(SMSG_AUCTION_OWNER_NOTIFICATION) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -154,8 +158,40 @@ namespace WorldPackets { namespace AuctionHouse
         uint32 newBid = 0;             // used by AUCTION_ERR_HIGHER_BID
 
         AuctionCommandResult() : ServerPacket(SMSG_AUCTION_COMMAND_RESULT) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
+
+    struct AuctionListEntry
+    {
+        uint32 auctionId = 0;
+        uint32 itemId = 0;
+        uint32 enchantmentId = 0;
+        int32 randomPropertyId = 0;
+        uint32 suffixFactor = 0;
+        uint32 stackCount = 0;
+        int32 spellCharges = 0;
+        ObjectGuid ownerGuid;
+        uint32 startBid = 0;
+        uint32 outBid = 0; // minimum bid increment, 0 without a bid
+        uint32 buyout = 0;
+        uint32 timeLeftMs = 0;
+        ObjectGuid bidderGuid;
+        uint32 currentBid = 0;
+    };
+
+    // SMSG_AUCTION_LIST_RESULT, SMSG_AUCTION_OWNER_LIST_RESULT and SMSG_AUCTION_BIDDER_LIST_RESULT
+    class AuctionListResult final : public ServerPacket
+    {
+    public:
+        std::vector<AuctionListEntry> auctions; // max 50 in the client
+        uint32 totalCount = 0; // number of auctions on all pages
+
+        explicit AuctionListResult(uint16 opcode) : ServerPacket(opcode) {}
+        size_t EstimateFinalSize() const override;
+        void AppendBodyTo(ByteBuffer& buffer) const override;
+    };
+
 }} // namespace WorldPackets::AuctionHouse
 
 #endif // MANGOS_PACKETS_AUCTIONHOUSE_H

@@ -38,9 +38,26 @@ void WorldPackets::Query::ItemNameQuery::ReadFromWorldPacket(WorldPacket& recv_d
     recv_data.read_skip<uint64>(); // guid, not used
 }
 
+size_t WorldPackets::Query::QueryTimeResponse::EstimateFinalSize() const
+{
+    return sizeof(time);
+}
+
 void WorldPackets::Query::QueryTimeResponse::AppendBodyTo(ByteBuffer& buffer) const
 {
     buffer << time;
+}
+
+size_t WorldPackets::Query::NameQueryResponse::EstimateFinalSize() const
+{
+    return sizeof(playerGuid) +
+           name.size() + sizeof(char) + /*null terminator*/
+#if SUPPORTED_CLIENT_BUILD >= CLIENT_BUILD_1_12_1
+           realmName.size() + sizeof(char) + /*null terminator*/
+#endif
+           sizeof(race) +
+           sizeof(gender) +
+           sizeof(class_);
 }
 
 void WorldPackets::Query::NameQueryResponse::AppendBodyTo(ByteBuffer& buffer) const
@@ -55,11 +72,50 @@ void WorldPackets::Query::NameQueryResponse::AppendBodyTo(ByteBuffer& buffer) co
     buffer << class_;
 }
 
+size_t WorldPackets::Query::PageTextQueryResponse::EstimateFinalSize() const
+{
+    return sizeof(pageId) +
+           text.size() + sizeof(char) + /*null terminator*/
+           sizeof(nextPageId);
+}
+
 void WorldPackets::Query::PageTextQueryResponse::AppendBodyTo(ByteBuffer& buffer) const
 {
     buffer << pageId;
     buffer << text;
     buffer << nextPageId;
+}
+
+size_t WorldPackets::Query::CreatureQueryResponse::EstimateFinalSize() const
+{
+    if (!maybeCreatureInfo.has_value())
+        return sizeof(uint32);
+
+    // Only an estimate, the localized strings may have a different length.
+    CreatureInfo const* creatureInfo = maybeCreatureInfo.value();
+
+    return sizeof(CreatureInfo::entry) +
+           creatureInfo->name.size() + sizeof(char) + /*null terminator*/
+           sizeof(char) + /*name2*/
+           sizeof(char) + /*name3*/
+           sizeof(char) + /*name4*/
+           creatureInfo->subname.size() + sizeof(char) + /*null terminator*/
+           sizeof(uint32) + /*type or static flags*/
+           sizeof(CreatureInfo::type) +
+           sizeof(CreatureInfo::pet_family) +
+           sizeof(CreatureInfo::rank) +
+           sizeof(uint32) +
+#if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_7_1
+           sizeof(CreatureInfo::pet_spell_list_id) +
+#endif
+           sizeof(uint32) + /*displayId*/
+#if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_4_2
+           sizeof(CreatureInfo::civilian) +
+#endif
+#if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_6_1
+           sizeof(CreatureInfo::racial_leader) +
+#endif
+           0;
 }
 
 void WorldPackets::Query::CreatureQueryResponse::AppendBodyTo(ByteBuffer& buffer) const
@@ -116,6 +172,29 @@ void WorldPackets::Query::CreatureQueryResponse::AppendBodyTo(ByteBuffer& buffer
 #endif
 }
 
+size_t WorldPackets::Query::GameObjectQueryResponse::EstimateFinalSize() const
+{
+    if (!maybeGameObjectInfo.has_value())
+        return sizeof(uint32);
+
+    // Only an estimate, the localized name may have a different length.
+    GameObjectInfo const* gameObjectInfo = maybeGameObjectInfo.value();
+
+    return sizeof(GameObjectInfo::id) +
+           sizeof(GameObjectInfo::type) +
+           sizeof(GameObjectInfo::displayId) +
+           gameObjectInfo->name.size() + sizeof(char) + /*null terminator*/
+           sizeof(char) + /*name2*/
+           sizeof(char) + /*name3*/
+           sizeof(char) + /*name4*/
+#if SUPPORTED_CLIENT_BUILD >= CLIENT_BUILD_1_12_1
+           gameObjectInfo->icon.size() + sizeof(char) + /*null terminator*/
+           RawDataSize_1_12_1;
+#else
+           RawDataSize_Legacy;
+#endif
+}
+
 void WorldPackets::Query::GameObjectQueryResponse::AppendBodyTo(ByteBuffer& buffer) const
 {
     if (!maybeGameObjectInfo.has_value())
@@ -155,20 +234,122 @@ void WorldPackets::Query::GameObjectQueryResponse::AppendBodyTo(ByteBuffer& buff
 #endif
 }
 
+#define NPCTEXT_PH "Greetings $N"
+#define NPCTEXT_LEN_PH 256
+
+size_t WorldPackets::Query::NpcTextUpdate::EstimateFinalSize() const
+{
+    return sizeof(uint32) + /*entry*/
+           sizeof(float) * 8 + /*probability*/
+           sizeof(char) * 8 + /*maleText null terminators*/
+           sizeof(char) * 8 + /*femaleText null terminators*/
+           sizeof(uint32) * 8 + /*language*/
+           sizeof(uint32) * 8 + /*emoteDelay1*/
+           sizeof(uint32) * 8 + /*emote1*/
+           sizeof(uint32) * 8 + /*emoteDelay2*/
+           sizeof(uint32) * 8 + /*emote2*/
+           sizeof(uint32) * 8 + /*emoteDelay3*/
+           sizeof(uint32) * 8 + /*emote3*/
+          (pNpcText ? (pNpcText->Options[0].BroadcastTextID ? NPCTEXT_LEN_PH : 1) : sizeof(NPCTEXT_PH) * 2) +
+          (pNpcText ? (pNpcText->Options[1].BroadcastTextID ? NPCTEXT_LEN_PH : 1) : sizeof(NPCTEXT_PH) * 2) +
+          (pNpcText ? (pNpcText->Options[2].BroadcastTextID ? NPCTEXT_LEN_PH : 1) : sizeof(NPCTEXT_PH) * 2) +
+          (pNpcText ? (pNpcText->Options[3].BroadcastTextID ? NPCTEXT_LEN_PH : 1) : sizeof(NPCTEXT_PH) * 2) +
+          (pNpcText ? (pNpcText->Options[4].BroadcastTextID ? NPCTEXT_LEN_PH : 1) : sizeof(NPCTEXT_PH) * 2) +
+          (pNpcText ? (pNpcText->Options[5].BroadcastTextID ? NPCTEXT_LEN_PH : 1) : sizeof(NPCTEXT_PH) * 2) +
+          (pNpcText ? (pNpcText->Options[6].BroadcastTextID ? NPCTEXT_LEN_PH : 1) : sizeof(NPCTEXT_PH) * 2) +
+          (pNpcText ? (pNpcText->Options[7].BroadcastTextID ? NPCTEXT_LEN_PH : 1) : sizeof(NPCTEXT_PH) * 2);
+}
+
 void WorldPackets::Query::NpcTextUpdate::AppendBodyTo(ByteBuffer& buffer) const
 {
     buffer << textId;
-    for (auto const& option : options)
+
+    if (!pNpcText)
     {
-        buffer << option.probability;
-        buffer << option.maleText;
-        buffer << option.femaleText;
-        buffer << option.language;
-        buffer << option.emoteDelay1;
-        buffer << option.emote1;
-        buffer << option.emoteDelay2;
-        buffer << option.emote2;
-        buffer << option.emoteDelay3;
-        buffer << option.emote3;
+        for (uint32 i = 0; i < 8; ++i)
+        {
+            buffer << float(0);
+            buffer << NPCTEXT_PH;
+            buffer << NPCTEXT_PH;
+            buffer << uint32(0);
+            buffer << uint32(0);
+            buffer << uint32(0);
+            buffer << uint32(0);
+            buffer << uint32(0);
+            buffer << uint32(0);
+            buffer << uint32(0);
+        }
+    }
+    else
+    {
+        for (int i = 0; i < 8; ++i)
+        {
+            BroadcastText const* bct = sObjectMgr.GetBroadcastTextLocale(pNpcText->Options[i].BroadcastTextID);
+            if (bct)
+            {
+                std::string const& maleText = bct->GetText(sessionDbLocaleIndex, GENDER_MALE, true);
+                std::string const& femaleText = bct->GetText(sessionDbLocaleIndex, GENDER_FEMALE, true);
+
+                buffer << pNpcText->Options[i].Probability;
+
+                if (maleText.empty())
+                    buffer << femaleText;
+                else
+                    buffer << maleText;
+
+                if (femaleText.empty())
+                    buffer << maleText;
+                else
+                    buffer << femaleText;
+
+                buffer << bct->languageId;
+
+                buffer << bct->emoteDelay1;
+                buffer << bct->emoteId1;
+                buffer << bct->emoteDelay2;
+                buffer << bct->emoteId2;
+                buffer << bct->emoteDelay3;
+                buffer << bct->emoteId3;
+            }
+            else
+            {
+                buffer << float(0);
+                buffer << "";
+                buffer << "";
+                buffer << uint32(0);
+                buffer << uint32(0);
+                buffer << uint32(0);
+                buffer << uint32(0);
+                buffer << uint32(0);
+                buffer << uint32(0);
+                buffer << uint32(0);
+            }
+        }
+    }
+}
+
+size_t WorldPackets::Query::CorpseQueryResponse::EstimateFinalSize() const
+{
+    if (!found)
+        return sizeof(found);
+
+    return sizeof(found) +
+           sizeof(mapId) +
+           sizeof(x) +
+           sizeof(y) +
+           sizeof(z) +
+           sizeof(corpseMapId);
+}
+
+void WorldPackets::Query::CorpseQueryResponse::AppendBodyTo(ByteBuffer& buffer) const
+{
+    buffer << found;
+    if (found)
+    {
+        buffer << mapId;
+        buffer << x;
+        buffer << y;
+        buffer << z;
+        buffer << corpseMapId;
     }
 }

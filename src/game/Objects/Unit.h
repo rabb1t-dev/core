@@ -234,7 +234,7 @@ struct CharmInfo
     bool AddSpellToActionBar(uint32 spellId, ActiveStates newstate = ACT_DECIDE);
     bool RemoveSpellFromActionBar(uint32 spellId);
     void LoadPetActionBar(std::string const& data);
-    void BuildActionBar(WorldPacket* data);
+    void BuildActionBar(std::array<uint32, 10>& data);
     void SetSpellAutocast(uint32 spellId, bool state);
     void SetActionBar(uint8 index, uint32 spellOrAction,ActiveStates type)
     {
@@ -246,6 +246,10 @@ struct CharmInfo
 
     CharmSpellEntry* GetCharmSpell(uint8 index) { return &(m_charmSpells[index]); }
 
+    // World of Warcraft Client Patch 1.6.0 (2005-07-12)
+    // - Pets will now enter passive/follow mode when their masters mount.
+    void SetEnabled(bool val, bool sendToClient = true);
+    bool IsEnabled() const;
     void SetIsCommandAttack(bool val);
     bool IsCommandAttack();
     void SetIsCommandFollow(bool val);
@@ -269,6 +273,7 @@ private:
     ReactStates     m_reactState;
     uint32          m_petNumber;
 
+    bool m_isEnabled;
     bool m_isCommandAttack;
     bool m_isCommandFollow;
     bool m_isAtStay;
@@ -322,6 +327,9 @@ class Unit : public SpellCaster
         void RemoveFromWorld() override;
         void CleanupsBeforeDelete() override;               // used in ~Creature/~Player (or before mass creature delete to remove cross-references to already deleted units)
         void Update(uint32 update_diff, uint32 time) override;
+
+        void Heartbeat() override;
+        void TriggerAuraHeartbeat();
 
         /*********************************************************/
         /***                   STAT SYSTEM                     ***/
@@ -670,7 +678,6 @@ class Unit : public SpellCaster
         void SendPlaySpellVisualKit(uint32 id) const;
         void SendPeriodicAuraLog(SpellPeriodicAuraLogInfo const* pInfo, AuraType auraTypeOverride = SPELL_AURA_NONE) const;
         void SendEnvironmentalDamageLog(uint8 type, uint32 damage, uint32 absorb, int32 resist) const;
-        void WritePetSpellsCooldown(WorldPacket& data) const;
         void CancelSpellChannelingAnimationInstantly();
 
         SpellAuraHolder* AddAura(uint32 spellId, uint32 addAuraFlags = 0, Unit* pCaster = nullptr);
@@ -706,6 +713,7 @@ class Unit : public SpellCaster
         void RemoveAurasDueToItemSpell(Item const* castItem, uint32 spellId);
         void RemoveAurasByCasterSpell(uint32 spellId, ObjectGuid casterGuid, AuraRemoveMode mode = AURA_REMOVE_BY_DEFAULT);
         void RemoveAurasDueToSpellByCancel(uint32 spellId);
+        void RemoveSingleAuraDueToSpellByCancel(uint32 spellId, Unit const* user);
 
         // removing unknown aura stacks by diff reasons and selections
         void RemoveNotOwnSingleTargetAuras();
@@ -823,6 +831,7 @@ class Unit : public SpellCaster
         float RollMagicResistanceMultiplierOutcomeAgainst(float resistanceChance, SpellSchoolMask schoolMask, DamageEffectType dmgType, SpellEntry const* spellProto) const;
         bool IsSpellPartiallyBlocked(SpellCaster const* pCaster, SpellEntry const* spellProto, WeaponAttackType attackType = BASE_ATTACK) const;
         bool RollSpellBlockChanceOutcome(SpellCaster const* pCaster, WeaponAttackType attackType) const;
+        float GetSpellCritChance(Unit const* pVictim, SpellEntry const* spellProto, SpellSchoolMask schoolMask, WeaponAttackType attackType = BASE_ATTACK, Spell* spell = nullptr) const;
         bool IsSpellCrit(Unit const* pVictim, SpellEntry const* spellProto, SpellSchoolMask schoolMask, WeaponAttackType attackType = BASE_ATTACK, Spell* spell = nullptr) const final;
         bool IsEffectResist(SpellEntry const* spell, int eff) const; // SPELL_AURA_MOD_MECHANIC_RESISTANCE
 
@@ -831,7 +840,7 @@ class Unit : public SpellCaster
         void HandleTriggers(Unit* pVictim, uint32 procExtra, uint32 amount, uint32 originalAmount, SpellEntry const* procSpell, ProcTriggeredList const& procTriggered);
         void TriggerDamageShields(Unit* pVictim);
 
-        SpellProcEventTriggerCheck IsTriggeredAtSpellProcEvent(Unit* pVictim, SpellAuraHolder* holder, SpellEntry const* procSpell, uint32 procFlag, uint32 procExtra, WeaponAttackType attType, bool isVictim, SpellProcEventEntry const*& spellProcEvent, bool isSpellTriggeredByAuraOrItem) const;
+        SpellProcEventTriggerCheck IsTriggeredAtSpellProcEvent(Unit* pVictim, SpellAuraHolder* holder, SpellEntry const* procSpell, uint32 procFlag, uint32 procExtra, WeaponAttackType attType, SpellSchoolMask schoolMask, bool isVictim, SpellProcEventEntry const*& spellProcEvent, bool isSpellTriggeredByAuraOrItem) const;
         // only to be used in proc handlers - basepoints is expected to be a MAX_EFFECT_INDEX sized array
         SpellAuraProcResult TriggerProccedSpell(Unit* target, int32* basepoints, uint32 triggeredSpellId, Item* castItem, Aura* triggeredByAura, uint32 cooldown, ObjectGuid originalCaster = ObjectGuid(), SpellEntry const* triggeredByParent = nullptr);
         SpellAuraProcResult TriggerProccedSpell(Unit* target, int32* basepoints, SpellEntry const* spellInfo, Item* castItem, Aura* triggeredByAura, uint32 cooldown, ObjectGuid originalCaster = ObjectGuid(), SpellEntry const* triggeredByParent = nullptr);
@@ -978,6 +987,7 @@ class Unit : public SpellCaster
         void AttackerStateUpdate(Unit* pVictim, WeaponAttackType attType = BASE_ATTACK, bool extra = false);
         void SendAttackStateUpdate(CalcDamageInfo const* damageInfo) const;
         void SendAttackStateUpdate(uint32 hitInfo, Unit const* target, SpellSchoolMask damageSchoolMask, uint32 damage, uint32 absorbDamage, int32 resist, VictimState targetState, uint32 blockedAmount) const;
+        std::unique_ptr<ServerPacket const> BuildMeleeAttackStopPacket(ObjectGuid victimGuid = ObjectGuid()) const;
         void SendMeleeAttackStop(Unit const* victim) const;
         void SendMeleeAttackStart(Unit const* pVictim) const;
 
@@ -987,14 +997,15 @@ class Unit : public SpellCaster
         void UpdateReactives(uint32 p_time);
 
         virtual float GetWeaponBasedAuraModifier(WeaponAttackType attType, AuraType auraType) const = 0;
-        float MeleeMissChanceCalc(Unit const* pVictim, WeaponAttackType attType) const;
         void CalculateMeleeDamage(Unit* pVictim, uint32 damage, CalcDamageInfo* damageInfo, WeaponAttackType attackType = BASE_ATTACK);
         void UnitDamaged(ObjectGuid from, uint32 damage) { m_damageTakenHistory[from] += damage; m_lastDamageTaken = 0; }
         void DealMeleeDamage(CalcDamageInfo const* damageInfo, bool durabilityLoss);
         float CalculateDamage(WeaponAttackType attType, bool normalized, uint8 index = 0) const;
         float MeleeDamageBonusTaken(SpellCaster const* pCaster, float pdamage, WeaponAttackType attType, SpellEntry const* spellProto = nullptr, SpellEffectIndex effectIndex = EFFECT_INDEX_0, DamageEffectType damagetype = DIRECT_DAMAGE, uint32 stack = 1, Spell* spell = nullptr, bool flat = true);
-        MeleeHitOutcome RollMeleeOutcomeAgainst(Unit const* pVictim, WeaponAttackType attType) const;
-        MeleeHitOutcome RollMeleeOutcomeAgainst(Unit const* pVictim, WeaponAttackType attType, int32 crit_chance, int32 miss_chance, int32 dodge_chance, int32 parry_chance, int32 block_chance, bool SpellCasted) const;
+        void RollDazeOutcome(CalcDamageInfo* damageInfo);
+        float GetGlancingBlowDamageMultiplier(Unit const* pVictim, WeaponAttackType attType) const;
+        void SetDamageIndependentHitInfoFlags(uint32& outHitInfo, Unit const* pVictim, WeaponAttackType attType) const;
+        void SetDamageDependentHitInfoFlags(uint32& outHitInfo, Unit const* pVictim, uint32 victimState, uint32 totalDamage, uint32 cleanDamage, uint32 blockedDamage, uint32 absorbedDamage, uint32 resistedDamage) const;
 
         // Extra attacks methods
         void ResetExtraAttacks() { m_extraAttacks = 0; }
@@ -1228,6 +1239,7 @@ class Unit : public SpellCaster
         void SendPetCastFail(uint32 spellId, SpellCastResult msg);
         void SendPetActionFeedback(uint8 msg);
         void SendPetTalk(uint32 pettalk);
+        void SendPetDismissSound();
         void SendPetAIReaction();
 
         void AddGuardian(Pet* pet);
@@ -1235,7 +1247,7 @@ class Unit : public SpellCaster
         void RemoveGuardians();
         void RemoveGuardiansWithEntry(uint32 entry);
         Pet* FindGuardianWithEntry(uint32 entry);
-        uint32 GetGuardianCountWithEntry(uint32 entry);
+        uint32 GetGuardianCountWithEntry(uint32 entry, uint32 createdBySpell = 0);
         uint32 GetGuardiansCount() const;
 
         ObjectGuid const& GetTotemGuid(TotemSlot slot) const { return m_totemSlot[slot]; }
@@ -1331,11 +1343,13 @@ class Unit : public SpellCaster
         void SetHoverReal(bool apply);
         bool IsHovering() const { return m_movementInfo.HasMovementFlag(MOVEFLAG_HOVER); }
 
+        // hover and levitate mean the same thing
+        void SetLevitate(bool apply) { SetHover(apply); }
+        bool IsLevitating() const { return IsHovering(); }
+
         void SetFeatherFall(bool apply);
         void SetFeatherFallReal(bool apply);
         bool IsFallingSlow() const { return m_movementInfo.HasMovementFlag(MOVEFLAG_SAFE_FALL); }
-
-        void SetLevitate(bool apply);
 
         void KnockBackFrom(WorldObject const* target, float horizontalSpeed, float verticalSpeed);
         void KnockBack(float angle, float horizontalSpeed, float verticalSpeed);
@@ -1355,6 +1369,7 @@ class Unit : public SpellCaster
         void PushPendingMovementChange(PlayerMovementPendingChange newChange);
         bool HasPendingMovementChange() const { return !m_pendingMovementChanges.empty(); }
         bool HasPendingMovementChange(MovementChangeType changeType) const;
+        bool IsRootedAfterPendingChanges() const;
         void ResolvePendingMovementChanges(bool sendToClient, bool includingTeleport);
         void ResolvePendingMovementChange(PlayerMovementPendingChange& change, bool sendToClient);
         bool FindPendingMovementFlagChange(uint32 movementCounter, bool applyReceived, MovementChangeType changeTypeReceived);
@@ -1385,8 +1400,6 @@ class Unit : public SpellCaster
         float GetJumpInitialSpeed() const { return m_jumpInitialSpeed; }
 
         // Terrain checks
-        virtual bool IsInWater() const;
-        virtual bool IsUnderwater() const;
         template<class T>
         bool CanSwimAtPosition(T const& pos) const
         {

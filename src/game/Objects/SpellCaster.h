@@ -257,13 +257,14 @@ struct ProcSystemArguments
     uint32 originalAmount; // before resist and absorb
     SpellEntry const* procSpell;
     WeaponAttackType attType;
+    SpellSchoolMask schoolMask;
 
     std::list<SpellModifier*> appliedSpellModifiers; // don't dereference pointers
     bool isSpellTriggeredByAuraOrItem;
     time_t procTime;
 
     explicit ProcSystemArguments(Unit* pVictim_, uint32 procFlagsAttacker_, uint32 procFlagsVictim_, uint32 procExtra_, uint32 amount_, uint32 originalAmount_, WeaponAttackType attType_ = BASE_ATTACK,
-        SpellEntry const* procSpell_ = nullptr, Spell const* spell = nullptr);
+        SpellSchoolMask schoolMask_ = SPELL_SCHOOL_MASK_NONE, SpellEntry const* procSpell_ = nullptr, Spell const* spell = nullptr);
 };
 
 // Needed because of SPELL_ATTR_EX3_INSTANT_TARGET_PROCS
@@ -320,12 +321,13 @@ public:
     virtual bool IsSpellCrit(Unit const* pVictim, SpellEntry const* spellProto, SpellSchoolMask schoolMask, WeaponAttackType attackType = BASE_ATTACK, Spell* spell = nullptr) const { return false; }
     float SpellCriticalHealingBonus(SpellEntry const* spellProto, uint32 damage, Unit const* pVictim) const;
     uint32 SpellCriticalDamageBonus(SpellEntry const* spellProto, uint32 damage, Unit const* pVictim, Spell* spell = nullptr);
-    float  MeleeSpellMissChance(Unit const* pVictim, WeaponAttackType attType, int32 skillDiff, SpellEntry const* spell, Spell* spellPtr = nullptr);
-    SpellMissInfo MeleeSpellHitResult(Unit const* pVictim, SpellEntry const* spell, Spell* spellPtr = nullptr);
-    SpellMissInfo MagicSpellHitResult(Unit const* pVictim, SpellEntry const* spell, Spell* spellPtr = nullptr);
-    int32 MagicSpellHitChance(Unit const* pVictim, SpellEntry const* spell, Spell* spellPtr = nullptr);
+    float GetMeleeMissChance(Unit const* pVictim, WeaponAttackType attType, int32 skillDiff, SpellEntry const* pSpellEntry, Spell* pSpell = nullptr) const;
+    void RollMeleeOutcomeAgainst(MeleeHitOutcome& outHitOutcome, uint32& outHitInfo, Unit const* pVictim, WeaponAttackType attType, SpellEntry const* pSpellEntry = nullptr, Spell* pSpell = nullptr) const;
+    SpellMissInfo MeleeSpellHitResult(Unit const* pVictim, SpellEntry const* pSpellEntry, Spell* pSpell = nullptr, nonstd::optional<bool>* pIsCrit = nullptr, uint32* pMeleeHitInfo = nullptr);
+    SpellMissInfo MagicSpellHitResult(Unit const* pVictim, SpellEntry const* pSpellEntry, Spell* pSpell = nullptr);
+    int32 MagicSpellHitChance(Unit const* pVictim, SpellEntry const* pSpellEntry, Spell* pSpell = nullptr);
     float GetSpellResistChance(Unit const* victim, uint32 schoolMask, bool innateResists) const;
-    SpellMissInfo SpellHitResult(Unit* pVictim, SpellEntry const* spell, SpellEffectIndex effIndex, bool canReflect = false, Spell* spellPtr = nullptr);
+    SpellMissInfo SpellHitResult(Unit* pVictim, SpellEntry const* pSpellEntry, SpellEffectIndex effIndex, bool canReflect = false, Spell* pSpell = nullptr, nonstd::optional<bool>* pIsCrit = nullptr, uint32* pMeleeHitInfo = nullptr);
     void UpdatePendingProcs(uint32 diff);
     void ProcDamageAndSpell(ProcSystemArguments&& data);
     void ProcDamageAndSpell_real(ProcSystemArguments& data, ProcessProcsAuraType processAurasType);
@@ -349,7 +351,7 @@ public:
     void SendSpellNonMeleeDamageLog(Unit const* target, uint32 spellId, uint32 damage, SpellSchoolMask damageSchoolMask, uint32 absorbedDamage, int32 resist, bool isPeriodic, uint32 blocked, bool criticalHit = false, bool split = false) const;
     void SendSpellMiss(Unit const* target, uint32 spellId, SpellMissInfo missInfo) const;
     void SendSpellDamageResist(Unit const* target, uint32 spellId) const;
-    void SendSpellOrDamageImmune(Unit const* target, uint32 spellId) const;
+    void SendSpellOrDamageImmune(Unit const* target, uint32 spellId, bool isPeriodic) const;
     int32 DealHeal(Unit* pVictim, uint32 addhealth, SpellEntry const* spellProto, bool critical = false);
     void SendHealSpellLog(Unit const* pTarget, uint32 spellId, uint32 amount, bool critical = false) const;
     void EnergizeBySpell(Unit* pTarget, uint32 spellId, uint32 amount, Powers powertype);
@@ -382,6 +384,7 @@ public:
     void PrintCooldownList(ChatHandler& chat) const;
     bool CheckLockout(SpellSchoolMask schoolMask) const;
     void UpdateCooldowns(TimePoint const& now);
+    CooldownContainer const& GetCooldownMap() const { return m_cooldownMap; };
 
     // Event handler
     EventProcessor m_Events;

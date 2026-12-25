@@ -19,6 +19,36 @@
 
 #include "Common.h"
 
+enum SpellEffectIndex
+{
+    EFFECT_INDEX_0 = 0,
+    EFFECT_INDEX_1 = 1,
+    EFFECT_INDEX_2 = 2
+};
+
+#define MAX_EFFECT_INDEX 3
+
+enum SpellFamily
+{
+    SPELLFAMILY_GENERIC     = 0,
+    SPELLFAMILY_UNK1        = 1, // events, holidays
+    // 2 - unused
+    SPELLFAMILY_MAGE        = 3,
+    SPELLFAMILY_WARRIOR     = 4,
+    SPELLFAMILY_WARLOCK     = 5,
+    SPELLFAMILY_PRIEST      = 6,
+    SPELLFAMILY_DRUID       = 7,
+    SPELLFAMILY_ROGUE       = 8,
+    SPELLFAMILY_HUNTER      = 9,
+    SPELLFAMILY_PALADIN     = 10,
+    SPELLFAMILY_SHAMAN      = 11,
+    SPELLFAMILY_UNK2        = 12,
+    SPELLFAMILY_POTION      = 13,
+    // 14 - unused
+    SPELLFAMILY_DEATHKNIGHT = 15,
+    // 16 - unused
+    SPELLFAMILY_UNK3        = 17
+};
 
 enum SpellTarget
 {
@@ -189,8 +219,6 @@ enum SpellHitType
     SPELL_HIT_TYPE_CRIT                 = 0x02,
     SPELL_HIT_TYPE_HIT_DEBUG            = 0x04,
     SPELL_HIT_TYPE_SPLIT                = 0x08,
-    SPELL_HIT_TYPE_VICTIM_IS_ATTACKER   = 0x10,
-    SPELL_HIT_TYPE_ATTACK_TABLE_DEBUG   = 0x20
 };
 
 enum SpellDmgClass
@@ -465,7 +493,7 @@ enum SpellCastResult
     SPELL_FAILED_OUT_OF_RANGE                         , // Out of range.
     SPELL_FAILED_PACIFIED                             , // Can't use that ability while pacified
     SPELL_FAILED_POSSESSED                            , // You are possessed
-    SPELL_FAILED_REAGENTS                             , // Message is hidden/unused, supposedly implemented client-side only
+    SPELL_FAILED_REAGENTS                             , // "Missing reagent: %s" with the item id in failure arg 1
     SPELL_FAILED_REQUIRES_AREA                        , // You need to be in %s
     SPELL_FAILED_REQUIRES_SPELL_FOCUS                 , // Requires %s
     SPELL_FAILED_ROOTED                               , // You are unable to move
@@ -493,7 +521,7 @@ enum SpellCastResult
     SPELL_FAILED_THIRST_SATIATED                      , // Message is hidden/unused
     SPELL_FAILED_TOO_CLOSE                            , // Target too close
     SPELL_FAILED_TOO_MANY_OF_ITEM                     , // You have too many of that item already
-    SPELL_FAILED_TOTEMS                               , // Message is hidden/unused, supposedly implemented client-side only
+    SPELL_FAILED_TOTEMS                               , // "Requires %s" with the item id in failure arg 1
     SPELL_FAILED_TRAINING_POINTS                      , // Not enough training points
     SPELL_FAILED_TRY_AGAIN                            , // Failed attempt
     SPELL_FAILED_UNIT_NOT_BEHIND                      , // Target needs to be behind you
@@ -506,7 +534,7 @@ enum SpellCastResult
     SPELL_FAILED_DISENCHANT_WHILE_LOOTING             , // Cannot disenchant while looting
 #if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_11_2
     SPELL_FAILED_PROSPECT_WHILE_LOOTING               , // Cannot prospect while looting
-    SPELL_FAILED_PROSPECT_NEED_MORE                   , // Message is hidden/unused, supposedly implemented client-side only
+    SPELL_FAILED_PROSPECT_NEED_MORE                   , // "Requires %d %s." with failure arg 2 and the item of arg 1
 #endif
 #if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_5_1
     SPELL_FAILED_TARGET_FREEFORALL                    , // Target is currently in free-for-all PvP combat
@@ -864,7 +892,7 @@ enum SpellAttributesEx
     SPELL_ATTR_EX_FINISHING_MOVE_DURATION       = 0x00400000,            // 22 Uses combo points (in 4.x not required combo point target selected)
     SPELL_ATTR_EX_IGNORE_CASTER_AND_TARGET_RESTRICTIONS = 0x00800000,    // 23 Skips all cast checks, moved to AttributesEx3 after 1.10 (100% correlation)
     SPELL_ATTR_EX_SPECIAL_SKILLUP               = 0x01000000,            // 24 Only fishing spells
-    SPELL_ATTR_EX_UNK25                         = 0x02000000,            // 25 Different in vanilla
+    SPELL_ATTR_EX_UNK25                         = 0x02000000,            // 25 Only one spell called Detect and unused by client
     SPELL_ATTR_EX_REQUIRE_ALL_TARGETS           = 0x04000000,            // 26
     SPELL_ATTR_EX_DISCOUNT_POWER_ON_MISS        = 0x08000000,            // 27 All these spells refund power on parry or deflect
     SPELL_ATTR_EX_NO_AURA_ICON                  = 0x10000000,            // 28 Client doesn't display these spells in aura bar
@@ -883,7 +911,7 @@ enum SpellAttributesEx2
     SPELL_ATTR_EX2_AUTO_REPEAT                  = 0x00000020,            // 5
     SPELL_ATTR_EX2_CANNOT_CAST_ON_TAPPED        = 0x00000040,            // 6 Target must be tapped by caster
     SPELL_ATTR_EX2_DO_NOT_REPORT_SPELL_FAILURE  = 0x00000080,            // 7
-    SPELL_ATTR_EX2_UNK8                         = 0x00000100,            // 8 Unused
+    SPELL_ATTR_EX2_UNK8                         = 0x00000100,            // 8 No spells have it, but it works like SPELL_ATTR_EX2_ENABLE_AFTER_PARRY, a learned spell stays on cooldown until the server starts it
     SPELL_ATTR_EX2_UNK9                         = 0x00000200,            // 9 Unused
     SPELL_ATTR_EX2_SPECIAL_TAMING_FLAG          = 0x00000400,            // 10
     SPELL_ATTR_EX2_NO_TARGET_PER_SECOND_COSTS   = 0x00000800,            // 11
@@ -1008,6 +1036,7 @@ enum SpellAttributesInternal
     SPELL_INTERNAL_NON_PERIODIC_DISPEL      = 0x08000,
     SPELL_INTERNAL_PVE_HEARTBEAT            = 0x10000,
     SPELL_INTERNAL_CROWD_CONTROL            = 0x20000,
+    SPELL_INTERNAL_MUST_DELAY_EFFECTS       = 0x40000,
 };
 
 // Spell proc event related declarations

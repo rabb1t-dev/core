@@ -86,12 +86,23 @@ namespace WorldPackets { namespace Character
     };
     // --- Server Packets ---
 
+    class CharEnumResponse final : public ServerPacket
+    {
+    public:
+        std::vector<CharEnumData> characters; // max 10 in the client
+
+        explicit CharEnumResponse() : ServerPacket(SMSG_CHAR_ENUM) {}
+        size_t EstimateFinalSize() const override;
+        void AppendBodyTo(ByteBuffer& buffer) const override;
+    };
+
     class CharCreateResponse final : public ServerPacket
     {
     public:
         uint8 result = 0;
 
         explicit CharCreateResponse() : ServerPacket(SMSG_CHAR_CREATE) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -101,6 +112,7 @@ namespace WorldPackets { namespace Character
         uint8 result = 0;
 
         explicit CharDeleteResponse() : ServerPacket(SMSG_CHAR_DELETE) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -110,6 +122,7 @@ namespace WorldPackets { namespace Character
         uint8 result = 0;
 
         explicit CharacterLoginFailed() : ServerPacket(SMSG_CHARACTER_LOGIN_FAILED) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -119,6 +132,7 @@ namespace WorldPackets { namespace Character
         WorldLocation location;
 
         explicit LoginVerifyWorld() : ServerPacket(SMSG_LOGIN_VERIFY_WORLD) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -130,6 +144,7 @@ namespace WorldPackets { namespace Character
         std::string newName;
 
         CharRenameResponse() : ServerPacket(SMSG_CHAR_RENAME) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 

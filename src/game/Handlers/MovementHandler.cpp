@@ -392,16 +392,10 @@ void WorldSession::HandleMovementOpcodes(WorldPackets::Movement::MovementPacket 
     }
 #endif
 
-    WorldPacket data(opcode, 20 /*estimated size*/);
-
-#if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_8_4
-    data << m_clientMoverGuid.WriteAsPacked();
-#else
-    data << m_clientMoverGuid.GetRawValue();
-#endif
-    packet.movementInfo.Write(data);
-
-    pMover->SendMovementMessageToSet(std::move(data), true, _player);
+    auto response = std::make_unique<WorldPackets::Movement::MoveUpdate>(opcode);
+    response->moverGuid = m_clientMoverGuid;
+    response->movementInfo = packet.movementInfo;
+    pMover->SendMovementMessageToSet(std::move(response), true, _player);
 }
 
 /*
@@ -837,16 +831,10 @@ void WorldSession::HandleMoveSplineDoneOpcode(WorldPackets::Movement::MoveSpline
 
     HandleMoverRelocation(pMover, const_cast<MovementInfo&>(packet.movementInfo));
 
-    WorldPacket data(packet.movementInfo.HasMovementFlag(MOVEFLAG_MASK_MOVING) ? MSG_MOVE_HEARTBEAT : MSG_MOVE_STOP);
-
-#if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_8_4
-    data << m_clientMoverGuid.WriteAsPacked();
-#else
-    data << m_clientMoverGuid.GetRawValue();
-#endif
-    packet.movementInfo.Write(data);
-
-    pMover->SendMovementMessageToSet(std::move(data), true, _player);
+    auto response = std::make_unique<WorldPackets::Movement::MoveUpdate>(packet.movementInfo.HasMovementFlag(MOVEFLAG_MASK_MOVING) ? MSG_MOVE_HEARTBEAT : MSG_MOVE_STOP);
+    response->moverGuid = m_clientMoverGuid;
+    response->movementInfo = packet.movementInfo;
+    pMover->SendMovementMessageToSet(std::move(response), true, _player);
 }
 
 void WorldSession::HandleSetActiveMoverOpcode(WorldPackets::Misc::SetActiveMover const& packet)
@@ -960,20 +948,17 @@ void WorldSession::HandleMoveNotActiveMoverOpcode(WorldPackets::Movement::MoveNo
     if (pPlayerMover)
         pPlayerMover->UpdateChannelStartPosition();
 
-    WorldPacket data(packet.movementInfo.HasMovementFlag(MOVEFLAG_MASK_MOVING) ? MSG_MOVE_HEARTBEAT : MSG_MOVE_STOP);
-
-#if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_8_4
-    data << oldMoverGuid.WriteAsPacked();
-#else
-    data << oldMoverGuid.GetRawValue();
-#endif
-    packet.movementInfo.Write(data);
-
-    pMover->SendMovementMessageToSet(std::move(data), true, _player);
+    auto response = std::make_unique<WorldPackets::Movement::MoveUpdate>(packet.movementInfo.HasMovementFlag(MOVEFLAG_MASK_MOVING) ? MSG_MOVE_HEARTBEAT : MSG_MOVE_STOP);
+    response->moverGuid = oldMoverGuid;
+    response->movementInfo = packet.movementInfo;
+    pMover->SendMovementMessageToSet(std::move(response), true, _player);
 }
 
 void WorldSession::HandleMountSpecialAnimOpcode(NullClientPacket const& /*packet*/)
 {
+    if (GetPlayer()->IsCharmed() || !GetPlayer()->IsMounted())
+        return;
+
     auto packet = std::make_unique<WorldPackets::Movement::MountSpecialAnim>();
     packet->mountedUnitGuid = GetPlayer()->GetObjectGuid();
     GetPlayer()->SendMovementMessageToSet(std::move(packet), false);
@@ -1012,10 +997,10 @@ void WorldSession::HandleMoveTimeSkippedOpcode(WorldPackets::Movement::MoveTimeS
 #if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_9_4
     else
     {
-        WorldPacket data(MSG_MOVE_TIME_SKIPPED, 12);
-        data << pMover->GetPackGUID();
-        data << packet.lag;
-        pMover->SendMovementMessageToSet(std::move(data), true, _player);
+        auto response = std::make_unique<WorldPackets::Movement::MoveSkipTime>();
+        response->moverGuid = pMover->GetObjectGuid();
+        response->lag = packet.lag;
+        pMover->SendMovementMessageToSet(std::move(response), true, _player);
     }
 #endif
 }

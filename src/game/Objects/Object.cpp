@@ -99,7 +99,7 @@ void MovementInfo::Read(ByteBuffer& data)
 
     if (HasMovementFlag(MOVEFLAG_SPLINE_ELEVATION))
     {
-        data >> splineElevation;                                     // unknown
+        data >> splineElevation;
     }
 }
 
@@ -146,7 +146,7 @@ void MovementInfo::FillFrom(MovementInfo const& info)
 
     if (HasMovementFlag(MOVEFLAG_SPLINE_ELEVATION))
     {
-        splineElevation = info.splineElevation;                                     // unknown
+        splineElevation = info.splineElevation;
     }
 }
 
@@ -220,7 +220,7 @@ void MovementInfo::Write(ByteBuffer& data) const
 
     if (HasMovementFlag(MOVEFLAG_SPLINE_ELEVATION))
     {
-        data << splineElevation;                                     // unknown
+        data << splineElevation;
     }
 }
 
@@ -303,14 +303,61 @@ void Object::SendForcedObjectUpdate()
         itr.second.Send(itr.first->GetSession());
 }
 
-void Object::BuildMovementUpdateBlock(UpdateData& data, uint8 flags) const
+// Movement info, speeds and spline of a unit. Same structure in create and movement update blocks.
+static void WriteUnitMovement(Object const* object, ByteBuffer& data)
 {
-    ByteBuffer& buf = data.AddUpdateBlockAndGetBuffer();
+    WorldObject const* wobject = object->ToWorldObject();
+    MovementInfo m = wobject ? wobject->m_movementInfo : MovementInfo();
+    if (!m.ctime)
+    {
+        m.stime = WorldTimer::getMSTime() + 1000;
+        if (object->GetObjectGuid().IsTransport() || object->GetObjectGuid().IsMOTransport())
+        {
+            GameObject const* go = static_cast<GameObject const*>(object);
+            m.ChangePosition(go->GetStationaryX(), go->GetStationaryY(), go->GetStationaryZ(), go->GetStationaryO());
+        }
+        else if (wobject)
+            m.ChangePosition(wobject->GetPositionX(), wobject->GetPositionY(), wobject->GetPositionZ(), wobject->GetOrientation());
+    }
+    if (object->IsCreature())
+        m.moveFlags = m.moveFlags & ~MOVEFLAG_ROOT;
+    data << m;
+
+    if (Unit const* unit = object->ToUnit())
+    {
+        data << float(unit->GetSpeed(MOVE_WALK));
+        data << float(unit->GetSpeed(MOVE_RUN));
+        data << float(unit->GetSpeed(MOVE_RUN_BACK));
+        data << float(unit->GetSpeed(MOVE_SWIM));
+        data << float(unit->GetSpeed(MOVE_SWIM_BACK));
+        data << float(unit->GetSpeed(MOVE_TURN_RATE));
+        // Send current movement informations
+        if (unit->m_movementInfo.moveFlags & MOVEFLAG_SPLINE_ENABLED)
+            Movement::PacketBuilder::WriteCreate(*(unit->movespline), data);
+    }
+    else
+        for (int i = 0; i < MAX_MOVE_TYPE; ++i)
+            data << float(1.0f);
+}
+
+// Must not be sent in a packet that has the transport flag set. The client goes through the blocks
+// twice in that case, and the first time it skips 8 bytes for the guid here even though it is packed.
+void Object::BuildMovementUpdateBlock(UpdateData& data) const
+{
+    Unit const* unit = ToUnit();
+    ASSERT(unit); // client does not check the object type
+
+    ByteBuffer& buf = data.AddUpdateBlockAndGetBuffer(false);
 
     buf << uint8(UPDATETYPE_MOVEMENT);
-    buf << GetObjectGuid();
+#if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_8_4
+    buf << GetPackGUID();
+#else
+    buf << GetGUID();
+#endif
 
-    BuildMovementUpdate(&buf, flags);
+    // Unlike in create blocks there are no update flags here.
+    WriteUnitMovement(unit, buf);
 }
 
 void Object::BuildCreateUpdateBlockForPlayer(UpdateData& data, Player* target) const
@@ -337,7 +384,7 @@ void Object::BuildCreateUpdateBlockForPlayer(UpdateData& data, Player* target) c
 
     //sLog.Out(LOG_BASIC, LOG_LVL_DEBUG, "BuildCreateUpdate: update-type: %u, object-type: %u got updateFlags: %X", updatetype, m_objectTypeId, updateFlags);
 
-    ByteBuffer& buf = data.AddUpdateBlockAndGetBuffer();
+    ByteBuffer& buf = data.AddUpdateBlockAndGetBuffer(GetObjectGuid().IsTransport() || GetObjectGuid().IsMOTransport());
     buf << (uint8)updatetype;
 #if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_8_4
     buf << GetPackGUID();
@@ -422,7 +469,7 @@ void WorldObject::DirectSendPublicValueUpdate(UpdateMask& updateMask)
 {
     UpdateData data;
 
-    ByteBuffer& buf = data.AddUpdateBlockAndGetBuffer();
+    ByteBuffer& buf = data.AddUpdateBlockAndGetBuffer(GetObjectGuid().IsTransport() || GetObjectGuid().IsMOTransport());
     buf << uint8(UPDATETYPE_VALUES);
 #if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_8_4
     buf << GetPackGUID();
@@ -442,9 +489,9 @@ void WorldObject::DirectSendPublicValueUpdate(UpdateMask& updateMask)
         }
     }
 
-    WorldPacket packet;
-    data.BuildPacket(&packet);
-    SendObjectMessageToSet(&packet, true);
+    auto packet = std::make_unique<WorldPackets::ObjectUpdate::UpdateObject>();
+    data.BuildPacket(packet);
+    SendObjectMessageToSet(std::move(packet), true);
 }
 
 void Object::BuildValuesUpdateBlockForPlayer(UpdateData& data, Player* target) const
@@ -468,7 +515,7 @@ void Object::BuildValuesUpdateBlockForPlayerWithFlags(UpdateData& data, Player* 
 
 void Object::BuildValuesUpdateBlockForPlayer(UpdateData& data, UpdateMask& updateMask, Player* target) const
 {
-    ByteBuffer& buf = data.AddUpdateBlockAndGetBuffer();
+    ByteBuffer& buf = data.AddUpdateBlockAndGetBuffer(GetObjectGuid().IsTransport() || GetObjectGuid().IsMOTransport());
 
     buf << uint8(UPDATETYPE_VALUES);
 #if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_8_4
@@ -489,16 +536,16 @@ void Object::SendOutOfRangeUpdateToPlayer(Player const* player)
 {
     UpdateData data;
     BuildOutOfRangeUpdateBlock(data);
-    WorldPacket packet;
-    data.BuildPacket(&packet);
-    player->SendDirectMessage(&packet);
+    auto packet = std::make_unique<WorldPackets::ObjectUpdate::UpdateObject>();
+    data.BuildPacket(packet);
+    player->GetSession()->SendPacket(std::move(packet));
 }
 
 void Object::DestroyForPlayer(Player const* target) const
 {
     MANGOS_ASSERT(target);
 
-    auto packet = std::make_unique<WorldPackets::Misc::DestroyObject>();
+    auto packet = std::make_unique<WorldPackets::ObjectUpdate::DestroyObject>();
     packet->objectGuid = GetObjectGuid();
     target->GetSession()->SendPacket(std::move(packet));
 }
@@ -512,32 +559,7 @@ void Object::BuildMovementUpdate(ByteBuffer* data, uint8 updateFlags) const
     {
         Unit const* unit = ToUnit();
         ASSERT(unit);
-        WorldObject const* wobject = (WorldObject*)this;
-        MovementInfo m = wobject->m_movementInfo;
-        if (!m.ctime)
-        {
-            m.stime = WorldTimer::getMSTime() + 1000;
-            m.ChangePosition(wobject->GetPositionX(), wobject->GetPositionY(), wobject->GetPositionZ(), wobject->GetOrientation());
-        }
-        if (unit->ToCreature())
-            m.moveFlags = m.moveFlags & ~MOVEFLAG_ROOT;
-        *data << m;
-
-        if (unit)
-        {
-            *data << float(unit->GetSpeed(MOVE_WALK));
-            *data << float(unit->GetSpeed(MOVE_RUN));
-            *data << float(unit->GetSpeed(MOVE_RUN_BACK));
-            *data << float(unit->GetSpeed(MOVE_SWIM));
-            *data << float(unit->GetSpeed(MOVE_SWIM_BACK));
-            *data << float(unit->GetSpeed(MOVE_TURN_RATE));
-            // Send current movement informations
-            if (unit->m_movementInfo.moveFlags & MOVEFLAG_SPLINE_ENABLED)
-                Movement::PacketBuilder::WriteCreate(*(unit->movespline), *data);
-        }
-        else
-            for (int i = 0; i < MAX_MOVE_TYPE; ++i)
-                *data << float(1.0f);
+        WriteUnitMovement(unit, *data);
     }
     else
     {
@@ -597,38 +619,7 @@ void Object::BuildMovementUpdate(ByteBuffer* data, uint8 updateFlags) const
             *data << uint32(sWorld.GetCurrentMSTime());
     }
 #else
-    WorldObject const* wobject = ToWorldObject();
-    MovementInfo m = wobject ? wobject->m_movementInfo : MovementInfo();
-    if (!m.ctime)
-    {
-        m.stime = WorldTimer::getMSTime() + 1000;
-        if (updateFlags & UPDATEFLAG_TRANSPORT)
-        {
-            GameObject const* go = static_cast<GameObject const*>(wobject);
-            m.ChangePosition(go->GetStationaryX(), go->GetStationaryY(), go->GetStationaryZ(), go->GetStationaryO());
-        }
-        else if (wobject)
-            m.ChangePosition(wobject->GetPositionX(), wobject->GetPositionY(), wobject->GetPositionZ(), wobject->GetOrientation());
-    }
-    if (IsCreature())
-        m.moveFlags = m.moveFlags & ~MOVEFLAG_ROOT;
-    *data << m;
-
-    if (Unit const* unit = ToUnit())
-    {
-        *data << float(unit->GetSpeed(MOVE_WALK));
-        *data << float(unit->GetSpeed(MOVE_RUN));
-        *data << float(unit->GetSpeed(MOVE_RUN_BACK));
-        *data << float(unit->GetSpeed(MOVE_SWIM));
-        *data << float(unit->GetSpeed(MOVE_SWIM_BACK));
-        *data << float(unit->GetSpeed(MOVE_TURN_RATE));
-        // Send current movement informations
-        if (unit->m_movementInfo.moveFlags & MOVEFLAG_SPLINE_ENABLED)
-            Movement::PacketBuilder::WriteCreate(*(unit->movespline), *data);
-    }
-    else
-        for (int i = 0; i < MAX_MOVE_TYPE; ++i)
-            *data << float(1.0f);
+    WriteUnitMovement(this, *data);
 #endif
 }
 
@@ -1517,7 +1508,7 @@ void WorldObject::SetVisibilityModifier(float f)
 WorldObject::WorldObject()
     :   m_isActiveObject(false), m_visibilityModifier(DEFAULT_VISIBILITY_MODIFIER), m_currMap(nullptr),
         m_mapId(0), m_instanceId(0), m_summonLimitAlert(0), m_worldMask(WORLD_DEFAULT_OBJECT), m_zoneScript(nullptr),
-        m_transport(nullptr)
+        m_transport(nullptr), m_heartbeatTimer(HEARTBEAT_INTERVAL)
 {
     m_movementInfo.stime = WorldTimer::getMSTime();
 }
@@ -1529,6 +1520,34 @@ void WorldObject::CleanupsBeforeDelete()
     if (Unit* pUnit = ToUnit())
         if (GenericTransport* transport = GetTransport())
             transport->RemovePassenger(pUnit);
+}
+
+void WorldObject::Update(uint32 update_diff, uint32 /*time_diff*/)
+{
+    m_heartbeatTimer -= Milliseconds(update_diff);
+    while (m_heartbeatTimer <= Milliseconds(0))
+    {
+        m_heartbeatTimer += HEARTBEAT_INTERVAL;
+        Heartbeat();
+    }
+
+    if (m_summonLimitAlert)
+    {
+        if (m_summonLimitAlert <= update_diff)
+        {
+            std::stringstream message;
+            message << "SummonCreature: " << GetGuidStr().c_str() << " in (map " << GetMapId() << ", instance " << GetInstanceId() << ")"
+                    << " has " << GetCreatureSummonCount() << " active summons,"
+                    << " and the limit is " << GetCreatureSummonLimit();
+            sWorld.SendGMText(LANG_GM_ANNOUNCE_COLOR, "SummonAlert", message.str().c_str());
+
+            m_summonLimitAlert = 5 * MINUTE * IN_MILLISECONDS;
+        }
+        else
+            m_summonLimitAlert -= update_diff;
+    }
+
+    ExecuteDelayedActions();
 }
 
 void WorldObject::_Create(uint32 guidlow, HighGuid guidhigh)
@@ -2198,8 +2217,7 @@ void WorldObject::SendMessageToSet(std::unique_ptr<ServerPacket const> packet, b
 {
     // TODO Use broadcaster which does the binary conversion automatically
     WorldPacket binaryPacket;
-    binaryPacket.SetOpcode(packet->GetOpcode());
-    packet->AppendBodyTo(binaryPacket);
+    packet->WritePacket(binaryPacket);
     SendMessageToSet(&binaryPacket, self);
 }
 
@@ -2272,8 +2290,8 @@ void WorldObject::SendObjectMessageToSetImpl(WorldPacket* data, bool self, World
 
 void WorldObject::SendObjectMessageToSet(std::unique_ptr<ServerPacket const> packet, bool self, WorldObject const* except) const
 {
-    WorldPacket binaryPacket(packet->GetOpcode());
-    packet->AppendBodyTo(binaryPacket);
+    WorldPacket binaryPacket;
+    packet->WritePacket(binaryPacket);
     SendObjectMessageToSet(&binaryPacket, self, except);
 }
 
@@ -2284,8 +2302,8 @@ void WorldObject::SendObjectMessageToSet(WorldPacket* data, bool self, WorldObje
 
 void WorldObject::SendMovementMessageToSet(std::unique_ptr<ServerPacket const> packet, bool self, WorldObject const* except)
 {
-    WorldPacket binaryPacket(packet->GetOpcode());
-    packet->AppendBodyTo(binaryPacket);
+    WorldPacket binaryPacket;
+    packet->WritePacket(binaryPacket);
     SendMovementMessageToSet(std::move(binaryPacket), self, except);
 }
 
@@ -2385,6 +2403,16 @@ TerrainInfo const* WorldObject::GetTerrain() const
 {
     MANGOS_ASSERT(m_currMap);
     return m_currMap->GetTerrain();
+}
+
+bool WorldObject::IsInWater() const
+{
+    return GetTerrain()->IsInWater(GetPositionX(), GetPositionY(), GetPositionZ());
+}
+
+bool WorldObject::IsUnderwater() const
+{
+    return GetTerrain()->IsUnderWater(GetPositionX(), GetPositionY(), GetPositionZ());
 }
 
 void WorldObject::AddObjectToRemoveList()
@@ -3520,28 +3548,6 @@ void WorldObject::GetPosition(float &x, float &y, float &z, GenericTransport con
         t->CalculatePassengerOffset(x, y, z);
 }
 
-void WorldObject::Update(uint32 update_diff, uint32 /*time_diff*/)
-{
-    if (m_summonLimitAlert)
-    {
-        if (m_summonLimitAlert <= update_diff)
-        {
-            std::stringstream message;
-            message << "SummonCreature: " << GetGuidStr().c_str()
-                    << " in (map " << GetMapId() << ", instance " << GetInstanceId() << ")"
-                    << " has " << GetCreatureSummonCount() << " active summons,"
-                    << " and the limit is " << GetCreatureSummonLimit();
-            sWorld.SendGMText(LANG_GM_ANNOUNCE_COLOR, "SummonAlert", message.str().c_str());
-
-            m_summonLimitAlert = 5 * MINUTE * IN_MILLISECONDS;
-        }
-        else
-            m_summonLimitAlert -= update_diff;
-    }
-
-    ExecuteDelayedActions();
-}
-
 void WorldObject::LoadMapCellsAround(float dist) const
 {
     ASSERT(IsInWorld());
@@ -3679,8 +3685,21 @@ ReputationRank WorldObject::GetReactionTo(WorldObject const* target) const
             }
         }
     }
+
     // do checks dependant only on our faction
-    return GetFactionReactionTo(GetFactionTemplateEntry(), target);
+    ReputationRank rank = GetFactionReactionTo(GetFactionTemplateEntry(), target);
+
+    // persuasion check
+    // this is deprecated beta functionality for a priest spell (18523)
+    // but the reaction handling for it remains in the 1.12 client
+    if (IsUnit() && target->IsUnit() &&
+        GetGuidValue(UNIT_FIELD_PERSUADED) == target->GetObjectGuid() &&
+        HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_PERSUADED) &&
+        rank >= REP_UNFRIENDLY && rank < REP_HONORED &&
+        GetFactionEntry()->CanHaveReputation())
+        return ReputationRank(rank + 1);
+
+    return rank;
 }
 
 ReputationRank WorldObject::GetFactionReactionTo(FactionTemplateEntry const* factionTemplateEntry, WorldObject const* target)

@@ -341,9 +341,9 @@ ChatCommand * ChatHandler::getCommandTable()
     static ChatCommand cheatCommandTable[] =
     {
         { "fly",            SEC_GAMEMASTER,     false, &ChatHandler::HandleCheatFlyCommand,               "", nullptr },
-        { "fixedz",         SEC_GAMEMASTER,     false, &ChatHandler::HandleCheatFixedZCommand,            "", nullptr },
         { "beastmaster",    SEC_GAMEMASTER,     false, &ChatHandler::HandleCheatBeastmasterCommand,       "", nullptr },
         { "god",            SEC_GAMEMASTER,     false, &ChatHandler::HandleCheatGodCommand,               "", nullptr },
+        { "gravity",        SEC_GAMEMASTER,     false, &ChatHandler::HandleCheatGravityCommand,           "", nullptr },
         { "cooldown",       SEC_GAMEMASTER,     false, &ChatHandler::HandleCheatCooldownCommand,          "", nullptr },
         { "casttime",       SEC_GAMEMASTER,     false, &ChatHandler::HandleCheatCastTimeCommand,          "", nullptr },
         { "powercost",      SEC_GAMEMASTER,     false, &ChatHandler::HandleCheatPowerCommand,             "", nullptr },
@@ -588,6 +588,7 @@ ChatCommand * ChatHandler::getCommandTable()
         { "all_recipes",    SEC_GAMEMASTER,     false, &ChatHandler::HandleLearnAllRecipesCommand,     "", nullptr },
         { "all_trainer",    SEC_GAMEMASTER,     false, &ChatHandler::HandleLearnAllTrainerCommand,     "", nullptr },
         { "all_items",      SEC_GAMEMASTER,     false, &ChatHandler::HandleLearnAllItemsCommand,       "", nullptr },
+        { "all_quests",     SEC_GAMEMASTER,     false, &ChatHandler::HandleLearnAllQuestsCommand,      "", nullptr },
         { "",               SEC_DEVELOPER,      false, &ChatHandler::HandleLearnCommand,               "", nullptr },
         { nullptr,          0,                  false, nullptr,                                        "", nullptr }
     };
@@ -751,6 +752,8 @@ ChatCommand * ChatHandler::getCommandTable()
         { "info",           SEC_MODERATOR,      false, &ChatHandler::HandleNpcSpawnInfoCommand,        "", nullptr },
         { "set",            SEC_DEVELOPER,      false, nullptr,                                        "", creatureSpawnsSetCommandTable },
         { "move",           SEC_DEVELOPER,      false, &ChatHandler::HandleNpcSpawnMoveCommand,        "", nullptr },
+        { "load",           SEC_GAMEMASTER,     false, &ChatHandler::HandleNpcSpawnLoadCommand,        "", nullptr },
+        { "unload",         SEC_GAMEMASTER,     false, &ChatHandler::HandleNpcSpawnUnloadCommand,      "", nullptr },
         { nullptr,          0,                  false, nullptr,                                        "", nullptr }
     };
 
@@ -2632,9 +2635,13 @@ void ChatHandler::BuildChatPacket(WorldPacket& data, ChatMsg msgtype, char const
                                   ObjectGuid const& targetGuid /*= ObjectGuid()*/, char const* targetName /*= nullptr*/,
                                   char const* channelName /*= nullptr*/, uint8 playerRank /*= 0*/)
 {
-    data.Initialize(SMSG_MESSAGECHAT);
-    data << uint8(msgtype);
-    data << uint32(language);
+    MANGOS_ASSERT(message);
+
+    WorldPackets::Chat::ChatMessageNotification packet;
+    packet.type = uint8(msgtype);
+    packet.language = uint32(language);
+    packet.message = message;
+    packet.chatTag = uint8(chatTag);
 
     switch (msgtype)
     {
@@ -2644,46 +2651,29 @@ void ChatHandler::BuildChatPacket(WorldPacket& data, ChatMsg msgtype, char const
         case CHAT_MSG_RAID_BOSS_EMOTE:
 #endif
         case CHAT_MSG_MONSTER_EMOTE:
-            MANGOS_ASSERT(senderName);
-            data << uint32(strlen(senderName) + 1);
-            data << senderName;
-            data << ObjectGuid(targetGuid);
-            break;
-
-        case CHAT_MSG_SAY:
-        case CHAT_MSG_PARTY:
-        case CHAT_MSG_YELL:
-            data << ObjectGuid(senderGuid);
-            data << ObjectGuid(senderGuid);
-            break;
-
         case CHAT_MSG_MONSTER_SAY:
         case CHAT_MSG_MONSTER_YELL:
             MANGOS_ASSERT(senderName);
-            data << ObjectGuid(senderGuid);
-            data << uint32(strlen(senderName) + 1);
-            data << senderName;
-            data << ObjectGuid(targetGuid);
+            packet.speechBubbleGuid = senderGuid;
+            packet.senderName = senderName;
+            packet.targetGuid = targetGuid;
             break;
 
         case CHAT_MSG_CHANNEL:
             MANGOS_ASSERT(channelName);
-            data << channelName;
-#if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_5_1
-            data << uint32(playerRank);
-#endif
-            data << ObjectGuid(senderGuid);
+            packet.channelName = channelName;
+            packet.channelRank = playerRank;
+            packet.senderGuid = senderGuid;
             break;
 
         default:
-            data << ObjectGuid(senderGuid);
+            packet.speechBubbleGuid = senderGuid;
+            packet.senderGuid = senderGuid;
             break;
     }
 
-    MANGOS_ASSERT(message);
-    data << uint32(strlen(message) + 1);
-    data << message;
-    data << uint8(chatTag);
+    data.clear();                                           // callers can reuse the same WorldPacket
+    packet.WritePacket(data);
 }
 
 Player* ChatHandler::GetSelectedPlayer() const

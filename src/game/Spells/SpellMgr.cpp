@@ -438,7 +438,7 @@ void SpellMgr::LoadSpellProcItemEnchant()
     sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, ">> Loaded %u proc item enchant definitions", count);
 }
 
-bool SpellMgr::IsSpellProcEventCanTriggeredBy(SpellProcEventEntry const* spellProcEvent, uint32 EventProcFlag, SpellEntry const* procSpell, uint32 procFlags, uint32 procExtra)
+bool SpellMgr::IsSpellProcEventCanTriggeredBy(SpellProcEventEntry const* spellProcEvent, uint32 EventProcFlag, SpellEntry const* procSpell, uint32 procFlags, uint32 procExtra, SpellSchoolMask schoolMask)
 {
     // Store extra req
     uint32 procEvent_procEx = spellProcEvent ? spellProcEvent->procEx : PROC_EX_NONE;
@@ -461,13 +461,13 @@ bool SpellMgr::IsSpellProcEventCanTriggeredBy(SpellProcEventEntry const* spellPr
         if (procSpell == nullptr)
         {
             // Check (if set) for school (melee attack have Normal school)
-            if (spellProcEvent->schoolMask && (spellProcEvent->schoolMask & SPELL_SCHOOL_MASK_NORMAL) == 0)
+            if (spellProcEvent->schoolMask && (spellProcEvent->schoolMask & schoolMask) == 0)
                 return false;
         }
         else // For spells need check school/spell family/family mask
         {
             // Check (if set) for school
-            if (spellProcEvent->schoolMask && (spellProcEvent->schoolMask & GetSchoolMask(procSpell->School)) == 0)
+            if (spellProcEvent->schoolMask && (spellProcEvent->schoolMask & schoolMask) == 0)
                 return false;
 
             // Check (if set) for spellFamilyName
@@ -3330,6 +3330,15 @@ namespace SpellInternal
         return true;
     }
 
+    // These spells should be delayed even if delay is turned off to function properly.
+    bool MustDelayEffects(SpellEntry const* spellInfo)
+    {
+        if (spellInfo->HasEffect(SPELL_EFFECT_SPIRIT_HEAL))
+            return true;
+
+        return false;
+    }
+
     bool IsBinary(SpellEntry const* spellInfo)
     {
         bool isBinary = false;
@@ -3509,7 +3518,7 @@ void SpellMgr::AssignInternalSpellFlags()
             if (SpellInternal::IsReflectableSpell(pSpellEntry.get()))
                 pSpellEntry->Internal |= SPELL_INTERNAL_REFLECTABLE;
 
-            if (sWorld.getConfig(CONFIG_UINT32_SPELL_EFFECT_DELAY) && SpellInternal::IsSpellWithDelayableEffects(pSpellEntry.get()))
+            if (SpellInternal::IsSpellWithDelayableEffects(pSpellEntry.get()))
                 pSpellEntry->Internal |= SPELL_INTERNAL_DELAYABLE_EFFECTS;
 
             if (SpellInternal::IsBinary(pSpellEntry.get()))
@@ -3523,6 +3532,9 @@ void SpellMgr::AssignInternalSpellFlags()
 
             if (SpellInternal::IsCCSpell(pSpellEntry.get()))
                 pSpellEntry->Internal |= SPELL_INTERNAL_CROWD_CONTROL;
+
+            if (SpellInternal::MustDelayEffects(pSpellEntry.get()))
+                pSpellEntry->Internal |= SPELL_INTERNAL_MUST_DELAY_EFFECTS;
 
             pSpellEntry->AllowedTargetMask = SpellInternal::GetAllowedTargetMask(pSpellEntry.get());
         }
@@ -3643,7 +3655,7 @@ uint32 ReplaceOldSpellProcFlags(uint32 oldFlags)
     if (oldFlags & OLD_PROC_FLAG_DONE_SPELL_CRIT)
     {
         newFlags |= PROC_FLAG_DEAL_MELEE_ABILITY;
-        newFlags |= PROC_FLAG_DEAL_RANGED_ATTACK;
+        //newFlags |= PROC_FLAG_DEAL_RANGED_ATTACK;
         newFlags |= PROC_FLAG_DEAL_RANGED_ABILITY;
         newFlags |= PROC_FLAG_DEAL_HELPFUL_ABILITY;
         newFlags |= PROC_FLAG_DEAL_HARMFUL_ABILITY;
@@ -3653,7 +3665,7 @@ uint32 ReplaceOldSpellProcFlags(uint32 oldFlags)
 
     if (oldFlags & OLD_PROC_FLAG_DONE_SPELL_HIT)
     {
-        //newFlags |= PROC_FLAG_DEAL_MELEE_ABILITY;
+        newFlags |= PROC_FLAG_DEAL_MELEE_ABILITY;
         //newFlags |= PROC_FLAG_DEAL_RANGED_ATTACK;
         newFlags |= PROC_FLAG_DEAL_RANGED_ABILITY;
         newFlags |= PROC_FLAG_DEAL_HELPFUL_ABILITY;
@@ -3953,19 +3965,19 @@ void SpellMgr::LoadSpell(Field* fields)
     {
         switch (spell->EffectApplyAuraName[i])
         {
-        case SPELL_AURA_PERIODIC_DAMAGE:
-        case SPELL_AURA_PERIODIC_HEAL:
-        case SPELL_AURA_PERIODIC_TRIGGER_SPELL:
-        case SPELL_AURA_PERIODIC_ENERGIZE:
-        case SPELL_AURA_PERIODIC_LEECH:
-        case SPELL_AURA_PERIODIC_HEALTH_FUNNEL:
-        case SPELL_AURA_PERIODIC_MANA_FUNNEL:
-        case SPELL_AURA_PERIODIC_MANA_LEECH:
-        case SPELL_AURA_PERIODIC_DAMAGE_PERCENT:
-        case SPELL_AURA_POWER_BURN_MANA:
-            if (spell->EffectAmplitude[i] == 0)
-                spell->EffectAmplitude[i] = 5000;
-            break;
+            case SPELL_AURA_PERIODIC_DAMAGE:
+            case SPELL_AURA_PERIODIC_HEAL:
+            case SPELL_AURA_PERIODIC_TRIGGER_SPELL:
+            case SPELL_AURA_PERIODIC_ENERGIZE:
+            case SPELL_AURA_PERIODIC_LEECH:
+            case SPELL_AURA_PERIODIC_HEALTH_FUNNEL:
+            case SPELL_AURA_PERIODIC_MANA_FUNNEL:
+            case SPELL_AURA_PERIODIC_MANA_LEECH:
+            case SPELL_AURA_PERIODIC_DAMAGE_PERCENT:
+            case SPELL_AURA_POWER_BURN_MANA:
+                if (spell->EffectAmplitude[i] == 0)
+                    spell->EffectAmplitude[i] = 5000;
+                break;
         }
     }
 

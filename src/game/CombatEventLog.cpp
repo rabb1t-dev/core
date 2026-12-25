@@ -561,7 +561,7 @@ void SpellResist(WorldObject const* caster, Unit const* target, uint32 spellId)
 
 void SpellDamage(SpellNonMeleeDamage const* log)
 {
-    bool crit = log->HitInfo & SPELL_HIT_TYPE_CRIT;
+    bool crit = log->hitTypeFlags & SPELL_HIT_TYPE_CRIT;
     uint8 hit = WCL_HIT;
     if (log->damage == 0 && log->absorb > 0)
         hit = WCL_ABSORB;

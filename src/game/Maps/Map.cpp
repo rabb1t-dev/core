@@ -156,6 +156,7 @@ Map::Map(uint32 id, time_t expiry, uint32 InstanceId)
     m_persistentState = sMapPersistentStateMgr.AddPersistentState(m_mapEntry, GetInstanceId(), 0, IsDungeon());
     m_persistentState->SetUsedByMapState(this);
     m_weatherSystem = new WeatherSystem(this);
+    sCreatureGroupsManager->InitializeGroupManagerForMap(id, m_creatureGroupManager);
 
     if (IsContinent())
     {
@@ -384,8 +385,6 @@ bool Map::EnsureGridLoaded(Cell const& cell)
         ObjectGridLoader loader(*grid, this, cell);
         loader.LoadN();
 
-        // Add resurrectable corpses to world object list in grid
-        sObjectAccessor.AddCorpsesToGrid(GridPair(cell.GridX(), cell.GridY()), (*grid)(cell.CellX(), cell.CellY()), this);
         //Balance();
         return true;
     }
@@ -1693,14 +1692,9 @@ void Map::SendInitSelf(Player* player)
 
     UpdateData data;
 
-    bool hasTransport = false;
-
     // attach to player data current transport data
     if (GenericTransport* transport = player->GetTransport())
-    {
-        hasTransport = true;
         transport->BuildCreateUpdateBlockForPlayer(data, player);
-    }
 
     // build data for self presence in world at own client (one time for map)
     player->BuildCreateUpdateBlockForPlayer(data, player);
@@ -1709,44 +1703,33 @@ void Map::SendInitSelf(Player* player)
     if (GenericTransport* transport = player->GetTransport())
         for (const auto itr : transport->GetPassengers())
             if (player != itr && player->IsInVisibleList(itr))
-            {
-                hasTransport = true;
                 itr->BuildCreateUpdateBlockForPlayer(data, player);
-            }
 
-    data.Send(player->GetSession(), hasTransport);
+    data.Send(player->GetSession());
 }
 
 void Map::SendInitTransports(Player* player)
 {
     // Hack to send out transports
     UpdateData transData;
-    bool hasTransport = false;
     for (const auto itr : m_transports)
     {
         if (itr != player->GetTransport())
-        {
-            hasTransport = true;
             itr->BuildCreateUpdateBlockForPlayer(transData, player);
-        }
     }
-    transData.Send(player->GetSession(), hasTransport);
+    transData.Send(player->GetSession());
 }
 
 void Map::SendRemoveTransports(Player* player)
 {
     // Hack to send out transports
     UpdateData transData;
-    bool hasTransport = false;
     for (const auto itr : m_transports)
     {
         if (itr != player->GetTransport())
-        {
-            hasTransport = true;
             itr->BuildOutOfRangeUpdateBlock(transData);
-        }
     }
-    transData.Send(player->GetSession(), hasTransport);
+    transData.Send(player->GetSession());
 }
 
 inline void Map::setNGrid(NGridType* grid, uint32 x, uint32 y)
@@ -1838,8 +1821,8 @@ uint32 Map::GetPlayersCountExceptGMs() const
 void Map::SendToPlayers(std::unique_ptr<ServerPacket const> packet, Team team) const
 {
     // TODO Use broadcaster which does the binary conversion automatically
-    WorldPacket data(packet->GetOpcode());
-    packet->AppendBodyTo(data);
+    WorldPacket data;
+    packet->WritePacket(data);
     SendToPlayers(&data, team);
 }
 
@@ -1850,6 +1833,14 @@ void Map::SendToPlayers(WorldPacket const* data, Team team) const
         if (team == TEAM_NONE || itr.getSource()->GetTeam() == team)
             itr.getSource()->GetSession()->SendPacket(data);
     }
+}
+
+bool Map::SendToPlayersInZone(std::unique_ptr<ServerPacket const> packet, uint32 zoneId) const
+{
+    // TODO Use broadcaster which does the binary conversion automatically
+    WorldPacket data;
+    packet->WritePacket(data);
+    return SendToPlayersInZone(&data, zoneId);
 }
 
 bool Map::SendToPlayersInZone(WorldPacket const* data, uint32 zoneId) const
@@ -1874,12 +1865,10 @@ void Map::SendDefenseMessage(int32 textId, uint32 zoneId) const
         Player* pPlayer = itr.getSource();
         char const* text = textId > 0 ? sObjectMgr.GetBroadcastText(textId, pPlayer->GetSession()->GetSessionDbLocaleIndex(), pPlayer->GetGender()) : sObjectMgr.GetMangosString(textId, pPlayer->GetSession()->GetSessionDbLocaleIndex());
 
-        WorldPacket data(SMSG_DEFENSE_MESSAGE);
-        data << uint32(zoneId);
-        data << uint32(strlen(text) + 1);
-        data << text;
-
-        pPlayer->GetSession()->SendPacket(&data);
+        auto packet = std::make_unique<WorldPackets::Misc::DefenseMessage>();
+        packet->zoneId = zoneId;
+        packet->message = text;
+        pPlayer->GetSession()->SendPacket(std::move(packet));
     }
 #endif
 }
@@ -2286,9 +2275,9 @@ void DungeonMap::BindPlayerOrGroupOnEnter(Player* player)
                 // players also become permanently bound when they enter
                 if (groupBind->perm)
                 {
-                    WorldPacket data(SMSG_INSTANCE_SAVE_CREATED, 4);
-                    data << uint32(0);
-                    player->GetSession()->SendPacket(&data);
+                    std::unique_ptr<WorldPackets::Instance::InstanceSaveCreated> packet = std::make_unique<WorldPackets::Instance::InstanceSaveCreated>();
+                    packet->debugLock = player->IsGameMaster();
+                    player->GetSession()->SendPacket(std::move(packet));
                     player->BindToInstance(GetPersistanceState(), true);
                 }
             }
@@ -2389,9 +2378,9 @@ void DungeonMap::PermBindAllPlayers(Player* player)
         if (!bind || !bind->perm)
         {
             plr->BindToInstance(GetPersistanceState(), true);
-            WorldPacket data(SMSG_INSTANCE_SAVE_CREATED, 4);
-            data << uint32(0);
-            plr->GetSession()->SendPacket(&data);
+            std::unique_ptr<WorldPackets::Instance::InstanceSaveCreated> packet = std::make_unique<WorldPackets::Instance::InstanceSaveCreated>();
+            packet->debugLock = plr->IsGameMaster();
+            plr->GetSession()->SendPacket(std::move(packet));
         }
 
         // if the leader is not in the instance the group will not get a perm bind
@@ -3127,13 +3116,13 @@ void Map::SendMonsterTextToMap(int32 textId, Language language, ChatMsg chatMsg,
 */
 void Map::PlayDirectSoundToMap(uint32 soundId, uint32 zoneId /*=0*/) const
 {
-    WorldPacket data(SMSG_PLAY_SOUND, 4);
-    data << uint32(soundId);
+    auto packet = std::make_unique<WorldPackets::Misc::PlaySound>();
+    packet->soundId = soundId;
 
-    Map::PlayerList const& pList = GetPlayers();
-    for (const auto& itr : pList)
-        if (!zoneId || itr.getSource()->GetZoneId() == zoneId)
-            itr.getSource()->SendDirectMessage(&data);
+    if (zoneId)
+        SendToPlayersInZone(std::move(packet), zoneId);
+    else
+        SendToPlayers(std::move(packet));
 }
 
 bool Map::isInLineOfSight(float x1, float y1, float z1, float x2, float y2, float z2, bool checkDynLos, bool ignoreM2Model) const
@@ -3429,7 +3418,7 @@ GameObjectModel const* Map::FindDynamicObjectCollisionModel(float x1, float y1, 
     GameObjectModel const* result = nullptr;
     if (pos1 != pos2)
     {
-        std::shared_lock<std::shared_timed_mutex> lock(m_dynamicTreeLock);
+        std::shared_lock<nonstd::shared_mutex> lock(m_dynamicTreeLock);
         result = m_dynamicTree.getObjectHit(pos1, pos2);
     }
     return result;
@@ -3437,39 +3426,39 @@ GameObjectModel const* Map::FindDynamicObjectCollisionModel(float x1, float y1, 
 
 void Map::RemoveGameObjectModel(const GameObjectModel &model)
 {
-    std::lock_guard<std::shared_timed_mutex> lock(m_dynamicTreeLock);
+    std::lock_guard<nonstd::shared_mutex> lock(m_dynamicTreeLock);
     m_dynamicTree.remove(model);
     m_dynamicTree.balance();
 }
 
 void Map::InsertGameObjectModel(const GameObjectModel &model)
 {
-    std::lock_guard<std::shared_timed_mutex> lock(m_dynamicTreeLock);
+    std::lock_guard<nonstd::shared_mutex> lock(m_dynamicTreeLock);
     m_dynamicTree.insert(model);
     m_dynamicTree.balance();
 }
 
 bool Map::ContainsGameObjectModel(const GameObjectModel &model) const
 {
-    std::shared_lock<std::shared_timed_mutex> lock(m_dynamicTreeLock);
+    std::shared_lock<nonstd::shared_mutex> lock(m_dynamicTreeLock);
     return m_dynamicTree.contains(model);
 }
 
 bool Map::GetDynamicObjectHitPos(Movement::Vector3 start, Movement::Vector3 end, Movement::Vector3 &out, float finalDistMod) const
 {
-    std::shared_lock<std::shared_timed_mutex> lock(m_dynamicTreeLock);
+    std::shared_lock<nonstd::shared_mutex> lock(m_dynamicTreeLock);
     return m_dynamicTree.getObjectHitPos(start, end, out, finalDistMod);
 }
 
 float Map::GetDynamicTreeHeight(float x, float y, float z, float maxSearchDist) const
 {
-    std::shared_lock<std::shared_timed_mutex> lock(m_dynamicTreeLock);
+    std::shared_lock<nonstd::shared_mutex> lock(m_dynamicTreeLock);
     return m_dynamicTree.getHeight(x, y, z, maxSearchDist);
 }
 
 bool Map::CheckDynamicTreeLoS(float x1, float y1, float z1, float x2, float y2, float z2, bool ignoreM2Model) const
 {
-    std::shared_lock<std::shared_timed_mutex> lock(m_dynamicTreeLock);
+    std::shared_lock<nonstd::shared_mutex> lock(m_dynamicTreeLock);
     return m_dynamicTree.isInLineOfSight(x1, y1, z1, x2, y2, z2, ignoreM2Model);
 }
 
@@ -3633,9 +3622,7 @@ void Map::RemoveCorpses(bool unload)
                 if (looterGuid)
                 {
                     // Notify the client that the corpse is gone
-                    WorldPacket cdata(MSG_CORPSE_QUERY, 1);
-                    cdata << uint8(0);
-                    owner->GetSession()->SendPacket(&cdata);
+                    owner->GetSession()->SendPacket(std::make_unique<WorldPackets::Query::CorpseQueryResponse>());
                 }
             }
 
@@ -3645,7 +3632,7 @@ void Map::RemoveCorpses(bool unload)
             bones->SetGrid(corpse->GetGrid());
             bones->Relocate(corpse->GetPositionX(), corpse->GetPositionY(), corpse->GetPositionZ(), corpse->GetOrientation());
 
-            bones->SetUInt32Value(CORPSE_FIELD_FLAGS, CORPSE_FLAG_UNK2 | CORPSE_FLAG_BONES);
+            bones->SetUInt32Value(CORPSE_FIELD_FLAGS, (corpse->GetUInt32Value(CORPSE_FIELD_FLAGS) & CORPSE_FLAG_PVP) | CORPSE_FLAG_BONES);
             bones->SetGuidValue(CORPSE_FIELD_OWNER, player_guid);
 
             for (int i = 0; i < EQUIPMENT_SLOT_END; ++i)

@@ -30,6 +30,7 @@
 #include "Object.h"
 #include "Player.h"
 #include "SpellCastTargetsInfo.h"
+#include "Packets/Spell.h"
 #include <vector>
 #include <memory>
 
@@ -42,19 +43,42 @@ class GameObject;
 class Group;
 class Aura;
 
+// Sent as uint16 in SMSG_SPELL_START and SMSG_SPELL_GO. The 1.12.1 client reads only
+// 0x1 and 0x20 in SMSG_SPELL_START and 0x1, 0x20, 0x40, 0x400 and 0x1000 in SMSG_SPELL_GO,
+// all other bits are ignored.
 enum SpellCastFlags
 {
     CAST_FLAG_NONE              = 0x00000000,
-    CAST_FLAG_HIDDEN_COMBATLOG  = 0x00000001,               // hide in combat log?
-    CAST_FLAG_UNKNOWN2          = 0x00000002,
-    CAST_FLAG_UNKNOWN3          = 0x00000004,
-    CAST_FLAG_UNKNOWN4          = 0x00000008,
-    CAST_FLAG_UNKNOWN5          = 0x00000010,
-    CAST_FLAG_AMMO              = 0x00000020,               // Projectiles visual
-    CAST_FLAG_UNKNOWN7          = 0x00000040,               // !0x41 mask used to call CGTradeSkillInfo::DoRecast
-    CAST_FLAG_UNKNOWN8          = 0x00000080,
-    CAST_FLAG_UNKNOWN9          = 0x00000100,
+    CAST_FLAG_TRIGGERED         = 0x00000001, // SMSG_SPELL_START: no cast visual for a caster other than the player.
+                                              // SMSG_SPELL_GO: the caster's chain target list (beams of Chain Lightning, Drain Life, ...) is not filled,
+                                              // unless 0x1000 is set or the spell has AttributesEx2 0x40000000; also blocks the tradeskill repeat (see 0x40).
+                                              // In wotlk sniffs appears to mark a cast the server started itself.
+    CAST_FLAG_UNKNOWN2          = 0x00000002, // ignored by the vanilla client
+                                              // In wotlk sniffs always set for SMSG_SPELL_START, and never set for SMSG_SPELL_GO.
+    CAST_FLAG_UNKNOWN3          = 0x00000004, // ignored by the vanilla client
+                                              // In wotlk sniffs appears to be triggered spells, never normal player abilities.
+    CAST_FLAG_UNKNOWN4          = 0x00000008, // ignored by the vanilla client
+                                              // In wotlk sniffs almost always set for spells that ignore line of sight.
+    CAST_FLAG_UNKNOWN5          = 0x00000010, // ignored by the vanilla client
+                                              // In wotlk sniffs only set for Use effect of items.
+    CAST_FLAG_AMMO              = 0x00000020, // Projectiles visual, ammo display id and inventory type are part of the packet.
+    CAST_FLAG_UNKNOWN7          = 0x00000040, // SMSG_SPELL_GO of the player's own cast: with 0x1 or 0x40 set the client does not count down the
+                                              // tradeskill repeat ("Create All"), so the repeat stops after the first item.
+                                              // In wotlk sniffs only set for Equip effects of items.
+    CAST_FLAG_UNKNOWN8          = 0x00000080, // ignored by the vanilla client
+                                              // In wotlk sniffs only set in SMSG_SPELL_GO, and it's always Fishing.
+    CAST_FLAG_UNKNOWN9          = 0x00000100, // ignored by the vanilla client
+                                              // In wotlk sniffs always set for SMSG_SPELL_GO, and never set for SMSG_SPELL_START.
+    CAST_FLAG_UNKNOWN10         = 0x00000200, // ignored by the vanilla client
+                                              // In wotlk sniffs only set in SMSG_SPELL_GO, mostly when there's no hit targets but not always.
+    CAST_FLAG_UNKNOWN11         = 0x00000400, // SMSG_SPELL_GO, misses are put before the hits in the chain target list.
+                                              // In wotlk sniffs only set in SMSG_SPELL_GO, and it always contains miss targets.
+    CAST_FLAG_UNKNOWN12         = 0x00000800, // ignored by the vanilla client
+                                              // In wotlk sniffs only set in SMSG_SPELL_GO, and almost never on spells without power cost.
+    CAST_FLAG_UNKNOWN13         = 0x00001000, // SMSG_SPELL_GO, the chain target list is filled despite 0x1.
+                                              // In wotlk sniffs only set in SMSG_SPELL_GO, and only for gameobject trap caster.
 };
+
 
 enum SpellNotifyPushType
 {
@@ -251,8 +275,8 @@ class Spell
 
         void DoCreateItem(SpellEffectIndex effIdx, uint32 itemtype);
 
-        void WriteSpellGoTargets(WorldPacket* data);
-        void WriteAmmoToPacket(WorldPacket* data);
+        void WriteSpellGoTargets(WorldPackets::Spell::SpellGo& packet);
+        void WriteAmmoToPacket(uint32& ammoDisplayId, uint32& ammoInventoryType);
 
         typedef std::list<Unit*> UnitList;
         void FillTargetMap();
@@ -336,14 +360,15 @@ class Spell
         void SetClientStarted(bool isClientStarted);
         bool IsTriggered() const       { return m_IsTriggeredSpell; }
         bool IsTriggeredByAura() const { return m_triggeredByAuraSpell; }
+        bool IsTriggeredByPermanentAura() const;
         bool IsTriggeredByProc() const;
         bool IsCastByItem() const      { return m_CastItem; }
         void SetCastItem(Item* item)
         {
             m_CastItem = item;
         }
-        bool ShouldRemoveStealthAuras();
 
+        WorldObject* GetChannelTarget() const;
         void AddChanneledAuraHolder(SpellAuraHolder* holder);
         void RemoveChanneledAuraHolder(SpellAuraHolder* holder, AuraRemoveMode mode);
         void UpdateCastStartPosition();
@@ -371,6 +396,8 @@ class Spell
         void SendLoot(ObjectGuid guid, LootType loottype, LockType lockType);
         bool IgnoreItemRequirements() const;                // some item use spells have unexpected reagent data
         void UpdateOriginalCasterPointer();
+        bool ShouldRemoveStealthAuras() const;
+        bool ShouldExecuteCastInstantly() const;
 
         ObjectGuid m_originalCasterGUID;                    // real source of cast (aura caster/etc), used for spell targets selection
                                                             // e.g. damage around area spell trigered by victim aura and damage enemies of aura caster
@@ -465,13 +492,14 @@ class Spell
         {
             ObjectGuid targetGUID;
             uint64 timeDelay;
-            uint32 HitInfo;
+            uint32 hitTypeFlags; // enum SpellHitType
+            uint32 meleeHitInfo; // enum HitInfo
             uint32 damage;
             SpellMissInfo missCondition:8;
             SpellMissInfo reflectResult:8;
             uint8  effectMask:8;
             bool   processed:1;
-            bool   isCrit:1;
+            bool   isCrit : 1;
             bool   deleted:1;
         };
 
@@ -521,6 +549,7 @@ class Spell
         void SendMeleeAttackingStateUpdate(TargetInfo const* target, SpellNonMeleeDamage const* damageInfo);
         SpellCastResult CanOpenLock(SpellEffectIndex effIndex, uint32 lockid, SkillType& skillid, int32& reqSkillValue, int32& skillValue);
         uint32 GetSpellBatchingEffectDelay(SpellCaster const* pTarget, SpellEffectIndex effIndex) const;
+        bool CanDelaySpellDueToBatching() const;
         // -------------------------------------------
 
         // Scripting System
@@ -542,65 +571,9 @@ class Spell
         SpellEntry const* m_triggeredByAuraSpell = nullptr;
     protected:
 
-        struct ExecuteLogInfo
-        {
-            ExecuteLogInfo() {}
-            ExecuteLogInfo(ObjectGuid _targetGuid) : targetGuid(_targetGuid) {}
+        std::vector<WorldPackets::Spell::SpellLogExecute::ExecuteLogInfo> m_executeLogInfo[MAX_EFFECT_INDEX];
 
-            ObjectGuid targetGuid;
-
-            union
-            {
-                struct
-                {
-                    uint32 power;
-                    uint32 amount;
-                    float multiplier;
-                } powerDrain;
-
-                struct
-                {
-                    uint32 count;
-                } extraAttacks;
-
-                struct
-                {
-                    uint32 itemEntry;
-                } createItem;
-
-                struct
-                {
-                    uint32 spellId;
-                } interruptCast;
-
-                struct
-                {
-                    uint32 itemEntry;
-                } feedPet;
-
-                struct
-                {
-                    int32 itemEntry;
-                    int32 unk;
-                } durabilityDamage;
-
-                struct
-                {
-                    uint32 amount;
-                    uint8 critical;
-                } heal;
-
-                struct
-                {
-                    uint32 amount;
-                    uint32 powerType;
-                } energize;
-            };
-        };
-
-        std::vector<ExecuteLogInfo> m_executeLogInfo[MAX_EFFECT_INDEX];
-
-        void AddExecuteLogInfo(SpellEffectIndex i, ExecuteLogInfo info)
+        void AddExecuteLogInfo(SpellEffectIndex i, WorldPackets::Spell::SpellLogExecute::ExecuteLogInfo info)
         {
             m_executeLogInfo[i].push_back(info);
         }

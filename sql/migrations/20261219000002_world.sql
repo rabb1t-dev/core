@@ -1,3 +1,5 @@
+INSERT INTO `migrations` VALUES ('20261219000002');
+
 -- Molten Core: Flame Imps and Core Hounds on the two hour trash timer.
 --
 -- The imps were on 5-8 minutes and the Core Hounds on an hour, so a raid found the imp packs

@@ -2015,7 +2015,7 @@ void ObjectMgr::LoadCreatureSpells()
                 if (!sSpellMgr.GetSpellEntry(spellId))
                 {
                     if (!sSpellMgr.IsExistingSpellId(spellId))
-                        sLog.Out(LOG_DBERROR, LOG_LVL_MINIMAL, "Entry %u in table `creature_spells` has non-existent spell %u used as spellId_%u, skipping spell.", entry, spellId, i);
+                        sLog.Out(LOG_DBERROR, LOG_LVL_MINIMAL, "Entry %u in table `creature_spells` has non-existent spell %u used as spellId_%u, skipping spell.", entry, spellId, i+1);
                     continue;
                 }
 
@@ -2023,7 +2023,8 @@ void ObjectMgr::LoadCreatureSpells()
 
                 if ((probability == 0) || (probability > 100))
                 {
-                    sLog.Out(LOG_DBERROR, LOG_LVL_MINIMAL, "Entry %u in table `creature_spells` has invalid probability_%u value %u, setting it to 100 instead.", entry, i, probability);
+                    sLog.Out(LOG_DBERROR, LOG_LVL_MINIMAL, "Entry %u in table `creature_spells` has invalid probability_%u value %u, setting it to 100 instead.", entry, i+1, probability);
+                    sLog.Out(LOG_DBERRFIX, LOG_LVL_MINIMAL, "UPDATE `creature_spells` SET `probability_%u`=100 WHERE `entry`=%u;", i+1, entry);
                     probability = 100;
                 }
 
@@ -2043,7 +2044,7 @@ void ObjectMgr::LoadCreatureSpells()
 
                 if (delayInitialMin > delayInitialMax)
                 {
-                    sLog.Out(LOG_DBERROR, LOG_LVL_MINIMAL, "Entry %u in table `creature_spells` has invalid initial timers (Min_%u = %u, Max_%u = %u), skipping spell.", entry, i, delayInitialMin, i, delayInitialMax);
+                    sLog.Out(LOG_DBERROR, LOG_LVL_MINIMAL, "Entry %u in table `creature_spells` has invalid initial timers (Min_%u = %u, Max_%u = %u), skipping spell.", entry, i+1, delayInitialMin, i+1, delayInitialMax);
                     continue;
                 }
 
@@ -2052,7 +2053,7 @@ void ObjectMgr::LoadCreatureSpells()
 
                 if (delayRepeatMin > delayRepeatMax)
                 {
-                    sLog.Out(LOG_DBERROR, LOG_LVL_MINIMAL, "Entry %u in table `creature_spells` has invalid repeat timers (Min_%u = %u, Max_%u = %u), skipping spell.", entry, i, delayRepeatMin, i, delayRepeatMax);
+                    sLog.Out(LOG_DBERROR, LOG_LVL_MINIMAL, "Entry %u in table `creature_spells` has invalid repeat timers (Min_%u = %u, Max_%u = %u), skipping spell.", entry, i+1, delayRepeatMin, i+1, delayRepeatMax);
                     continue;
                 }
 
@@ -2062,7 +2063,7 @@ void ObjectMgr::LoadCreatureSpells()
                 {
                     if (spellScriptSetFull.find(scriptId) == spellScriptSetFull.end())
                     {
-                        sLog.Out(LOG_DBERROR, LOG_LVL_MINIMAL, "Entry %u in table `creature_spells` has non-existent scriptId_%u = %u, setting it to 0 instead.", entry, i, scriptId);
+                        sLog.Out(LOG_DBERROR, LOG_LVL_MINIMAL, "Entry %u in table `creature_spells` has non-existent scriptId_%u = %u, setting it to 0 instead.", entry, i+1, scriptId);
                         scriptId = 0;
                     }
                     else
@@ -2507,7 +2508,7 @@ void ObjectMgr::AddCreatureToGrid(uint32 guid, CreatureData const* data)
     CellPair cell_pair = MaNGOS::ComputeCellPair(data->position.x, data->position.y);
     uint32 cell_id = (cell_pair.y_coord * TOTAL_NUMBER_OF_CELLS_PER_MAP) + cell_pair.x_coord;
 
-    std::unique_lock<std::shared_timed_mutex> lock(m_MapObjectGuids_lock);
+    std::unique_lock<nonstd::shared_mutex> lock(m_MapObjectGuids_lock);
     CellObjectGuids& cell_guids = m_MapObjectGuids[data->position.mapId][cell_id];
     cell_guids.creatures.insert(guid);
 }
@@ -2517,7 +2518,7 @@ void ObjectMgr::RemoveCreatureFromGrid(uint32 guid, CreatureData const* data)
     CellPair cell_pair = MaNGOS::ComputeCellPair(data->position.x, data->position.y);
     uint32 cell_id = (cell_pair.y_coord * TOTAL_NUMBER_OF_CELLS_PER_MAP) + cell_pair.x_coord;
 
-    std::unique_lock<std::shared_timed_mutex> lock(m_MapObjectGuids_lock);
+    std::unique_lock<nonstd::shared_mutex> lock(m_MapObjectGuids_lock);
     CellObjectGuids& cell_guids = m_MapObjectGuids[data->position.mapId][cell_id];
     cell_guids.creatures.erase(guid);
 }
@@ -2680,7 +2681,7 @@ void ObjectMgr::AddGameobjectToGrid(uint32 guid, GameObjectData const* data)
     CellPair cell_pair = MaNGOS::ComputeCellPair(data->position.x, data->position.y);
     uint32 cell_id = (cell_pair.y_coord * TOTAL_NUMBER_OF_CELLS_PER_MAP) + cell_pair.x_coord;
 
-    std::unique_lock<std::shared_timed_mutex> lock(m_MapObjectGuids_lock);
+    std::unique_lock<nonstd::shared_mutex> lock(m_MapObjectGuids_lock);
     CellObjectGuids& cell_guids = m_MapObjectGuids[data->position.mapId][cell_id];
     cell_guids.gameobjects.insert(guid);
 }
@@ -2690,7 +2691,7 @@ void ObjectMgr::RemoveGameobjectFromGrid(uint32 guid, GameObjectData const* data
     CellPair cell_pair = MaNGOS::ComputeCellPair(data->position.x, data->position.y);
     uint32 cell_id = (cell_pair.y_coord * TOTAL_NUMBER_OF_CELLS_PER_MAP) + cell_pair.x_coord;
 
-    std::unique_lock<std::shared_timed_mutex> lock(m_MapObjectGuids_lock);
+    std::unique_lock<nonstd::shared_mutex> lock(m_MapObjectGuids_lock);
     CellObjectGuids& cell_guids = m_MapObjectGuids[data->position.mapId][cell_id];
     cell_guids.gameobjects.erase(guid);
 }
@@ -9281,7 +9282,7 @@ void ObjectMgr::DeleteGOData(uint32 guid)
 void ObjectMgr::AddCorpseCellData(uint32 mapid, uint32 cellid, uint32 player_guid, uint32 instance)
 {
     // corpses are always added to spawn mode 0 and they are spawned by their instance id
-    std::unique_lock<std::shared_timed_mutex> lock(m_MapObjectGuids_lock);
+    std::unique_lock<nonstd::shared_mutex> lock(m_MapObjectGuids_lock);
     CellObjectGuids& cell_guids = m_MapObjectGuids[mapid][cellid];
     cell_guids.corpses[player_guid] = instance;
 }
@@ -9289,7 +9290,7 @@ void ObjectMgr::AddCorpseCellData(uint32 mapid, uint32 cellid, uint32 player_gui
 void ObjectMgr::DeleteCorpseCellData(uint32 mapid, uint32 cellid, uint32 player_guid)
 {
     // corpses are always added to spawn mode 0 and they are spawned by their instance id
-    std::unique_lock<std::shared_timed_mutex> lock(m_MapObjectGuids_lock);
+    std::unique_lock<nonstd::shared_mutex> lock(m_MapObjectGuids_lock);
     CellObjectGuids& cell_guids = m_MapObjectGuids[mapid][cellid];
     cell_guids.corpses.erase(player_guid);
 }
@@ -9714,6 +9715,12 @@ uint8 ObjectMgr::CheckPlayerName(std::string const& name, bool create)
     uint32 minName = sWorld.getConfig(CONFIG_UINT32_MIN_PLAYER_NAME);
     if (wname.size() < minName)
         return CHAR_NAME_TOO_SHORT;
+
+    for (size_t i = 2; i < wname.size(); ++i)
+    {
+        if (wname[i] == wname[i - 1] && wname[i] == wname[i - 2])
+            return CHAR_NAME_THREE_CONSECUTIVE;
+    }
 
     uint32 strictMask = sWorld.getConfig(CONFIG_UINT32_STRICT_PLAYER_NAMES);
     if (!isValidString(wname, strictMask, false, create))
@@ -11408,7 +11415,7 @@ bool ObjectMgr::IsVendorItemValid(bool isTemplate, char const* tableName, uint32
     }
 
     VendorItemData const* vItems = isTemplate ? GetNpcVendorTemplateItemList(vendor_entry) : GetNpcVendorItemList(vendor_entry);
-    VendorItemData const* tItems = isTemplate ? nullptr : GetNpcVendorTemplateItemList(vendor_entry);
+    VendorItemData const* tItems = (!isTemplate && cInfo->vendor_id) ? GetNpcVendorTemplateItemList(cInfo->vendor_id) : nullptr;
 
     if (!vItems && !tItems)
         return true;                                        // later checks for non-empty lists
@@ -11427,7 +11434,7 @@ bool ObjectMgr::IsVendorItemValid(bool isTemplate, char const* tableName, uint32
 
     if (!isTemplate)
     {
-        if (tItems && tItems->GetItem(item_id))
+        if (tItems && tItems->FindItem(item_id))
         {
             if (pl)
                 pl->PSendSysMessage(LANG_ITEM_ALREADY_IN_LIST, item_id);

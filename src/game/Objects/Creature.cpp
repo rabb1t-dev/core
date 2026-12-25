@@ -284,7 +284,7 @@ void Creature::AddToWorld()
         GetMap()->InsertObject<Creature>(GetObjectGuid(), this);
 
     if (!m_creatureGroup && HasStaticDBSpawnData())
-        sCreatureGroupsManager->LoadCreatureGroup(GetObjectGuid(), m_creatureGroup);
+        GetMap()->GetCreatureGroupsManager()->LoadCreatureGroup(GetObjectGuid(), m_creatureGroup);
 
     if (m_creatureGroup)
     {
@@ -626,7 +626,7 @@ bool Creature::UpdateEntry(uint32 entry, GameEventCreatureData const* eventData 
     SetFly(CanFly());
 
     if (HasStaticFlag(CREATURE_STATIC_FLAG_FLOATING))
-        AddUnitMovementFlag(MOVEFLAG_FIXED_Z);
+        AddUnitMovementFlag(MOVEFLAG_DISABLE_GRAVITY);
 
     if (HasExtraFlag(CREATURE_FLAG_EXTRA_APPEAR_DEAD))
         SetFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_DEAD);
@@ -1787,7 +1787,7 @@ void Creature::SelectLevel(float percentHealth, float percentMana)
     uint32 const level = minLevel == maxLevel ? minLevel : urand(minLevel, maxLevel);
 
     SetLevel(level);
-    InitStatsForLevel();
+    InitStatsForLevel(percentHealth, percentMana);
 }
 
 void Creature::InitStatsForLevel(float percentHealth, float percentMana)
@@ -1936,7 +1936,7 @@ bool Creature::LoadFromDB(uint32 guidlow, Map* map, bool force)
     ObjectGuid fullGuid = ObjectGuid(HIGHGUID_UNIT, data->creature_id[0], guidlow);
     m_creatureData = data;
     m_creatureDataAddon = sObjectMgr.GetCreatureAddon(guidlow);
-    sCreatureGroupsManager->LoadCreatureGroup(fullGuid, m_creatureGroup);
+    map->GetCreatureGroupsManager()->LoadCreatureGroup(fullGuid, m_creatureGroup);
 
     uint32 const creatureId = m_creatureGroup ? m_creatureGroup->ChooseCreatureId(fullGuid, data, map) : data->ChooseCreatureId();
     CreatureInfo const* cinfo = sObjectMgr.GetCreatureTemplate(creatureId);
@@ -2197,7 +2197,7 @@ float Creature::GetAttackDistance(Unit const* pTarget) const
         return 0.0f;
 
     // proximity aggro does not target disabled pets (owner is mounted)
-    if (pTarget->IsPet() && !static_cast<Pet const*>(pTarget)->IsEnabled())
+    if (pTarget->GetCharmInfo() && !pTarget->GetCharmInfo()->IsEnabled())
         return 0.0f;
 
     // pets and charmed mobs use owner level
@@ -2268,6 +2268,7 @@ void Creature::SetDeathState(DeathState s)
     if (s == JUST_DIED)
     {
         SetTargetGuid(ObjectGuid());                        // remove target selection in any cases (can be set at aura remove in Unit::SetDeathState)
+        SetFollowTargetGuid(ObjectGuid());
         SetUInt32Value(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_NONE);
 
         if (!IsPet() && GetCreatureInfo()->skinning_loot_id)
@@ -2335,7 +2336,6 @@ bool Creature::FallGround()
 
     // use larger distance for vmap height search than in most other cases
     float tz = GetMap()->GetHeight(GetPositionX(), GetPositionY(), GetPositionZ(), true, MAX_FALL_DISTANCE);
-
     if (tz <= INVALID_HEIGHT)
     {
         sLog.Out(LOG_BASIC, LOG_LVL_DEBUG, "FallGround: creature %u at map %u (x: %f, y: %f, z: %f), not able to retrive a proper GetHeight (z: %f).",
@@ -2343,8 +2343,7 @@ bool Creature::FallGround()
         return false;
     }
 
-    float Z = fabs(GetPositionZ() - tz);
-    // Abort too if the ground is very near
+    float Z = GetPositionZ() - tz;
     if (Z < 0.1f || Z >= fabs(INVALID_HEIGHT))
         return false;
 
@@ -3701,11 +3700,11 @@ void Creature::OnEnterCombat(Unit* pWho, bool notInCombat)
         {
             if (Player* pOwner = GetOwnerPlayer())
             {
-                WorldPacket data(MSG_MINIMAP_PING, (8 + 4 + 4));
-                data << GetObjectGuid();
-                data << float(GetPositionX());
-                data << float(GetPositionY());
-                pOwner->SendDirectMessage(&data);
+                auto packet = std::make_unique<WorldPackets::Group::MinimapPingNotification>();
+                packet->senderGuid = GetObjectGuid();
+                packet->x = GetPositionX();
+                packet->y = GetPositionY();
+                pOwner->GetSession()->SendPacket(std::move(packet));
             }
         }
     }
@@ -4035,7 +4034,7 @@ SpellCastResult Creature::TryToCast(Unit* pTarget, SpellEntry const* pSpellInfo,
         // Do not summon multiple of same guardian mob.
         for (uint32 i = 0; i < MAX_SPELL_EFFECTS; ++i)
         {
-            if (pSpellInfo->Effect[i] == SPELL_EFFECT_SUMMON_GUARDIAN && GetGuardianCountWithEntry(pSpellInfo->EffectMiscValue[i]))
+            if (pSpellInfo->Effect[i] == SPELL_EFFECT_SUMMON_GUARDIAN && GetGuardianCountWithEntry(pSpellInfo->EffectMiscValue[i], pSpellInfo->Id))
                 return SPELL_FAILED_ALREADY_HAVE_SUMMON;
         }
     }
@@ -4239,6 +4238,7 @@ void Creature::JoinCreatureGroup(Creature* leader, float dist, float angle, uint
     {
         group = new CreatureGroup(leader->GetObjectGuid());
         leader->SetCreatureGroup(group);
+        GetMap()->GetCreatureGroupsManager()->RegisterNewGroup(group);
     }
     group->AddMember(GetObjectGuid(), dist, angle, options);
     SetCreatureGroup(group);
@@ -4252,6 +4252,7 @@ void Creature::LeaveCreatureGroup()
     {
         if (pGroup->GetOriginalLeaderGuid() == GetObjectGuid())
         {
+            GetMap()->GetCreatureGroupsManager()->EraseCreatureGroup(pGroup->GetOriginalLeaderGuid());
             pGroup->DisbandGroup(this);
             delete pGroup;
         }
@@ -4326,4 +4327,17 @@ bool Creature::GetCharmSpellCooldown(uint32 spellId, uint32& cooldown)
         }
     }
     return false;
+}
+
+float Creature::GetFollowAngle() const
+{
+    // Follower escorts seem to follow behind player.
+    return GetCharmerOrOwnerGuid().IsEmpty() ? M_PI_F : PET_FOLLOW_ANGLE;
+}
+
+Unit* Creature::GetFollowTarget() const
+{
+    if (!m_followTarget.IsEmpty())
+        return GetMap()->GetUnit(m_followTarget);
+    return GetCharmerOrOwner();
 }

@@ -3,6 +3,7 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "Bag.h"
+#include "TradeData.h"
 #include "Group.h"
 #include "VMapFactory.h"
 #include "PathFinder.h"
@@ -4964,11 +4965,11 @@ void CombatBotBaseAI::LearnPremadeSpecForClass()
     {
         // Use gm command to learn spells on trainers and items.
         LearnRandomTalents();
-        char trainerArgs[] = "";
-        char itemArgs[] = "";
-        ChatHandler(me).HandleLearnAllTrainerCommand(trainerArgs);
+        char args[] = "";
+        // Class spells a quest hands out (upstream's learn all_quests), then the trainers.
+        ChatHandler(me).HandleLearnAllQuestsCommand(args);
+        ChatHandler(me).HandleLearnAllTrainerCommand(args);
         // Not `learn all_items`, which teaches every book in the game. Books are rolled for.
-        (void) itemArgs;
         LearnFarmedDungeonBooks(me);
     }
 }
@@ -10526,7 +10527,13 @@ void CombatBotBaseAI::OnPacketReceived(WorldPacket const* packet)
             }
             else if (status == TRADE_STATUS_TRADE_ACCEPT)
             {
+                TradeData* trade = me->GetTradeData();
+                TradeData* traderTrade = trade ? trade->GetTraderData() : nullptr;
+                if (!traderTrade)
+                    return;
+
                 auto data = std::make_unique<WorldPackets::Trade::AcceptTrade>();
+                data->stateIndex = traderTrade->GetServerStateIndex();
                 me->GetSession()->QueuePacket(std::move(data));
             }
             else if (status == TRADE_STATUS_TRADE_COMPLETE)

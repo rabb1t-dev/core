@@ -1,3 +1,5 @@
+INSERT INTO `migrations` VALUES ('20261219000003');
+
 -- Warrior tank stat weights: armour and block value up, defense down.
 --
 -- The tank row came from Classic Gear Ranker, which values a point of defense at 11.424 (2.9

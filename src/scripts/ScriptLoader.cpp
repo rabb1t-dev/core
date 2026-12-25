@@ -70,9 +70,7 @@ void AddSC_deadmines();                              //deadmines
 void AddSC_instance_deadmines();
 void AddSC_boss_mr_smite();
 
-void AddSC_gnomeregan();                             //gnomeregan
-void AddSC_boss_thermaplugg();
-void AddSC_instance_gnomeregan();
+void AddSC_instance_gnomeregan();                    //gnomeregan
 
 void AddSC_boss_lucifron();                          //molten_core
 void AddSC_boss_gehennas();
@@ -207,7 +205,6 @@ void AddSC_boss_twinemperors();
 void AddSC_mob_anubisath_sentinel();
 void AddSC_instance_temple_of_ahnqiraj();
 void AddSC_instance_wailing_caverns();               //Wailing caverns
-void AddSC_wailing_caverns();
 void AddSC_zulfarrak();                              //zulfarrak
 void AddSC_instance_zulfarrak();
 
@@ -225,7 +222,6 @@ void AddSC_mulgore();
 void AddSC_silithus();
 void AddSC_stonetalon_mountains();
 void AddSC_tanaris();
-void AddSC_teldrassil();
 void AddSC_the_barrens();
 void AddSC_thousand_needles();
 void AddSC_ungoro_crater();
@@ -315,9 +311,7 @@ void AddScripts()
     AddSC_deadmines();                                      //deadmines
     AddSC_instance_deadmines();
     AddSC_boss_mr_smite();
-    AddSC_gnomeregan();                                     //gnomeregan
-    AddSC_boss_thermaplugg();
-    AddSC_instance_gnomeregan();
+    AddSC_instance_gnomeregan();                            //gnomeregan
     AddSC_boss_lucifron();                                  //molten_core
     AddSC_boss_gehennas();
     AddSC_boss_garr();
@@ -450,7 +444,6 @@ void AddScripts()
     AddSC_boss_twinemperors();
     AddSC_mob_anubisath_sentinel();
     AddSC_instance_temple_of_ahnqiraj();
-    AddSC_wailing_caverns();                               //Wailing caverns
     AddSC_instance_wailing_caverns();
     AddSC_zulfarrak();                                      //zulfarrak
     AddSC_instance_zulfarrak();
@@ -469,7 +462,6 @@ void AddScripts()
     AddSC_silithus();
     AddSC_stonetalon_mountains();
     AddSC_tanaris();
-    AddSC_teldrassil();
     AddSC_the_barrens();
     AddSC_thousand_needles();
     AddSC_ungoro_crater();

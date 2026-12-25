@@ -3,8 +3,11 @@
 
 #include "Packet.h"
 #include "ObjectGuid.h"
+#include "nonstd/expected.hpp"
 #include <string>
 #include <vector>
+
+struct ItemPrototype;
 
 namespace WorldPackets { namespace Item
 {
@@ -169,7 +172,7 @@ namespace WorldPackets { namespace Item
         ObjectGuid vendorGuid;
         uint32 item = 0;
         uint8 count = 0;
-        uint8 unk1 = 0;
+        uint8 unk1 = 0; // always 1 from the client
 
         explicit BuyItem() : ClientPacket(CMSG_BUY_ITEM) {}
         void ReadFromWorldPacket(WorldPacket& recv_data) override;
@@ -219,6 +222,7 @@ namespace WorldPackets { namespace Item
         uint32 result = 0;
 
         explicit BuyBankSlotResult() : ServerPacket(SMSG_BUY_BANK_SLOT_RESULT) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -229,6 +233,7 @@ namespace WorldPackets { namespace Item
         std::string name;
 
         explicit ItemNameQueryResponse() : ServerPacket(SMSG_ITEM_NAME_QUERY_RESPONSE) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -238,6 +243,7 @@ namespace WorldPackets { namespace Item
         ObjectGuid itemGuid;
 
         explicit ReadItemOk() : ServerPacket(SMSG_READ_ITEM_OK) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -248,6 +254,18 @@ namespace WorldPackets { namespace Item
         uint8 reason = 0;
 
         explicit ReadItemFailed() : ServerPacket(SMSG_READ_ITEM_FAILED) {}
+        size_t EstimateFinalSize() const override;
+        void AppendBodyTo(ByteBuffer& buffer) const override;
+    };
+
+    class ItemTimeUpdate final : public ServerPacket
+    {
+    public:
+        ObjectGuid itemGuid;
+        uint32 duration = 0; // remaining time in seconds
+
+        explicit ItemTimeUpdate() : ServerPacket(SMSG_ITEM_TIME_UPDATE) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -262,6 +280,7 @@ namespace WorldPackets { namespace Item
 #endif
 
         explicit ItemEnchantTimeUpdate() : ServerPacket(SMSG_ITEM_ENCHANT_TIME_UPDATE) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -271,6 +290,30 @@ namespace WorldPackets { namespace Item
         ObjectGuid itemGuid; // guid of the container to open in the UI
 
         explicit OpenContainer() : ServerPacket(SMSG_OPEN_CONTAINER) {}
+        size_t EstimateFinalSize() const override;
+        void AppendBodyTo(ByteBuffer& buffer) const override;
+    };
+
+    struct ListInventoryItem
+    {
+        uint32 index = 0; // starts at 1
+        uint32 itemId = 0;
+        uint32 displayId = 0;
+        uint32 currentStock = 0; // 0xFFFFFFFF = unlimited
+        uint32 price = 0;
+        uint32 maxDurability = 0;
+        uint32 buyCount = 0;
+    };
+
+    class ListInventoryResponse final : public ServerPacket
+    {
+    public:
+        ObjectGuid vendorGuid;
+        std::vector<ListInventoryItem> items; // max 128 in the client
+        uint8 emptyReason = 0; // only sent if there are no items: 0 = no inventory, 1 = vendor dislikes you, 2 = too far away, 3 = vendor is dead, 4 = you are dead
+
+        explicit ListInventoryResponse() : ServerPacket(SMSG_LIST_INVENTORY) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -278,10 +321,11 @@ namespace WorldPackets { namespace Item
     {
     public:
         ObjectGuid vendorGuid;
-        uint32 itemEntry = 0;
+        uint32 vendorSlot = 0; // row in SMSG_LIST_INVENTORY, from 1. Only read for BUY_ERR_ITEM_ALREADY_SOLD, sets its stock to 0
         uint8 reason = 0; // BuyResult enum value
 
         explicit BuyFailed() : ServerPacket(SMSG_BUY_FAILED) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -293,6 +337,7 @@ namespace WorldPackets { namespace Item
         uint8 reason = 0; // SellResult enum value
 
         explicit SellItemResponse() : ServerPacket(SMSG_SELL_ITEM) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -305,6 +350,7 @@ namespace WorldPackets { namespace Item
         uint32 purchaseCount = 0;   // number of items purchased
 
         explicit BuyItemResponse() : ServerPacket(SMSG_BUY_ITEM) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -318,6 +364,7 @@ namespace WorldPackets { namespace Item
         uint8 bagSlot = 0;         // slot of target bag that has storing condition (can be InventorySlots or BankBagSlots)
 
         explicit InventoryChangeFailure() : ServerPacket(SMSG_INVENTORY_CHANGE_FAILURE) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -340,6 +387,7 @@ namespace WorldPackets { namespace Item
 #endif
 
         explicit ItemPushResult() : ServerPacket(SMSG_ITEM_PUSH_RESULT) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -350,19 +398,32 @@ namespace WorldPackets { namespace Item
         uint32 spellId = 0;
 
         explicit ItemCooldown() : ServerPacket(SMSG_ITEM_COOLDOWN) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
     class EnchantmentLog final : public ServerPacket
     {
     public:
-        ObjectGuid casterGuid; // enchanter; empty means enchant has faded
         ObjectGuid ownerGuid;  // item owner
+        ObjectGuid casterGuid; // enchanter; empty means enchant has faded
         uint32 itemEntry = 0;
         uint32 spellId = 0;
         bool showAffiliation = false; // only used if casterGuid is not empty
 
         explicit EnchantmentLog() : ServerPacket(SMSG_ENCHANTMENTLOG) {}
+        size_t EstimateFinalSize() const override;
+        void AppendBodyTo(ByteBuffer& buffer) const override;
+    };
+
+    class ItemQuerySingleResponse final : public ServerPacket
+    {
+    public:
+        int sessionDbLocaleIndex = -1;
+        nonstd::expected<ItemPrototype const*, uint32> maybeItemPrototype = nonstd::make_unexpected(uint32(0)); // item prototype OR if not found, the queried entry id
+
+        explicit ItemQuerySingleResponse() : ServerPacket(SMSG_ITEM_QUERY_SINGLE_RESPONSE) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 

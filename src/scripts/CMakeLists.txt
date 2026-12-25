@@ -8,7 +8,6 @@ set (SCRIPTS_SRCS
     eastern_kingdoms/burning_steppes/blackrock_spire/blackrock_spire.h
     eastern_kingdoms/burning_steppes/blackwing_lair/blackwing_lair.h
     eastern_kingdoms/burning_steppes/molten_core/molten_core.h
-    eastern_kingdoms/dun_morogh/gnomeregan/gnomeregan.h
     eastern_kingdoms/eastern_plaguelands/naxxramas/naxxramas.h
     eastern_kingdoms/eastern_plaguelands/stratholme/stratholme.h
     eastern_kingdoms/stormwind_city/quest_stormwind_rendezvous.h
@@ -18,7 +17,6 @@ set (SCRIPTS_SRCS
     eastern_kingdoms/uldaman/uldaman.h
     eastern_kingdoms/western_plaguelands/scholomance/scholomance.h
     eastern_kingdoms/westfall/deadmines/deadmines.h
-    kalimdor/ashenvale/blackfathom_deeps/blackfathom_deeps.h
     kalimdor/desolace/maraudon/maraudon.h
     kalimdor/dustwallow_marsh/onyxias_lair/instance_onyxia_lair.h
     kalimdor/feralas/dire_maul/dire_maul.h
@@ -28,7 +26,6 @@ set (SCRIPTS_SRCS
     kalimdor/tanaris/zulfarrak/zulfarrak.h
     kalimdor/the_barrens/razorfen_downs/razorfen_downs.h
     kalimdor/the_barrens/razorfen_kraul/razorfen_kraul.h
-    kalimdor/the_barrens/wailing_caverns/def_wailing_caverns.h
     PrecompiledHeaders/scriptPCH.h
     world/dragons_of_nightmare/boss_dragon_of_nightmare.h
     world/npc_j_eevee.h
@@ -84,8 +81,6 @@ set (SCRIPTS_SRCS
     eastern_kingdoms/burning_steppes/molten_core/instance_molten_core.cpp
     eastern_kingdoms/burning_steppes/molten_core/molten_core.cpp
     eastern_kingdoms/dun_morogh/dun_morogh.cpp
-    eastern_kingdoms/dun_morogh/gnomeregan/boss_thermaplugg.cpp
-    eastern_kingdoms/dun_morogh/gnomeregan/gnomeregan.cpp
     eastern_kingdoms/dun_morogh/gnomeregan/instance_gnomeregan.cpp
     eastern_kingdoms/duskwood/duskwood.cpp
     eastern_kingdoms/eastern_plaguelands/eastern_plaguelands.cpp
@@ -200,7 +195,6 @@ set (SCRIPTS_SRCS
     kalimdor/silithus/ruins_of_ahnqiraj/boss_moam.cpp
     kalimdor/silithus/ruins_of_ahnqiraj/boss_ossirian.cpp
     kalimdor/silithus/ruins_of_ahnqiraj/instance_ruins_of_ahnqiraj.cpp
-    kalimdor/silithus/ruins_of_ahnqiraj/npc_sandstalker.cpp
     kalimdor/silithus/ruins_of_ahnqiraj/ruins_of_ahnqiraj.cpp
     kalimdor/silithus/temple_of_ahnqiraj/boss_bug_trio.cpp
     kalimdor/silithus/temple_of_ahnqiraj/boss_cthun.cpp
@@ -217,14 +211,12 @@ set (SCRIPTS_SRCS
     kalimdor/tanaris/tanaris.cpp
     kalimdor/tanaris/zulfarrak/instance_zulfarrak.cpp
     kalimdor/tanaris/zulfarrak/zulfarrak.cpp
-    kalimdor/teldrassil/teldrassil.cpp
     kalimdor/the_barrens/the_barrens.cpp
     kalimdor/the_barrens/razorfen_downs/instance_razorfen_downs.cpp
     kalimdor/the_barrens/razorfen_downs/razorfen_downs.cpp
     kalimdor/the_barrens/razorfen_kraul/instance_razorfen_kraul.cpp
     kalimdor/the_barrens/razorfen_kraul/razorfen_kraul.cpp
     kalimdor/the_barrens/wailing_caverns/instance_wailing_caverns.cpp
-    kalimdor/the_barrens/wailing_caverns/wailing_caverns.cpp
     kalimdor/thousand_needles/thousand_needles.cpp
     kalimdor/ungoro_crater/ungoro_crater.cpp
     kalimdor/winterspring/winterspring.cpp

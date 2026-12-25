@@ -160,6 +160,7 @@ namespace WorldPackets { namespace Group
         uint32 result = 0;
 
         explicit PartyCommandResult() : ServerPacket(SMSG_PARTY_COMMAND_RESULT) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -169,6 +170,7 @@ namespace WorldPackets { namespace Group
         std::string inviterName;
 
         explicit GroupInviteNotification() : ServerPacket(SMSG_GROUP_INVITE) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -178,6 +180,7 @@ namespace WorldPackets { namespace Group
         std::string playerName;
 
         explicit GroupDeclineNotification() : ServerPacket(SMSG_GROUP_DECLINE) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -185,6 +188,7 @@ namespace WorldPackets { namespace Group
     {
     public:
         explicit GroupUninviteNotification() : ServerPacket(SMSG_GROUP_UNINVITE) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -192,6 +196,7 @@ namespace WorldPackets { namespace Group
     {
     public:
         explicit GroupDestroyed() : ServerPacket(SMSG_GROUP_DESTROYED) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -201,6 +206,7 @@ namespace WorldPackets { namespace Group
     {
     public:
         explicit RaidReadyCheckFromServer_Request() : ServerPacket(MSG_RAID_READY_CHECK) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -212,6 +218,7 @@ namespace WorldPackets { namespace Group
         uint8 state = 0;        // ready state
 
         explicit RaidReadyCheckFromServer_Response() : ServerPacket(MSG_RAID_READY_CHECK) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -223,6 +230,7 @@ namespace WorldPackets { namespace Group
         ObjectGuid targetGuid;
 
         explicit RaidTargetUpdateDelta() : ServerPacket(MSG_RAID_TARGET_UPDATE) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -239,6 +247,7 @@ namespace WorldPackets { namespace Group
         std::vector<IconEntry> icons;
 
         explicit RaidTargetUpdateAll() : ServerPacket(MSG_RAID_TARGET_UPDATE) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 #endif
@@ -250,6 +259,7 @@ namespace WorldPackets { namespace Group
         std::string leaderName;
 
         explicit GroupSetLeaderNotification() : ServerPacket(SMSG_GROUP_SET_LEADER) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -282,6 +292,7 @@ namespace WorldPackets { namespace Group
 #endif
 
         explicit GroupList() : ServerPacket(SMSG_GROUP_LIST) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 
@@ -292,6 +303,74 @@ namespace WorldPackets { namespace Group
         std::vector<ObjectGuid> eligibleLooters; // guids of players that may receive the loot
 
         explicit LootMasterList() : ServerPacket(SMSG_LOOT_MASTER_LIST) {}
+        size_t EstimateFinalSize() const override;
+        void AppendBodyTo(ByteBuffer& buffer) const override;
+    };
+
+    class RandomRollResult final : public ServerPacket
+    {
+    public:
+        uint32 minimum = 0;
+        uint32 maximum = 0;
+        uint32 result = 0;
+        ObjectGuid playerGuid; // player who rolled
+
+        explicit RandomRollResult() : ServerPacket(MSG_RANDOM_ROLL) {}
+        size_t EstimateFinalSize() const override;
+        void AppendBodyTo(ByteBuffer& buffer) const override;
+    };
+
+    class MinimapPingNotification final : public ServerPacket
+    {
+    public:
+        ObjectGuid senderGuid; // unit that pinged the minimap
+        float x = 0.0f;
+        float y = 0.0f;
+
+        explicit MinimapPingNotification() : ServerPacket(MSG_MINIMAP_PING) {}
+        size_t EstimateFinalSize() const override;
+        void AppendBodyTo(ByteBuffer& buffer) const override;
+    };
+
+    struct PartyMemberAura
+    {
+        uint8 slot = 0;
+        uint16 spellId = 0; // 0 if the aura was removed
+    };
+
+    // SMSG_PARTY_MEMBER_STATS and SMSG_PARTY_MEMBER_STATS_FULL: the client resets all fields first in case of the latter
+    class PartyMemberStats final : public ServerPacket
+    {
+    public:
+        ObjectGuid playerGuid;
+        uint32 updateMask = 0; // GroupUpdateFlags, only the fields with a flag in here are sent
+
+        uint8 status = 0; // GroupMemberStatus
+        uint16 currentHealth = 0;
+        uint16 maxHealth = 0;
+        uint8 powerType = 0;
+        uint16 currentPower = 0;
+        uint16 maxPower = 0;
+        uint16 level = 0;
+        uint16 areaId = 0;
+        int16 x = 0;
+        int16 y = 0;
+        std::vector<PartyMemberAura> positiveAuras; // slots 0 to 31, sorted by slot
+        std::vector<PartyMemberAura> negativeAuras; // slots 32 and higher, sorted by slot
+
+        ObjectGuid petGuid;
+        std::string petName;
+        uint16 petDisplayId = 0;
+        uint16 petCurrentHealth = 0;
+        uint16 petMaxHealth = 0;
+        uint8 petPowerType = 0;
+        uint16 petCurrentPower = 0;
+        uint16 petMaxPower = 0;
+        std::vector<PartyMemberAura> petPositiveAuras;
+        std::vector<PartyMemberAura> petNegativeAuras;
+
+        explicit PartyMemberStats(uint16 opcode) : ServerPacket(opcode) {}
+        size_t EstimateFinalSize() const override;
         void AppendBodyTo(ByteBuffer& buffer) const override;
     };
 

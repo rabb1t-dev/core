@@ -37,6 +37,7 @@
 #include "UpdateData.h"
 #include "LockedQueue.h"
 #include "Packets/AuctionHouse.h"
+#include "Packets/Auth.h"
 #include "Packets/Battleground.h"
 #include "Packets/Channel.h"
 #include "Packets/Character.h"
@@ -46,6 +47,7 @@
 #include "Packets/GmTicket.h"
 #include "Packets/Group.h"
 #include "Packets/Guild.h"
+#include "Packets/Instance.h"
 #include "Packets/Item.h"
 #include "Packets/Loot.h"
 #include "Packets/Mail.h"
@@ -441,7 +443,7 @@ class WorldSession
         void SendAuctionBidderNotification(AuctionEntry* auction, bool won);
         void SendAuctionOwnerNotification(AuctionEntry* auction, bool sold);
         void SendAuctionRemovedNotification(AuctionEntry* auction);
-        void SendAuctionOutbiddedMail(AuctionEntry* auction);
+        void SendAuctionOutbiddedMail(AuctionEntry* auction, uint32 oldBidderLowGuid, uint32 oldBid);
         void SendAuctionCancelledToBidderMail(AuctionEntry* auction);
         AuctionHouseEntry const* GetCheckedAuctionHouseForAuctioneer(ObjectGuid guid);
 
@@ -468,8 +470,7 @@ class WorldSession
         void SendMeetingstoneSetqueue(uint32 areaid, uint8 status);
 
         // Group
-        void BuildPartyMemberStatsChangedPacket(Player* player, WorldPacket* data);
-        void BuildPartyMemberStatsPacket(Player* player, WorldPacket* data, uint32 updateMask, bool sendAllAuras);
+        std::unique_ptr<ServerPacket> BuildPartyMemberStatsChangedPacket(Player* player);
     public:                                                 // opcodes handlers
         template<typename TClientPacket>
         static std::unique_ptr<ClientPacket> Handle_GenericRead(WorldPacket& recvPacket)

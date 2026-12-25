@@ -811,6 +811,7 @@ class SpellEntry
                 case SPELL_EFFECT_HEAL_MECHANICAL:
                 case SPELL_EFFECT_ATTACK_ME:
                 case SPELL_EFFECT_NORMALIZED_WEAPON_DMG:
+                case SPELL_EFFECT_SPIRIT_HEAL:
                     return true;
                 case SPELL_EFFECT_APPLY_AURA:
                 {
@@ -876,6 +877,11 @@ class SpellEntry
         bool IsSpellWithDelayableEffects() const
         {
             return Internal & SPELL_INTERNAL_DELAYABLE_EFFECTS;
+        }
+
+        bool IsEffectDelayMandatory() const
+        {
+            return Internal & SPELL_INTERNAL_MUST_DELAY_EFFECTS;
         }
 
         bool IsNextMeleeSwingSpell() const
@@ -1103,6 +1109,9 @@ class SpellEntry
 
         bool CanCrit() const
         {
+            if (HasAttribute(SPELL_ATTR_EX2_CANT_CRIT))
+                return false;
+
             for (uint32 i : Effect)
             {
                 if (Spells::IsEffectThatCanCrit(i))
@@ -1173,6 +1182,25 @@ class SpellEntry
             return (Stances || Id == 24864) &&
                 !(AttributesEx2 & SPELL_ATTR_EX2_ALLOW_WHILE_NOT_SHAPESHIFTED) &&
                 !(Attributes & SPELL_ATTR_NOT_SHAPESHIFT);
+        }
+
+        bool IsManuallyCancelableAura() const
+        {
+#if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_6_1
+            if (HasAttribute(SPELL_ATTR_NO_AURA_CANCEL))
+                return false;
+#endif
+
+            if (HasAttribute(SPELL_ATTR_DO_NOT_DISPLAY))
+                return false;
+
+            if (HasAttribute(SPELL_ATTR_EX_NO_AURA_ICON) && !activeIconID)
+                return false;
+
+            if (IsPassiveSpell())
+                return false;
+
+            return true;
         }
 
         SpellSchoolMask GetSpellSchoolMask() const

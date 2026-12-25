@@ -97,8 +97,8 @@ enum ActionFeedback
 
 enum PetTalk
 {
-    PET_TALK_SPECIAL_SPELL  = 0,
-    PET_TALK_ATTACK         = 1
+    PET_TALK_SPECIAL_SPELL  = 0, // CreatureSoundData.dbc -> m_soundPetOrderID
+    PET_TALK_ATTACK         = 1  // CreatureSoundData.dbc -> m_soundPetAttackID
 };
 
 
@@ -196,7 +196,7 @@ class Pet : public Creature
         bool HaveInDiet(ItemPrototype const* item) const;
         uint32 GetCurrentFoodBenefitLevel(uint32 itemLevel) const;
         void SetDuration(int32 dur) { m_duration = dur; }
-        float GetFollowAngle() const { return m_followAngle; }
+        float GetFollowAngle() const final { return m_followAngle; }
         void SetFollowAngle(float angle) { m_followAngle = angle; }
 
         int32 GetBonusDamage() const { return m_bonusdamage; }
@@ -206,11 +206,6 @@ class Pet : public Creature
         void UpdateArmor() override;
         void UpdateAttackPowerAndDamage(bool ranged = false) override;
         void UpdateDamagePhysical(WeaponAttackType attType) override;
-
-        // World of Warcraft Client Patch 1.6.0 (2005-07-12)
-        // - Pets will now enter passive/follow mode when their masters mount.
-        void SetEnabled(bool on);
-        bool IsEnabled() const { return m_enabled; }
 
         void LearnPetPassives();
         void CastPetAuras(bool current);
@@ -280,8 +275,6 @@ class Pet : public Creature
         float   m_followAngle;
 
     private:
-        bool m_enabled;
-
         void SaveToDB(uint32) override { MANGOS_ASSERT(false); }
         void DeleteFromDB() override { MANGOS_ASSERT(false); }
 };
