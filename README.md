@@ -40,17 +40,11 @@ tested, and only the 1.12.1 client is tested at all. Expect rough edges.
 
 ## House rules
 
-Some world database migrations here change the game on purpose, because this realm is one
-player and a raid of bots. They are not accurate to 1.12, and they apply when you run
-`sql/migrations`:
-
-| Change | Migration |
-|---|---|
-| Head of Onyxia turn-ins are repeatable | `20261224000000_world.sql` |
-| Eternal Quintessence (Douse Rune) has a five minute cooldown, not an hour | `20261224010000_world.sql` |
-| Argent Dawn reputation raised: kills, repeatable turn-ins, Scourgestones and Valor Tokens | `20261011120000`, `20261011130000`, `20261119030000`, `20261205084019` |
-| General Drakkisath has a frontal Flame Breath | `20261127201100_world.sql` |
-| Moderators can spawn and control party bots | `20261001024500_world.sql` |
+Some database changes depart from 1.12 on purpose, because this realm is one player and a raid of
+bots: a repeatable Head of Onyxia turn-in, a five minute Eternal Quintessence, raised Argent Dawn
+reputation, a breath for General Drakkisath, and party bot commands for Moderator accounts.
+They live in `sql/house-rules/`, are **not** applied by `sql/migrations`, and are opt-in one by
+one. `sql/house-rules/README.md` lists each with what it changes.
 
 Most config options the fork adds are off by default: `CombatEventLog.*`, `Harness.Enable`,
 `Rest.AlwaysFull` and the auction house market (`AHBot.Market.*`). Two are on, and differ from

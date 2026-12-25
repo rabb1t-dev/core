@@ -97,8 +97,8 @@ the session killed, and the traps that each cost a run.
 - Comments in the bot code say *why*, usually with the fight or bug that made a rule necessary.
   Keep doing that: the next person to touch a rule needs to know what breaks if it goes.
 - Database changes go in `sql/migrations/` as a new file, named and wrapped like the others.
-  Anything that deliberately departs from 1.12 is a house rule: say so in its header comment and
-  add it to the README's list.
+  Anything that deliberately departs from 1.12 is a house rule: it goes in `sql/house-rules/`
+  instead, with a header comment saying so and a line in that folder's README.
 
 ## Sending fixes upstream
 
