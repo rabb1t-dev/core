@@ -57,28 +57,33 @@ They live in `sql/house-rules/`, are **not** applied by `sql/migrations`, and ar
 one. `sql/house-rules/README.md` lists each with what it changes.
 
 Most config options the fork adds are off by default: `CombatEventLog.*`, `Harness.Enable`,
-`Rest.AlwaysFull` and the auction house market (`AHBot.Market.*`). Two are on, and differ from
-VMaNGOS:
+`Rest.AlwaysFull` and the auction house market (`AHBot.Market.*`). Three differ from VMaNGOS:
 
 - `PlayerSave.ProgressDelay` saves character progress (quests, experience) within 30 seconds rather
   than at the next 15 minute save.
 - `PartyBot.AutoRevive` brings dead bots back after `PartyBot.DeathRecoveryTimeout`.
+- `Death.Ghost.RunSpeed.World` is 5.0, not 1.0, so a ghost runs back to its corpse five times as
+  fast.
+
+One you must change: **set `PlayerBot.AllowSaving = 1`** if you use the raid guild. It ships at 0,
+as in VMaNGOS, and at 0 a bot's loot, levels and gear are thrown away when it logs out.
 
 See `src/mangosd/mangosd.conf.dist.in` for all of them.
 
 ## Getting started
 
-Building and installing work exactly as in VMaNGOS, so follow the
+**Read the [user guide](docs/guide/README.md).** It covers installing, every command, the client
+addons, a raid night from start to finish, and the tools for reading a fight.
+
+In short: building and installing work exactly as in VMaNGOS, so follow the
 [VMaNGOS wiki](https://github.com/vmangos/wiki). Start from the VMaNGOS database dump, then apply
-everything in `sql/migrations`, which includes this fork's migrations. There are no prebuilt
-releases of this fork.
+everything in `sql/migrations`, which includes this fork's migrations, and set
+`PlayerBot.AllowSaving = 1`. There are no prebuilt releases of this fork.
 
-Then, in game, on a GM account:
-
-- `docs/partybot-cheatsheet.md`: spawning and commanding party bots.
-- `docs/persistent-bot-raid-guild.md`: the raid guild, its roster, loot and gear.
-- `docs/bot-raid-encounter-awareness.md`: how the bots understand encounters, and what is left.
-- `docs/bot-update-loop.md`: how a bot decides what to do each tick, for anyone changing it.
+For anyone changing the bots, the design documents are
+[the bot update loop](docs/bot-update-loop.md),
+[encounter awareness](docs/bot-raid-encounter-awareness.md) and
+[the raid guild design](docs/persistent-bot-raid-guild.md).
 
 ## Relationship to VMaNGOS
 

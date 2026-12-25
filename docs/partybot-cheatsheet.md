@@ -1,7 +1,8 @@
 # `.partybot` cheat sheet
 
-Commands for the PlayerBot party companions on this vmangos server. All of them require
-`SEC_ADMINISTRATOR` and are typed into chat like any other GM command.
+Commands for the party bots. All of them require `SEC_ADMINISTRATOR` and are typed into chat like
+any other GM command. The long form, with what the bots do on their own, is
+[the party bots guide](guide/party-bots.md).
 
 ## The targeting rule that governs almost everything
 
@@ -37,6 +38,8 @@ Role decides three separate things, and only two of them work at every level:
 | `.partybot clone` | Spawns a bot copying the selected player's race and class |
 | `.partybot load <name>` | Loads an existing character from the database as a bot |
 | `.partybot remove` | Removes the selected bot |
+| `.partybot removeall` | Removes every party bot in your group |
+| `.partybot wipe` | Kills every living bot in your group on the spot |
 
 Classes: `warrior`, `paladin` (Alliance only), `hunter`, `rogue`, `priest`, `shaman`
 (Horde only), `mage`, `warlock`, `druid`.
@@ -77,14 +80,17 @@ Changing role rebuilds the bot's spell data, so it takes effect immediately.
 | Command | What it does |
 | --- | --- |
 | `.partybot attackstart` | All bots attack your selected target |
-| `.partybot attackstop` | All bots break off and stop attacking |
-| `.partybot pull [ms]` | **Tanks** attack your target; **DPS** are paused so they don't follow in |
+| `.partybot attackstop` | Bots attacking your selected target stop, and their pets with them |
+| `.partybot pull [bot]` | One bot pulls your target back to you; the rest hold until it arrives |
+| `.partybot setpuller [bot\|none]` | Sets the bot that does every pull from now on |
+| `.partybot hold` | Every bot holds where it stands |
+| `.partybot release` | Ends a hold and any pull in progress |
 | `.partybot aoe` | Bots use area damage centred on your selected target |
 | `.partybot caststart` | Allows spellcasting again |
 | `.partybot caststop` | Forbids spellcasting and interrupts anything in progress |
 
-`pull` is the command for controlled pulls: it sends only the tanks and holds the damage
-dealers back for the duration, defaulting to 10 seconds.
+`pull` is the command for controlled pulls: the puller (named, set with `setpuller`, or chosen from
+the tanks) brings the mob to you while everyone else holds.
 
 ## Target marks
 
@@ -126,8 +132,8 @@ the practical way:
 | --- | --- |
 | `.partybot cometome` | Bots move to your position |
 | `.partybot usegobject` | Bots interact with your selected game object (in range only) |
-| `.partybot pause [ms] [all]` | Freezes bots in place; defaults to 5 minutes |
-| `.partybot unpause [all]` | Resumes them |
+| `.partybot pause [ms] [all]` | Freezes the selected bot, or every bot with `all`; defaults to 5 minutes |
+| `.partybot unpause [all]` | Resumes the selected bot, or every bot with `all` |
 | `.partybot unequip <item link>` | Destroys an item on the selected bot |
 
 `unequip` takes an item link or ID and destroys the item outright rather than moving it to
@@ -135,7 +141,7 @@ a bag, which is how you get a bot to stop using a piece of gear you don't want i
 
 ## Durations are milliseconds, not seconds
 
-`pull` and `pause` both take their argument in **milliseconds**, while the confirmation
+`pause` takes its argument in **milliseconds**, while the confirmation
 message they print divides by 1000 and calls the result "seconds". The message is only
 accurate for the defaults:
 
@@ -144,35 +150,30 @@ accurate for the defaults:
   not what was intended.
 - `.partybot pause 30000` → 30 seconds. This is the form to use.
 
-Same applies to `.partybot pull 15000` for a 15 second hold on the damage dealers.
-
 ## Gearing configuration
 
-Bots gear themselves from random items when they spawn. These keys live in
-`mangosd.conf` and are the values currently running on this server:
+Bots gear themselves from random items when they spawn. These keys live in `mangosd.conf`; the
+value shown is what `mangosd.conf.dist.in` ships, and the fallback is what the code uses when the
+key is missing.
 
-| Key | Value | Meaning |
-| --- | --- | --- |
-| `PartyBot.AutoEquip` | `1` | Gear bots automatically on spawn |
-| `PartyBot.RandomGearLevelDifference` | `10` | How far *below* the bot's level items may be |
-| `PartyBot.RandomGearMaxLevelAbove` | `0` | How far *above* the bot's level items may be |
-| `PartyBot.RandomGearUncommonChance` | `25` | Base chance of a green item, in percent |
-| `PartyBot.RandomGearGreenRampStartLevel` | `15` | Below this level, greens stay at the base chance |
-| `PartyBot.RandomGearGreenRampEndLevel` | `20` | By this level, gear is effectively all green |
-| `PartyBot.RandomGearRareRampStartLevel` | `35` | Blues begin appearing at this level |
-| `PartyBot.RandomGearRareMaxChance` | `20` | Blue chance at max level, in percent |
+| Key | Shipped | Fallback | Meaning |
+| --- | --- | --- | --- |
+| `PartyBot.AutoEquip` | `1` | `1` | Gear bots automatically on spawn |
+| `PartyBot.RandomGearLevelDifference` | `10` | `5` | How far *below* the bot's level items may be |
+| `PartyBot.RandomGearRareRampStartLevel` | not listed | `35` | Blues begin appearing at this level |
+| `PartyBot.RandomGearRareMaxChance` | not listed | `20` | Blue chance at max level, in percent |
 
-The two ramps make bot gear track character progression: mostly white with a few greens
-in the teens, green by 20, and a minority of blues creeping in from the mid thirties.
-Epics and greys are excluded entirely while levelling. If no item exists at the quality
-rolled for a slot, the selection falls back down a quality band rather than leaving the
-slot empty.
+Epics and greys are excluded while levelling. If no item exists at the quality rolled for a slot,
+the selection falls back down a quality band rather than leaving the slot empty.
 
-Other relevant keys:
+Other keys:
 
-| Key | Value | Meaning |
-| --- | --- | --- |
-| `PartyBot.MaxBots` | `0` | Cap on simultaneous party bots; `0` is unlimited |
-| `PartyBot.SkipChecks` | `0` | Bypass the level/party requirement checks on `add` |
-| `PartyBot.AutoRevive` | `0` | Whether bots resurrect themselves after dying |
-| `PartyBot.DeathRecoveryTimeout` | `60` | Seconds before a dead bot gives up recovering |
+| Key | Shipped | Fallback | Meaning |
+| --- | --- | --- | --- |
+| `PartyBot.MaxBots` | `0` | `0` | Cap on simultaneous party bots; `0` is unlimited |
+| `PartyBot.SkipChecks` | `0` | `0` | Bypass the level and party checks on `add` |
+| `PartyBot.AutoRevive` | `1` | `0` | Whether dead bots come back on their own |
+| `PartyBot.DeathRecoveryTimeout` | `60` | `60` | Seconds a dead bot waits for a resurrection before releasing, then as a ghost before the spirit healer |
+| `PartyBot.LootCorpsesWithPlayers` | `0` | `0` | Bots empty corpses even with a real player in the group (bot-only groups always do) |
+| `PartyBot.CombatLog` | `0` | `0` | Writes the `[BotCombat]` decision lines to the server log |
+| `PlayerBot.AllowSaving` | `0` | `0` | **Set to 1 for the raid guild**: at 0 bots never save |

@@ -1,0 +1,371 @@
+# Installing and configuring the fork
+
+This guide takes you from an empty machine to a running server with a GM account that can command
+bots. Most of it is plain VMaNGOS: the fork builds, installs and runs exactly the way VMaNGOS does,
+and adds database migrations and config options on top. Where a step is the same as VMaNGOS, this
+guide points you at the VMaNGOS wiki rather than repeating it.
+
+- [1. Build and install](#1-build-and-install)
+- [2. Create the databases](#2-create-the-databases)
+- [3. Apply the migrations](#3-apply-the-migrations)
+- [4. Optional: house rules](#4-optional-house-rules)
+- [5. Configure mangosd](#5-configure-mangosd)
+- [6. GM accounts and the levels bot commands need](#6-gm-accounts-and-the-levels-bot-commands-need)
+- [7. First login](#7-first-login)
+- [8. Creating the raid guild](#8-creating-the-raid-guild)
+- [9. Running on a small machine (Raspberry Pi)](#9-running-on-a-small-machine-raspberry-pi)
+- [10. Troubleshooting start-up](#10-troubleshooting-start-up)
+
+## 1. Build and install
+
+Follow the [VMaNGOS wiki](https://github.com/vmangos/wiki) for your platform: dependencies, CMake
+options, compiling, extracting client data (maps, vmaps, mmaps, DBCs) from a 1.12.1 client, and
+installing `mangosd` and `realmd`. Clone this repository instead of `vmangos/core`; nothing else
+changes. There are no prebuilt releases of this fork.
+
+Two things about the build matter more here than on stock VMaNGOS:
+
+- **Extract mmaps.** The bots path with the navigation mesh. Keep `mmap.enabled = 1` (the default)
+  and make sure the extracted `mmaps` directory is where `DataDir` points.
+- **Re-run CMake after pulling new migrations.** The list of migrations the server requires is
+  generated at CMake configure time (see [the next section](#3-apply-the-migrations)). A plain
+  `make` after a pull that only added `.sql` files may not pick them up until CMake runs again.
+  Running `cmake` again in your build directory is safe and cheap.
+
+## 2. Create the databases
+
+Set up the four databases (world, characters, logon/realmd and logs) exactly as the VMaNGOS wiki
+describes: import the world database dump the wiki points you to, and create the other three from
+`sql/characters.sql`, `sql/logon.sql` and `sql/logs.sql` in this repository.
+
+Then add a realm row and accounts as in the wiki.
+
+## 3. Apply the migrations
+
+Everything after the dump comes from `sql/migrations/`. That folder holds every VMaNGOS migration
+**plus this fork's own** (33 at the time of writing: the raid guild roster and its talent builds and
+stat weights, the auction house market tables, the Molten Core and Onyxia corrections, several
+dungeon fixes, and a few others). You apply them all the same way, in filename order.
+
+### The migration format
+
+Each migration is an ordinary SQL file named
+
+```
+YYYYmmddHHMMSS_<database>.sql
+```
+
+where `<database>` is `world`, `characters`, `logon` or `logs` (`sql/migrations/README`). The
+timestamp is the migration's id. Every migration records itself in the `migrations` table of its
+database. There are two shapes in the folder:
+
+- **Wrapped** (the VMaNGOS template, made by `sql/make_migration.py`): the body sits in a stored
+  procedure that first checks whether the id is already in `migrations`, so running the file twice
+  does nothing the second time.
+- **Plain**: the first line is `INSERT INTO \`migrations\` VALUES ('<id>');` followed by the
+  changes. Most of the fork's later migrations are plain. Running one twice fails on that first
+  `INSERT` with a duplicate key error, which is harmless in itself but stops the `mysql` client at
+  that point.
+
+So: **apply each migration once, in filename order, to the database its name says.**
+
+### How to apply them
+
+The VMaNGOS way is the merge script, which concatenates every migration for each database into one
+file in sorted order:
+
+```bash
+cd sql/migrations
+./merge.sh                      # writes characters_db_updates.sql, logon_db_updates.sql,
+                                # logs_db_updates.sql and world_db_updates.sql here
+mysql -u <user> -p <world database>      < world_db_updates.sql
+mysql -u <user> -p <characters database> < characters_db_updates.sql
+mysql -u <user> -p <logon database>      < logon_db_updates.sql
+mysql -u <user> -p <logs database>       < logs_db_updates.sql
+```
+
+(`merge.bat` does the same on Windows.) That is right for a fresh database straight from the dump.
+
+For an **existing** database, apply only what is missing, one file at a time:
+
+```bash
+mysql -u <user> -p <world database> < sql/migrations/20261224020000_world.sql
+```
+
+The easiest way to find out what is missing is to start the server and read its complaint (below).
+
+### The server refuses to start with a migration missing
+
+At start-up `mangosd` checks every database against the list of migrations compiled into it, and
+`realmd` checks the logon database the same way. The list is generated by
+`cmake/generators/migrations_list.h.cmake`: it globs `sql/migrations/*.sql`, sorts the ids by the
+database in the file name, and writes `src/shared/migrations_list.h`. At run time
+`Database::CheckRequiredMigrations` (`src/shared/Database/Database.cpp`) compares that list with the
+`migrations` table:
+
+- **A migration in the list but not in the table** is fatal. You get
+
+  ```
+  Database `<name>` is missing the following migrations:
+          20261224020000
+  ```
+
+  on the console and in `DBErrors.log`, and `mangosd` exits without starting the world.
+- **A migration in the table but not in the list** is only a warning:
+  `WARNING! Database `<name>` has the following extra migrations:`. You will see this for every
+  house rule you apply (next section), and it is expected.
+
+This is a safety net. A server whose database lags behind its code would otherwise run with, for
+example, no `raidguild_member` table and fail in confusing ways later.
+
+## 4. Optional: house rules
+
+`sql/house-rules/` holds world database changes that depart from 1.12 on purpose, because this
+realm is one player and a raid of bots. They are **not** in `sql/migrations` and nothing applies
+them for you. Read `sql/house-rules/README.md`, pick the ones you want, and apply each by hand in
+filename order:
+
+```bash
+mysql -u <user> -p <world database> < sql/house-rules/20261001024500_world.sql
+```
+
+| File | What it changes |
+|---|---|
+| `20261001024500_world.sql` | Lets **Moderator** (level 1) accounts use every `.partybot` command, instead of Administrator only |
+| `20261011120000_world.sql` | Argent Dawn reputation from kills that gave +5 gives +15 |
+| `20261011130000_world.sql` | Argent Dawn reputation from repeatable turn-ins doubled |
+| `20261119030000_world.sql` | Scourgestone turn-ins tripled |
+| `20261127201100_world.sql` | General Drakkisath gains a frontal Flame Breath |
+| `20261205084019_world.sql` | Argent Dawn Valor Token gives 75 reputation instead of 25 |
+| `20261224000000_world.sql` | Head of Onyxia turn-ins are repeatable |
+| `20261224010000_world.sql` | Eternal Quintessence on a five minute cooldown instead of one hour |
+
+Each records itself in `migrations`, so the server logs it under "extra migrations" at start-up.
+The command-security change (the first file) can be applied to a running server and picked up with
+`.reload command`. For the others, restart the server after applying them.
+
+## 5. Configure mangosd
+
+Copy `mangosd.conf.dist` to `mangosd.conf` as the wiki describes, then go through the options below.
+Everything not listed here behaves as in VMaNGOS.
+
+### Settings you need for the bots to work as intended
+
+These are VMaNGOS options, but the fork depends on them:
+
+| Option | Set to | Why |
+|---|---|---|
+| `PlayerBot.AllowSaving` | `1` | **Required for a persistent raid guild.** Raid guild members are real characters loaded through the normal login path, and with this at `0` (the shipped value) a bot session's character is marked save-disabled at login (`src/game/Handlers/CharacterHandler.cpp`). Your bots would loot, level and gear up, and lose all of it at logout. Temporary bots from `.partybot add` never save whatever this says. |
+| `mmap.enabled` | `1` (default) | Bot movement uses the navigation mesh. |
+| `SOAP.Enabled` | `1` | Only if you use the admin panel, the test harness or `market_prices.py`'s automatic reload. Keep `SOAP.IP = 127.0.0.1`. |
+
+### Options the fork adds or changes
+
+Defaults are as shipped in `src/mangosd/mangosd.conf.dist.in`. Where the server's built-in fallback
+(what you get if the line is missing from your `mangosd.conf`) is different, that is noted.
+
+#### Saving and rest
+
+| Option | Default | What it does | Advice |
+|---|---|---|---|
+| `PlayerSave.ProgressDelay` | `30000` (ms) | After progress that would hurt to lose (a quest objective, a turn-in, a level) the character is saved within this long, instead of at the next `PlayerSave.Interval` save (15 minutes). It only brings the next save forward, so a burst of progress costs one save. `0` turns it off. | Leave it on. On by default, which differs from VMaNGOS. |
+| `Rest.AlwaysFull` | `0` | Pins every player's rest bonus at its maximum, so kill experience is always doubled and the bonus never drains. Characters at max level are unaffected. | A convenience for a one-player realm. Can be flipped at run time with `.server set restedxp on\|off\|toggle` (Administrator); that lasts until the next restart. |
+
+#### Party bots
+
+| Option | Default | What it does | Advice |
+|---|---|---|---|
+| `PartyBot.AutoRevive` | `1` (built-in fallback `0`) | Lets a dead party bot resurrect itself where it fell once the fight is over and no healer is left to do it. Off, death costs something: bots release and recover the way a player does. A full wipe is recovered by release either way. | On is the forgiving choice. Turn it off if you want corpse runs to matter. |
+| `PartyBot.DeathRecoveryTimeout` | `60` (seconds) | How long a dead bot waits on its corpse for a resurrection before releasing, and then how long it spends as a ghost before the spirit healer revives it (with durability loss and resurrection sickness). `0` waits indefinitely at both stages. | Leave it. It exists to break deadlocks, such as a surviving healer with no mana. |
+| `PartyBot.CombatLog` | `0` | Writes `[BotCombat]` lines to `Server.log`: a tick line per bot per second describing what it saw and chose, a cast line for every ability attempted (with the failure code if it failed), and per-fight lines such as `fightsum`. These feed `bot_log` in the [combat database](tools.md#bot-decisions-bot_log). The config comment says tanks and healers; the code logs every bot with a role. | Off on a realm you just play. Turn it on for the fights you want to diagnose with `.server set botcombatlog on` (Administrator), and off again after. |
+| `PartyBot.LootCorpsesWithPlayers` | `0` | Whether bots empty corpses (items and gold) after a fight when a real player is in the group. Bot-only groups always loot. With `0`, every corpse is left to you; rolls for items at or above the loot threshold still run when you open the corpse. | Leave at `0` unless you want the bots to tidy up. |
+| `PartyBot.RandomGearRareRampStartLevel` | `35` (not in the conf file) | Below this level, randomly geared bots never get rare (blue) items. | Read by the server but missing from `mangosd.conf.dist`; add the line yourself to change it. Only matters with `PartyBot.AutoEquip = 1`. |
+| `PartyBot.RandomGearRareMaxChance` | `20` (percent, 0-100; not in the conf file) | At or above that level, the chance per armour slot that a random bot may take a blue. Weapons take the blue outright. | As above. |
+
+#### Death
+
+| Option | Default | What it does |
+|---|---|---|
+| `Death.Ghost.RunSpeed.World` | `5.0` in this tree (VMaNGOS ships `1.0`) | Ghost speed outside battlegrounds as a multiple of normal run speed. In this fork the value *replaces* the ghost aura's own bonus rather than multiplying it, so every race's ghost runs at the same pace; `1.0` keeps the unmodified game. 5.0 was chosen because 3.0 was still a long corpse run back to the instance. Range 0.1 to 10. |
+
+#### Test harness
+
+| Option | Default | What it does | Advice |
+|---|---|---|---|
+| `Harness.Enable` | `0` | Enables the `.harness` commands, which let the console and SOAP run chat commands in the session of a logged-in character, so a script can play without a game client. | **Leave it off** outside development. It lets anyone who can reach the console act as any character. See [the harness](tools.md#the-test-harness-for-developers). |
+
+#### Combat event log
+
+Read again on `.reload config`, so you can turn it on and off without a restart. See
+[tools.md](tools.md#the-combat-event-log) for what to do with the file.
+
+| Option | Default | What it does |
+|---|---|---|
+| `CombatEventLog.Enable` | `0` | Writes every cast, damage, heal, aura change, death and creature combat start/end in the chosen maps to a tab-separated file, from a background thread. Disabled, it costs one atomic load per hook. |
+| `CombatEventLog.Path` | `""` | File to append to. Empty means `CombatEvents.tsv` in `LogsDir`. Rotated files get `.1`, `.2`, ... |
+| `CombatEventLog.Maps` | `""` | `""` every dungeon and raid; `"all"` every map including the open world; `"409,249"` only those map ids (add `instances` to keep the dungeon default as well); `"-489"` excludes a map. |
+| `CombatEventLog.MaxSizeMB` | `128` | Size at which the file rotates. `0` never rotates. |
+| `CombatEventLog.Keep` | `4` | Rotated files kept beside the live one; the oldest is deleted. |
+
+The defaults (at most five files of 128 MB) suit a small disk. The default filter records instance
+maps only, so a fight on a continent map (for example the parts of Dire Maul that sit in Feralas,
+map 1) is not recorded unless you use `"all"`.
+
+#### Simulated auction house market
+
+All of these do nothing unless `AHBot.Market.Enable = 1` **and** the `auction_market_price` table
+has been filled by `contrib/auctionhouse/market_prices.py` (the migration creates it empty). The
+market is independent of `AHBot.Enable`. How it behaves is described in
+[tools.md](tools.md#the-simulated-auction-house-market).
+
+| Option | Default | What it does |
+|---|---|---|
+| `AHBot.Market.Enable` | `0` | Turns the market on. |
+| `AHBot.Market.Houses` | `"55 29 120"` | Faction template ids of the houses to run: 55 Alliance, 29 Horde, 120 neutral. With cross-faction auctions they are one house and it runs once. |
+| `AHBot.Market.ListingsPerHouse` | `2500` | Listings the simulated sellers keep in a faction house, drawn at random by how much each item sells. The neutral house gets `NeutralShare` of that. |
+| `AHBot.Market.StapleListings` | `2` | Listings kept up of each vanilla staple (materials and consumables every 1.12 house had) in each faction house, on top of the random draw, even when the house is full. |
+| `AHBot.Market.MaxNewPerTick` | `150` | Most new seller listings per house per minute, so a fresh start fills over a while. |
+| `AHBot.Market.MaxPerItem` | `12` | Most seller listings of one item in one house. |
+| `AHBot.Market.DemandScale` | `1.0` | Buyers as a share of one live realm's. `0.25` is a quiet realm. |
+| `AHBot.Market.SellerSpread` | `0.12` | How far seller prices scatter around the market price (log-normal sigma). |
+| `AHBot.Market.BuyerSpread` | `0.25` | How far what buyers will pay scatters around the market price. Larger lets overpriced listings sell now and then. |
+| `AHBot.Market.NeutralShare` | `0.1` | The neutral house's weight against 1 for each faction house, for buyers and listings. |
+| `AHBot.Market.Pressure` | `0.08` | How hard a day's worth of demand or extra supply moves an item's price (log units). |
+| `AHBot.Market.RevertDays` | `4` | Time constant, in days, for a price to relax back toward its reference. |
+| `AHBot.Market.MaxSwing` | `0.4` | Furthest a price strays from its reference either way: 0.4 means between 1/1.4 and 1.4 times. |
+| `AHBot.Market.UndercutChance` | `0.6` | How often a simulated seller undercuts the cheapest listing rather than pricing at the going rate, when that listing is near it. |
+
+### What about `RaidGuild.*` or `DurabilityLoss.*`?
+
+There are no `RaidGuild.*` config options: the raid guild is configured by its commands and its
+database tables. `DurabilityLoss.Enable` and `DurabilityLossChance.*` are ordinary VMaNGOS options
+that this fork does not change.
+
+## 6. GM accounts and the levels bot commands need
+
+Account levels in VMaNGOS (`src/shared/Common.h`):
+
+| Level | Name |
+|---|---|
+| 0 | Player |
+| 1 | Moderator |
+| 2 | Ticket master |
+| 3 | Game master |
+| 4 | Basic admin |
+| 5 | Developer |
+| 6 | Administrator |
+| 7 | Console (cannot be given to an account) |
+
+What the fork's commands need, as compiled (`src/game/Chat/Chat.cpp`):
+
+| Commands | Level | Notes |
+|---|---|---|
+| `.partybot ...` (all subcommands) | 6 Administrator | 1 Moderator with the house rule `20261001024500_world.sql` |
+| `.raidguild ...` (all subcommands, including `.raidguild build ...`) | 6 Administrator | No house rule lowers it |
+| `.harness ...` | 6 Administrator | Also needs `Harness.Enable = 1` |
+| `.server set restedxp`, `.server set botcombatlog` | 6 Administrator | |
+| `.ahbot update`, `.ahbot reload` | 6 Administrator | `update` also prints the market summary |
+| `.reload config`, `.reload command` | 6 Administrator | |
+
+The client addons (`contrib/addons/`, see [addons.md](addons.md)) send `.raidguild` and
+`.partybot` commands for you, so **the account you play on needs level 6** for them to work, or
+level 1 for the `.partybot` parts only if you applied the house rule.
+
+You can lower any command further yourself through the world database's `command` table, which is
+the mechanism the house rule uses; read its header comment first, because naming a parent command
+does not cover its subcommands.
+
+To make an account an Administrator, from the `mangosd` console:
+
+```
+account create <name> <password>
+account set gmlevel <name> 6
+```
+
+Both are console-only commands (level 7); an in-game GM cannot raise an account to its own level or
+above.
+
+## 7. First login
+
+1. Point your 1.12.1 client's `realmlist.wtf` at your `realmd` as in the VMaNGOS wiki. If you use a
+   non-default port, use an IP address rather than a host name: the 1.12 client ignores a `:port`
+   after a host name.
+2. Log in with your GM account and create a character.
+3. Check that commands work: `.server info` should answer, and `.raidguild list` should answer
+   rather than say the command does not exist or that you lack permission.
+4. Optionally install the client addons ([addons.md](addons.md)).
+5. For temporary bots, [party-bots.md](party-bots.md) and `docs/partybot-cheatsheet.md` cover `.partybot add`, roles, pulling and
+   marks. Try a five-man with temporary bots before building a raid guild.
+
+## 8. Creating the raid guild
+
+The raid guild is a roster of saved bot characters that you summon into a raid, which keep what
+they loot. [raid-guild.md](raid-guild.md) is the full guide. In outline:
+
+1. Make sure `PlayerBot.AllowSaving = 1` ([section 5](#settings-you-need-for-the-bots-to-work-as-intended)).
+2. Author the roster: `.raidguild add <name> <race> <class> [gender] [role] [subgroup] [spec]`, once
+   per member. This writes a roster row and creates no character. The GuildManager addon does the
+   same from a window.
+3. Create the characters: `.raidguild provision [name]`. Safe to run again; it adopts a character
+   that already has the name.
+4. Put them in a guild: `.raidguild guild <name> [founder]`. Also safe to re-run after the roster
+   grows.
+5. Bring them in: `.raidguild summon <leader> [name...]`, and send them home with
+   `.raidguild dismiss [name...]`. `.raidguild status` shows who is in the world and in which
+   subgroup.
+
+The design notes behind all of this are in `docs/persistent-bot-raid-guild.md`.
+
+## 9. Running on a small machine (Raspberry Pi)
+
+The fork is developed and played on one Raspberry Pi 5 (four aarch64 cores, 16 GB of memory), and
+that machine has carried a full 40-player raid of bots through Molten Core and Onyxia's Lair. What
+is known from running it there:
+
+**Disk**
+
+- Put the server, its logs and the combat database on an SSD or NVMe drive, not the SD card the Pi
+  boots from. The combat event log and its SQLite database are write-heavy.
+- The combat event log's defaults (`MaxSizeMB = 128`, `Keep = 4`) cap the raw files at about
+  640 MB. With more room, larger values keep more history: about 1 GB per file and 20 files is
+  roughly 20 GB, or about 400 hours of raid combat.
+- The combat database lives in `~/combatlog/` by default (the `CDB` environment variable moves
+  it). Make that directory a symlink onto the fast drive if your home is on the SD card.
+- The world database is about 165 MB.
+
+**Building**
+
+- Build with one core fewer than you have (`make -j3` on a Pi 5) if the server is running, so the
+  world keeps a core.
+- Use ccache, and set `sloppiness = pch_defines,time_macros` in its config. The build uses
+  precompiled headers, and without that setting ccache refuses to cache almost everything.
+- `src/game/Objects/Player.cpp` is one very large translation unit, so a change to it is slow
+  however many cores you give `make`.
+- Changes to widely included headers (`src/shared/Log.h`, `src/game/SharedDefines.h`,
+  `src/game/Objects/Unit.h`, `src/game/World.h`), and adding a source file to a `CMakeLists.txt`,
+  rebuild nearly everything. On a Pi that takes a long time (not re-measured; plan on it taking
+  well over half an hour), while a change to one or two `.cpp` files builds in about a minute.
+
+**Running**
+
+- A warm start reaches `World initialized.` in under ten seconds; a cold one, with the maps and
+  mmaps not yet in the page cache, takes closer to a minute.
+- Run `mangosd` under systemd (or another supervisor) and restart it only through that. If you
+  kill it by hand while the unit has `Restart=on-failure`, the supervisor starts a second copy and
+  the two race for the ports. SOAP binds once and never retries, so the survivor can run with no
+  SOAP port at all. After a restart, check that something is listening on the SOAP port before
+  using any tool that needs it.
+- To deploy a new binary: stop the service, copy the binary, start it. Copying over a running
+  binary fails with `Text file busy`, and a restart then brings the old one back.
+
+## 10. Troubleshooting start-up
+
+| Symptom | Cause |
+|---|---|
+| `Database ... is missing the following migrations:` and mangosd exits | Apply the listed files from `sql/migrations` ([section 3](#3-apply-the-migrations)). |
+| `WARNING! Database ... has the following extra migrations:` | Normal after house rules. Otherwise your database is ahead of your build: rebuild after re-running CMake. |
+| A migration you just pulled is not reported missing, or a freshly applied one is reported extra | The compiled list is stale. Re-run CMake and rebuild. |
+| `ERROR: MaNGOSsoap: Couldn't bind to 127.0.0.1:7878` | Another `mangosd` still holds the port; see the Pi notes above about restarts. |
+| Bots lose their gear and levels after logging out | `PlayerBot.AllowSaving` is `0`. |
+| `.raidguild` or `.partybot` says you lack permission | Your account level is below what [section 6](#6-gm-accounts-and-the-levels-bot-commands-need) lists. |
+| `Harness: disabled` | `Harness.Enable = 0`, which is the right setting unless you are running the test harness. |
