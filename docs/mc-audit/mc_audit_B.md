@@ -5,8 +5,8 @@ Research only. No repo file, service or database row was changed.
 ## Sources used
 
 - Local scripts: `src/scripts/eastern_kingdoms/burning_steppes/molten_core/boss_baron_geddon.cpp`, `boss_shazzrah.cpp`, `boss_sulfuron_harbinger.cpp`, `boss_golemagg.cpp`. Engine code: `src/game/Spells/SpellEffects.cpp`, `src/game/Spells/Spell.cpp`, `src/game/Spells/SpellAuras.cpp`, `src/game/Objects/Creature.cpp` (`TryToCast`, `LoadDefaultAuras`) and `src/game/ScriptMgr.cpp`.
-- World DB on vmangos-host: `creature_template`, `creature_spells` (116620), `creature_groups`, `creature_addon`, `spell_script_target`, `spell_template` (highest build <= 5875), `broadcast_text`. `creature_ai_events` has no rows for any of these six entries. `spell_cone`, `spell_threat` and `spell_disabled` have no rows for any spell involved.
-- DBC index values were decoded from `/home/rabb1t/server/data/5875/dbc/*.dbc` on the Pi, which are the files the server itself loads:
+- World DB on the development server: `creature_template`, `creature_spells` (116620), `creature_groups`, `creature_addon`, `spell_script_target`, `spell_template` (highest build <= 5875), `broadcast_text`. `creature_ai_events` has no rows for any of these six entries. `spell_cone`, `spell_threat` and `spell_disabled` have no rows for any spell involved.
+- DBC index values were decoded from `~/server/data/5875/dbc/*.dbc` on the Pi, which are the files the server itself loads:
   - Cast time: 1=0 ms, 3=500 ms, 5=2000 ms.
   - Radius: 9=20 yd, 10=30 yd, 11=45 yd, 12=100 yd, 13=10 yd, 19=18 yd.
   - Duration: 1=10 s, 5=300 s, 9=30 s, 21=infinite, 29=12 s, 31=8 s, 39=2 s, 85=18 s, 86=21 s.

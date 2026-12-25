@@ -54,7 +54,7 @@ STAGING = (-600.0, -2515.0, 92.0, 1)
 # fight lasts long enough for a stall to be a stall rather than a gap between pulls.
 PUNCHING_BAG = 11080
 
-DEFAULT_LOG = "/srv/vmangos/server/logs/Server.log"
+DEFAULT_LOG = os.environ.get("VMANGOS_SERVER_LOG", os.path.expanduser("~/server/logs/Server.log"))
 
 # Asked for by class so the group contains the two the school check needs. A mage and a warlock
 # also happen to be the two casters whose rotations are most rule-driven.

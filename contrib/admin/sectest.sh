@@ -11,6 +11,9 @@ PORT="${VMA_PORT:-8099}"
 # so testing the loopback port directly fails every authenticated check in a way that
 # looks like a broken panel rather than a mis-aimed test.
 BASE="${VMA_BASE:-http://127.0.0.1:$PORT}"
+# Game account the account actions are aimed at. The checks only unban it, and a ban the panel
+# must refuse, so any existing account will do.
+TARGET="${VMA_TEST_ACCOUNT:?set VMA_TEST_ACCOUNT to an existing game account name}"
 JAR=$(mktemp); HDR=$(mktemp)
 trap 'rm -f "$JAR" "$HDR" /tmp/sec.body' EXIT
 
@@ -25,7 +28,7 @@ echo "== unauthenticated access =="
 chk "GET / without a session redirects to login" \
     "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/")" "302"
 chk "POST a mutating endpoint without a session is refused (403, not a redirect)" \
-    "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d 'act=delete' -d 'username=RABB1T' "$BASE/accounts/action")" "403"
+    "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d 'act=delete' -d "username=$TARGET" "$BASE/accounts/action")" "403"
 chk "GET /config without a session redirects" \
     "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/config/mangosd")" "302"
 
@@ -57,22 +60,22 @@ chk "zero inline on*= handlers across all pages" "$INLINE" "0"
 echo "== CSRF =="
 req "$BASE/accounts" >/dev/null; T=$(tok)
 chk "POST with no CSRF token is rejected" \
-    "$(req -X POST -d 'act=unban' -d 'username=RABB1T' "$BASE/accounts/action")" "400"
+    "$(req -X POST -d 'act=unban' -d "username=$TARGET" "$BASE/accounts/action")" "400"
 chk "POST with a wrong CSRF token is rejected" \
-    "$(req -X POST -d 'act=unban' -d 'username=RABB1T' -d 'csrf=bogus-token-value' "$BASE/accounts/action")" "400"
+    "$(req -X POST -d 'act=unban' -d "username=$TARGET" -d 'csrf=bogus-token-value' "$BASE/accounts/action")" "400"
 req "$BASE/accounts" >/dev/null; T=$(tok)
 chk "POST with the correct CSRF token is accepted" \
-    "$(req -X POST -d 'act=unban' -d 'username=RABB1T' -d "csrf=$T" "$BASE/accounts/action")" "302"
+    "$(req -X POST -d 'act=unban' -d "username=$TARGET" -d "csrf=$T" "$BASE/accounts/action")" "302"
 
 echo "== open redirect =="
 req "$BASE/login" >/dev/null
 LOC=$(curl -s -o /dev/null -D - -b "$JAR" -c "$JAR" "$BASE/login?next=https://evil.example.com" | grep -i '^location:' | tr -d '\r')
 req "$BASE/accounts" >/dev/null; T=$(tok)
-L2=$(curl -s -o /dev/null -D - -b "$JAR" -c "$JAR" -X POST -d 'act=unban' -d 'username=RABB1T' -d "csrf=$T" \
+L2=$(curl -s -o /dev/null -D - -b "$JAR" -c "$JAR" -X POST -d 'act=unban' -d "username=$TARGET" -d "csrf=$T" \
      -d 'back=https://evil.example.com/x' "$BASE/accounts/action" | grep -i '^location:' | tr -d '\r')
 echo "$L2" | grep -qi 'evil.example.com' && fail "absolute URL in back= is ignored" "$L2" || pass "absolute URL in back= is ignored"
 req "$BASE/accounts" >/dev/null; T=$(tok)
-L3=$(curl -s -o /dev/null -D - -b "$JAR" -c "$JAR" -X POST -d 'act=unban' -d 'username=RABB1T' -d "csrf=$T" \
+L3=$(curl -s -o /dev/null -D - -b "$JAR" -c "$JAR" -X POST -d 'act=unban' -d "username=$TARGET" -d "csrf=$T" \
      -d 'back=//evil.example.com/x' "$BASE/accounts/action" | grep -i '^location:' | tr -d '\r')
 echo "$L3" | grep -qi 'evil.example.com' && fail "protocol-relative back= is ignored" "$L3" || pass "protocol-relative back= is ignored"
 
@@ -88,7 +91,7 @@ req "$BASE/accounts" >/dev/null
 grep -q "Password must be" /tmp/sec.body && pass "space in password rejected" || fail "space in password rejected" "no error shown"
 
 req "$BASE/accounts" >/dev/null; T=$(tok)
-req -X POST -d 'act=ban' -d 'username=RABB1T' -d 'duration=1; rm -rf /' -d 'reason=x' -d "csrf=$T" "$BASE/accounts/action" >/dev/null
+req -X POST -d 'act=ban' -d "username=$TARGET" -d 'duration=1; rm -rf /' -d 'reason=x' -d "csrf=$T" "$BASE/accounts/action" >/dev/null
 req "$BASE/accounts" >/dev/null
 grep -q "Duration must look like" /tmp/sec.body && pass "malformed ban duration rejected" || fail "malformed ban duration rejected" "no error shown"
 
@@ -112,7 +115,7 @@ for i in $(seq 1 9); do
     curl -s -o /tmp/sec.body -c /tmp/t.jar -b /tmp/t.jar "$BASE/login" >/dev/null
     TT=$(tok)
     LAST=$(curl -s -o /tmp/sec.body -w '%{http_code}' -c /tmp/t.jar -b /tmp/t.jar \
-           -X POST -d "username=rabb1t" -d "password=wrong$i" -d "csrf=$TT" "$BASE/login")
+           -X POST -d "username=$VMA_USER" -d "password=wrong$i" -d "csrf=$TT" "$BASE/login")
 done
 chk "repeated bad passwords eventually throttled (429)" "$LAST" "429"
 rm -f /tmp/t.jar

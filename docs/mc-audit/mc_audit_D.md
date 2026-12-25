@@ -1,8 +1,8 @@
 # Molten Core trash audit D: Giants, Destroyers, Annihilators, Firelords and Lava Spawns, Imps, Lava Elementals, Reavers, Surgers
 
-Research only: no repo file, database row or service was changed. The world DB was queried read-only on vmangos-host.
+Research only: no repo file, database row or service was changed. The world DB was queried read-only on the development server.
 Spell values come from `spell_template` at the highest build <= 5875. That was build 5302 for every spell here, except 19392/19569/19570, which only exist at build 4297.
-Cast times, durations, radii and ranges were decoded from the server's own 1.12.1 DBCs (`/srv/vmangos/server/data/5875/dbc/SpellCastTimes|SpellDuration|SpellRadius|SpellRange.dbc`).
+Cast times, durations, radii and ranges were decoded from the server's own 1.12.1 DBCs (`~/server/data/5875/dbc/SpellCastTimes|SpellDuration|SpellRadius|SpellRange.dbc`).
 
 ## How the server runs these mobs (needed to read the tables)
 

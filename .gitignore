@@ -125,3 +125,14 @@ __pycache__/
 .claude/
 .obsidian/
 docs/.wclogskey
+
+# Local to one installation, not part of the project: agent instructions written around one
+# developer's host, the admin panel's deployment for that host, and one-off log aggregators.
+/AGENTS.md
+/CLAUDE.md
+/.github/copilot-instructions.md
+/contrib/admin/deploy.sh
+/contrib/admin/vmangos-admin.service
+/contrib/admin/nginx-vmangos-admin.conf
+/contrib/admin/admin.env
+/contrib/harness/onyxia_pull_agg*.py

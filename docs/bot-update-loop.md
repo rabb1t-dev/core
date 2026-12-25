@@ -21,7 +21,7 @@ python3 contrib/tools/botloop.py --moves          # every place a bot is moved, 
    `botloop.py`.
 
 If the answer is still ambiguous, add the field that settles it to the `tick` line and rerun,
-rather than reasoning further from what is printed (see the root `AGENTS.md`).
+rather than reasoning further from what is printed (see `CONTRIBUTING.md`).
 
 ## The shape of one tick (`PartyBotAI::UpdateAI`)
 

@@ -14,12 +14,10 @@ those two apart.
 SOAP binds to loopback, so **the driver runs on the server host**, not on the machine you are
 editing from. Over SSH that means the script goes to the box, not the other way round.
 
-The server host is the Raspberry Pi at `ssh rabb1t@192.168.1.10`, and has been since the move off
-the WSL2 desktop. It is the only one: the old box at `ssh vmangos` still has the tree and the
-databases as they were on the day of the move, but its services are disabled and starting them
-would give you a second world with a stale copy of everyone's characters. The Pi's firewall
-refuses to originate connections into the LAN, so a script running there cannot reach back to
-your workstation -- copy files *to* it, never pull from it.
+Where an example runs over SSH, `$VMANGOS_HOST` stands for your server's `user@host`. If that
+host's firewall refuses to originate connections into your LAN (a reasonable setup for a box that
+also faces the internet), a script running there cannot reach back to your workstation -- copy
+files *to* it, never pull from it.
 
 Three things have to be true:
 
@@ -46,15 +44,15 @@ command through `.harness exec`.
 **The world server is managed by systemd. Restart it with systemd and nothing else:**
 
 ```bash
-sudo systemctl restart vmangos-mangosd     # passwordless for rabb1t
+sudo systemctl restart vmangos-mangosd     # passwordless sudo for the server user helps
 ```
 
-In practice, prefer the wrapper `~/bin/vmangos-restart`: it installs the freshly built binary,
+In practice, prefer a small wrapper (ours is `~/bin/vmangos-restart`, not shipped here) that installs the freshly built binary,
 archives the log first, and stops the world in the way that keeps killed mobs dead. See
 "Restarting without throwing away what the session killed" below for why that matters.
 
 The unit is `/etc/systemd/system/vmangos-mangosd.service`. What matters about it is that
-`ExecStart` is `/home/rabb1t/server/bin/mangosd -c /home/rabb1t/server/etc/mangosd.conf`, so a
+`ExecStart` is `~/server/bin/mangosd -c ~/server/etc/mangosd.conf` under the server user's home, so a
 binary copied over that path is what the next start picks up, and that it carries
 `Restart=on-failure` with `RestartSec=10`. There is a matching `vmangos-realmd.service` for the
 login daemon.
@@ -108,7 +106,7 @@ world loop ended was waiting on a reply nobody was left to send, while `Master::
 world thread before the SOAP thread and so blocked on it forever. The queue is now answered as
 the loop ends (`Cancelled N queued command(s) that arrived while the world was stopping.`) and
 the SOAP wait gives up on its own. A hang there now is a *new* bug, so take the stacks rather
-than assuming this one came back. The unit runs as `rabb1t`, so this needs no `sudo`:
+than assuming this one came back. The unit runs as the server user, so this needs no `sudo`:
 
 ```bash
 gdb -p $(systemctl show -p MainPID --value vmangos-mangosd) -batch -ex 'thread apply all bt'
@@ -123,7 +121,7 @@ stating because the obvious shortcut breaks it silently.
 **Use the wrapper, which does this correctly:**
 
 ```bash
-~/bin/vmangos-restart          # on the Pi; runs as rabb1t, calls sudo itself
+~/bin/vmangos-restart          # on the server host; runs as the server user, calls sudo itself
 ```
 
 What preserves the state is that it stops the world with `systemctl stop`, which sends **SIGTERM**

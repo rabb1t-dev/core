@@ -181,7 +181,7 @@ or `boss`:
 
 ```bash
 Q="SELECT spell_name, COUNT(*) n, MIN(t) first FROM ev WHERE fight_name='Magmadar' AND type='cast' AND src_npc=11982 GROUP BY spell ORDER BY n DESC"
-ssh -T rabb1t@192.168.1.10 "~/cdb sql \"$Q\""
+ssh -T "$VMANGOS_HOST" "~/cdb sql \"$Q\""
 python3 contrib/wcl/wcldb.py sql "$Q"
 ```
 
@@ -192,9 +192,9 @@ Era has several fights per boss (one per report); divide by `COUNT(DISTINCT code
 
 - Raw events: `~/server/logs/CombatEvents.tsv` plus at most `Keep` rotated files of `MaxSizeMB`
   each. The defaults (128 MB × 4) suit small disks. The Pi runs 1024 × 20 (about 20 GB, or about
-  400 hours of raid combat) because `~/server` is on the 256 GB NVMe at `/srv`.
-- Database: `~/combatlog/server.sqlite`. `~/combatlog` is a symlink to `/srv/vmangos/combatlog`
-  on the NVMe; keep it off the SD card the Pi boots from. Bookkeeping tables start with `_`; leave
+  400 hours of raid combat) because `~/server` is on a 256 GB NVMe.
+- Database: `~/combatlog/server.sqlite`. On a Raspberry Pi, make `~/combatlog` a symlink onto an SSD
+  or NVMe; keep it off the SD card the Pi boots from. Bookkeeping tables start with `_`; leave
   them alone.
   Ingest is incremental (per-file inode and offset), so re-running only adds what is new, and a
   fight still in progress is stored with `ingested = 0` and finished on the next run.

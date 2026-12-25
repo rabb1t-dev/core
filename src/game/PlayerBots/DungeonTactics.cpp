@@ -607,7 +607,7 @@ constexpr float STRAT_UNHOLY_AURA_STANDOFF = 32.0f;
 // UBRS is everything above z 65 -- Dragonspire Hall at 71 to 82, Emberseer and the Rookery at 91,
 // the Hall of Blackhand, the stadium, the furnace and the Spire Throne at 110 to 117.
 //
-// Read off this server's world database and scripts rather than a guide, per AGENTS.md. Bosses
+// Read off this server's world database and scripts rather than a guide, per CONTRIBUTING.md. Bosses
 // enumerated from creature_template first: Pyroguard Emberseer, Solakar Flamewreath, Gyth and
 // Warchief Rend Blackhand, General Drakkisath and Rookery Hatchers/Guardians are EventAI driven
 // from spell lists; The Beast is the only one with a script, boss_the_beast.cpp.
@@ -673,7 +673,7 @@ constexpr float UBRS_GYTH_BREATH_RANGE = 22.0f;
 
 // Scholomance.
 //
-// Read off this server's world database and scripts rather than a guide, per AGENTS.md, with the
+// Read off this server's world database and scripts rather than a guide, per CONTRIBUTING.md, with the
 // bosses enumerated from creature_template first. Scripted: Vectus, The Ravenian, Ras
 // Frostwhisper, Lorekeeper Polkelt, Lord Alexei Barov, Jandice Barov, Instructor Malicia, Lady
 // Illucia Barov and Doctor Theolen Krastinov. EventAI from spell lists, and so invisible to a

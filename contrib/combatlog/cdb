@@ -1,6 +1,7 @@
 #!/bin/bash
-# Query wrapper for the server combat event store; install as ~/cdb on the Pi.
+# Query wrapper for the server combat event store; install as ~/cdb on the server host (a symlink).
 #   ~/cdb ingest                 load new events from ~/server/logs/CombatEvents.tsv*
 #   ~/cdb fights [CODE]          most recent fights (ingests first)
 #   ~/cdb sql "SELECT ..."       at most --limit rows, default 40 (ingests first)
-exec python3 /srv/vmangos/src/contrib/combatlog/ingest.py "$@"
+# Resolved through the symlink, so ~/cdb -> <tree>/contrib/combatlog/cdb finds its own ingest.py.
+exec python3 "$(dirname "$(readlink -f "$0")")/ingest.py" "$@"

@@ -6,7 +6,7 @@ Research only. Nothing in the repo or database was changed.
 
 **Server side (authoritative for this server)**
 - `src/scripts/eastern_kingdoms/burning_steppes/molten_core/molten_core.cpp`: all line numbers below refer to this file unless stated. Also `instance_molten_core.cpp` and `molten_core.h`.
-- World DB on vmangos-host, read only: `creature_template`, `creature`, `creature_groups`, `creature_spells`, `creature_ai_events`, `creature_ai_scripts`, `spell_template` (highest build <= 5875), `gameobject_template`, `creature_onkill_reputation`.
+- World DB on the development server, read only: `creature_template`, `creature`, `creature_groups`, `creature_spells`, `creature_ai_events`, `creature_ai_scripts`, `spell_template` (highest build <= 5875), `gameobject_template`, `creature_onkill_reputation`.
 - Cast times, durations, ranges and radii were decoded from the 1.12.1 client DBCs `SpellCastTimes`, `SpellDuration`, `SpellRange` and `SpellRadius`, found in the shared scratchpad `dbc/`.
 - Engine semantics I checked before judging any row:
   - `CreatureAISelector.cpp:43-46`: script_name AI wins over ai_name. Firewalker has both, so its EventAI and `creature_spells` rows are **dead data**.

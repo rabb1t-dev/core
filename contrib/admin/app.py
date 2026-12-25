@@ -42,12 +42,12 @@ import soap as soapmod
 import confmgr
 import security as sec
 
-MANGOSD_CONF = os.environ.get("VMA_MANGOSD_CONF", "/home/rabb1t/server/etc/mangosd.conf")
-REALMD_CONF = os.environ.get("VMA_REALMD_CONF", "/home/rabb1t/server/etc/realmd.conf")
+MANGOSD_CONF = os.environ.get("VMA_MANGOSD_CONF", os.path.expanduser("~/server/etc/mangosd.conf"))
+REALMD_CONF = os.environ.get("VMA_REALMD_CONF", os.path.expanduser("~/server/etc/realmd.conf"))
 SOAP_URL = os.environ.get("VMA_SOAP_URL", "http://127.0.0.1:7878/")
 SOAP_USER = os.environ.get("VMA_SOAP_USER", "")
 SOAP_PASS = os.environ.get("VMA_SOAP_PASSWORD", "")
-ADMIN_USER = os.environ.get("VMA_ADMIN_USER", "rabb1t")
+ADMIN_USER = os.environ.get("VMA_ADMIN_USER", "admin")
 ADMIN_HASH = os.environ.get("VMA_ADMIN_HASH", "")
 BEHIND_PROXY = os.environ.get("VMA_BEHIND_PROXY", "") == "1"
 # Hostname on the certificate. Empty disables the expiry panel on the dashboard.

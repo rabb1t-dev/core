@@ -6,7 +6,7 @@ Research only. Nothing in the repo or databases was changed.
 ## How the values were established
 
 - **Scripts:** `src/scripts/eastern_kingdoms/burning_steppes/molten_core/` (abbreviated `domo.cpp`, `rag.cpp` and `inst.cpp` below).
-- **World DB:** queried read-only on vmangos-host.
+- **World DB:** queried read-only on the development server.
   - `spell_template` rows use the highest build at or below 5875.
   - Cast-time, duration, radius and range indices were decoded from the server's own 1.12.1 DBCs (`~/server/data/5875/dbc/SpellCastTimes|SpellDuration|SpellRadius|SpellRange|Lock.dbc`):
     - cast 1=0 ms, 3=500 ms, 4=1000 ms, 7=10000 ms, 25=2900 ms

@@ -424,7 +424,7 @@ suites are listed in the companion document.
 ### Build and test loop
 
 Working on the server host, since SOAP binds to loopback. That host is a Raspberry Pi 5, four
-aarch64 cores and 16 GB, running the world under systemd as `rabb1t`. Source at `~/vmangos`, build
+aarch64 cores and 16 GB, running the world under systemd as an unprivileged user. Source at `~/vmangos`, build
 at `~/build-vmangos`, install at `~/server`. Run from the Mac side, `~/bin/vmangos-sync` mirrors
 the working copy up to the Pi, excluding `.git`, so the Pi's checkout is the files and not the
 history.
