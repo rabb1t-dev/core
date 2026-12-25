@@ -117,40 +117,40 @@ changed the plan.
 | `5f6973fdb` | Mana and rage no longer spent on things that do not pay |
 | `72456ee88` | The party kills one thing at a time, and the right thing |
 | `362499af6` | A healer stands its ground when it cannot outrun what is hitting it |
-| `6bb34f26e` | `.harness gobject`, `gossip` and `dynobj`, and an enemy list that does not need entries named |
-| `4dd87ec1d` | The rested pools drained whenever off is asked for, not only when the switch moves |
-| `888c43038` | A stopped bot broadcasts where it stopped, so watchers stop drawing it into a wall |
-| `cf8cebfc5` | The Altar of the Deeps opened by Aku'mai's death, and pointed somewhere worth going |
-| `9492ab114` | Party bots take the buff when their leader clicks the shrine |
-| `c2b3c8622` | Where a bot appears chosen rather than rolled, and come-to-me allowed to override pull avoidance |
-| `8224125cd` | The dungeon tactics table taught hold lines, escorts, kill order, ignore lists, anchors, burn gates, heal watch and ground hazards |
-| `42f58bd1f` | Knowing a route pulls separated from refusing to take it, and what a spell splashes onto checked |
-| `39e9bd426` | Run asked for on every bot MovePoint rather than inherited |
-| `f681aab00` | Held ground, the tank arriving first, and melee fighting from the anchor |
-| `8b2c65eab` | Firing positions, and the searches for a spot clear of an unengaged pack or a patch of floor |
-| `a88df345a` | The standoff made a position rather than an approach, and retreats only from what is on you |
-| `e97090bf6` | Walking out of a persistent area aura, and the Maraudon suite |
-| `ce9e7b2e3` | Escorts kept alive, and ordered when there are five of them |
-| `47a05c3ca` | The Zul'Farrak pyramid made a gauntlet: the cage guard, the release ceiling, the wave pools |
-| `76f828298` | Zum'rah able to raise his graves, and the graves no longer raising an army for players |
-| `6b72376ba` | Random gear that fills every slot, and a bot allowed to wear the blue it is holding |
-| `cb5f7d497` | An ordered protection build, so a warrior tank below sixty stops getting an arms one |
-| `7bf4378bd` | Potions drunk mid fight, and the reagent Blind needs |
-| `3756c0953` | Interrupts that can land, spent on the heal that matters, and reported honestly |
-| `df309fa41` | Pets commanded every tick and replaced mid fight, and Feign Death given an end |
-| `0ef2b7d17` | The instance's kill order read, and a player's attack order outliving the pull |
-| `0282fac51` | The heal that lands chosen over the heal that fits, and filler abandoned for it |
-| `92141ae13` | A once-a-fight crowd control saved for the add worth it, and the sheep attacked once it is last |
-| `3bb627e26` | Why the Snufflenose Gopher did not dig |
-| `dd82e6d08` | A SOAP request in flight no longer holds the whole shutdown open |
-| `f08e6acaf` | The interrupt moved ahead of the herding, and the raw interrupt branches taken out of the rotations |
-| `4d046b14b` | Threat headroom measured in the ceiling's own units, and Feign Death given its real job |
-| `3748ab418` | The tank stopped shuttling between peels, and the AoE taunt allowed to fire with a totem in the room |
-| `5142ed337` | The warlock's opening order, and Shadow Protection taken out of the priest's buff chain |
-| `f4d04142f` | A tank warrior allowed to Charge the pull, and the global cooldown held for the interrupt |
-| `ebabdb2d1` | The filler taught to respect threat and mana, and the duration rule taught to allow Frostbolt |
-| `e20fcb1df` | The robe a warrior would win refused, a naked gear pass retried, and the kill order dropped on a wipe |
-| `441903666` | How a dungeon gets tested end to end, written down, and the Arugal wing suite |
+| `5da197b1c` | `.harness gobject`, `gossip` and `dynobj`, and an enemy list that does not need entries named |
+| `9574b8f02` | The rested pools drained whenever off is asked for, not only when the switch moves |
+| `3568ee897` | A stopped bot broadcasts where it stopped, so watchers stop drawing it into a wall |
+| `801ae8475` | The Altar of the Deeps opened by Aku'mai's death, and pointed somewhere worth going |
+| `2d75aecc2` | Party bots take the buff when their leader clicks the shrine |
+| `d9f604582` | Where a bot appears chosen rather than rolled, and come-to-me allowed to override pull avoidance |
+| `1aa581cf5` | The dungeon tactics table taught hold lines, escorts, kill order, ignore lists, anchors, burn gates, heal watch and ground hazards |
+| `404a91522` | Knowing a route pulls separated from refusing to take it, and what a spell splashes onto checked |
+| `3e0f3af53` | Run asked for on every bot MovePoint rather than inherited |
+| `fa2304907` | Held ground, the tank arriving first, and melee fighting from the anchor |
+| `057dcdcf3` | Firing positions, and the searches for a spot clear of an unengaged pack or a patch of floor |
+| `2a33506c0` | The standoff made a position rather than an approach, and retreats only from what is on you |
+| `a1374cd56` | Walking out of a persistent area aura, and the Maraudon suite |
+| `551c3bcaa` | Escorts kept alive, and ordered when there are five of them |
+| `c58d3cc3c` | The Zul'Farrak pyramid made a gauntlet: the cage guard, the release ceiling, the wave pools |
+| `113822d6c` | Zum'rah able to raise his graves, and the graves no longer raising an army for players |
+| `8fed1d4be` | Random gear that fills every slot, and a bot allowed to wear the blue it is holding |
+| `229a5d8fa` | An ordered protection build, so a warrior tank below sixty stops getting an arms one |
+| `846ef5505` | Potions drunk mid fight, and the reagent Blind needs |
+| `2ec899482` | Interrupts that can land, spent on the heal that matters, and reported honestly |
+| `9eea507f1` | Pets commanded every tick and replaced mid fight, and Feign Death given an end |
+| `44e4ab7e3` | The instance's kill order read, and a player's attack order outliving the pull |
+| `a5bfc5fd5` | The heal that lands chosen over the heal that fits, and filler abandoned for it |
+| `52e965d42` | A once-a-fight crowd control saved for the add worth it, and the sheep attacked once it is last |
+| `2f69eadee` | Why the Snufflenose Gopher did not dig |
+| `a20480f04` | A SOAP request in flight no longer holds the whole shutdown open |
+| `e6f10d251` | The interrupt moved ahead of the herding, and the raw interrupt branches taken out of the rotations |
+| `76d8ff773` | Threat headroom measured in the ceiling's own units, and Feign Death given its real job |
+| `6dd388222` | The tank stopped shuttling between peels, and the AoE taunt allowed to fire with a totem in the room |
+| `6f0a43a97` | The warlock's opening order, and Shadow Protection taken out of the priest's buff chain |
+| `86c14e13f` | A tank warrior allowed to Charge the pull, and the global cooldown held for the interrupt |
+| `5b582575d` | The filler taught to respect threat and mana, and the duration rule taught to allow Frostbolt |
+| `43c44a1cc` | The robe a warrior would win refused, a naked gear pass retried, and the kill order dropped on a wipe |
+| `87e3c8b6a` | How a dungeon gets tested end to end, written down, and the Arugal wing suite |
 
 ### Next
 
@@ -160,7 +160,7 @@ In order. The first two close Phase 0 and Phase 1; the third is the gate on ever
    this is the last of Phase 0. It is blocked on the warlock spell struct having no soulstone slot,
    which is `PopulateSpellData` work.
 2. **Author the remaining tank and healer specs by level.** Mostly closed for warriors:
-   `cb5f7d497` adds an *ordered* protection build, which is what `SelectPremadeSpecTemplate`
+   `229a5d8fa` adds an *ordered* protection build, which is what `SelectPremadeSpecTemplate`
    requires to spend a template down to a sub-60 talent budget, and a level 19 healer spec landed
    in `109c4ec68`. Druid and paladin tanking, and healer builds between 19 and 60, are still
    unauthored. Data work rather than code.
@@ -377,10 +377,10 @@ Recorded because each one cost real investigation and would otherwise be re-deri
   turned out to be backwards for the five-mans. Driving one instance at a time surfaced a run of
   faults that no amount of rotation work would have reached and that a code reading would not have
   suspected: an interrupt immunity that made every interrupt log a success and do nothing
-  (`3756c0953`), a pet command refused in silence by `PetAI::CanAttack` (`df309fa41`), a standoff
-  that bounded an approach and never a position (`a88df345a`), a cage handler that summoned a
-  hundred and fifteen trolls instead of twenty three (`47a05c3ca`), and a boss mechanic that has
-  never once fired because `GameObject::Use` returns early for a non-player (`76f828298`). None of
+  (`2ec899482`), a pet command refused in silence by `PetAI::CanAttack` (`9eea507f1`), a standoff
+  that bounded an approach and never a position (`2a33506c0`), a cage handler that summoned a
+  hundred and fifteen trolls instead of twenty three (`c58d3cc3c`), and a boss mechanic that has
+  never once fired because `GameObject::Use` returns early for a non-player (`113822d6c`). None of
   these is a rotation problem and all of them decide the fight. The rollout therefore runs in
   parallel with the engine work rather than behind it.
 - **A good deal of Phase 2 arrived early, in pieces, because each dungeon demanded one of them.**
@@ -693,7 +693,7 @@ answers a question a player answers by having run the instance before.
 ### The vocabulary
 
 Four entries predate the rollout -- a **ranged standoff**, a **break-sight spell**, a **tremor totem
-flag** and a **focusFirst** list. `8224125cd` added the rest:
+flag** and a **focusFirst** list. `1aa581cf5` added the rest:
 
 - **Hold lines.** A point, a radius, a `minZ` floor and a `recoverRadius`. Ground a bot will not
   fight its way off, and will walk back onto if something threw it clear. This is the gauntlet rule:
@@ -1766,10 +1766,10 @@ The trigger is solved; the behavior is not.
 ## Phase 2 - Movement arbitration and hazard avoidance [in progress]
 
 **Status.** The behaviours landed before the arbiter did, one per dungeon, because each instance
-demanded one: held ground and its recovery walk (`f681aab00`), fight anchors (same), the tactical
-standoff held as a position rather than applied as an approach (`a88df345a`), firing positions and
-the searches for a spot clear of an unengaged pack (`8b2c65eab`), stepping out of a persistent area
-aura (`e97090bf6`), and steering round a pull rather than stopping at it (`42f58bd1f`). The
+demanded one: held ground and its recovery walk (`fa2304907`), fight anchors (same), the tactical
+standoff held as a position rather than applied as an approach (`2a33506c0`), firing positions and
+the searches for a spot clear of an unengaged pack (`057dcdcf3`), stepping out of a persistent area
+aura (`a1374cd56`), and steering round a pull rather than stopping at it (`404a91522`). The
 perception half of the hazard problem is therefore partly solved for the one case that mattered: a
 `DynamicObject` carrying a spell the tactics table names is observable, and Maraudon's Noxious Cloud
 is the instance that forced it.
@@ -1943,7 +1943,7 @@ dominate 5-man content. Without this, bots stand still through half the game's d
 tactics-table entries -- Shadowfang Keep, Wailing Caverns, Razorfen Kraul, Razorfen Downs,
 Zul'Farrak and Maraudon -- and three have end-to-end harness suites:
 `test_shadowfang_arugal_wing.py`, `test_zulfarrak_pyramid.py` and `test_maraudon.py`. Blackfathom
-Deeps has had its instance script and its altar fixed (`cf8cebfc5`) without a suite yet.
+Deeps has had its instance script and its altar fixed (`801ae8475`) without a suite yet.
 
 The reordering is recorded under *Findings that changed the plan*: driving one instance end to end
 finds a class of fault that reading the code does not, and most of them decide the fight. The
@@ -2057,7 +2057,7 @@ content that feels earned and content that feels scripted.
 `Harness.Enable`, plus a Python SOAP driver and twenty-two suites in `contrib/harness`. Added since:
 `path`, `graveyard`, `loadmmaps` and `rewardquest` for the corpse-run work, `spells`, `threat` and
 `despawn` for the combat work, and `gobject`, `gossip` and `dynobj` for the dungeon rollout
-(`6bb34f26e`). `contrib/harness/README.md` documents every command, its output fields and the
+(`5da197b1c`). `contrib/harness/README.md` documents every command, its output fields and the
 Python client, and its last section records how a dungeon is driven end to end, which is the
 reference to read before writing another suite. The in-game debugging commands below are not
 started.

@@ -2,7 +2,7 @@ INSERT INTO `migrations` VALUES ('20261219000001');
 
 -- Raid guild bots: take away the Temple of Ahn'Qiraj book ranks they never looted.
 --
--- Before 878a67156 (2026-12-17) LearnClassSpellsForLevel walked every skill line ability and
+-- Before a2480402d (2026-12-17) LearnClassSpellsForLevel walked every skill line ability and
 -- taught a level sixty bot each rank in it, including the ranks that only the AQ40 class books
 -- teach. That loop now takes only trainer, quest, vendor-book and racial spells, but the roster
 -- characters saved under the old loop still carry those ranks. The guild has cleared Onyxia and

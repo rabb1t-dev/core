@@ -18,8 +18,8 @@ loop.
 | --- | --- | --- |
 | 0 - Roster, persistence, instance entry | **done** | Spell ranks are not matched to level, and a member dropped below its authored level does not re-spend its refunded talents |
 | 1 - Item evaluation engine | **done** | Nothing. Caps and set bonuses are scored on the loadout, bags are walked, and the roster's spec reaches the lookup. Talent-granted hit is not yet subtracted from the caps, which leaves them loose in the safe direction |
-| 2 - Loot distribution and award safety | **not started** | The safety rules and the four loot defects. One roll-side fault is closed early: `e20fcb1df` stops a bot rolling on armour of the wrong class, which `CanUseItem` cannot refuse because every class may wear cloth |
-| 3 - Raid readiness | **in progress** | Repair and durability are done (`5b2404cee`), and combat consumables have arrived early: a bot now carries and drinks health and mana potions mid fight, and a rogue carries the reagent Blind needs (`7bf4378bd`). Talent specs are *not* done at every level -- see below. Resistance sets, world buffs, composition rules and `.raidguild report` are not started |
+| 2 - Loot distribution and award safety | **not started** | The safety rules and the four loot defects. One roll-side fault is closed early: `43c44a1cc` stops a bot rolling on armour of the wrong class, which `CanUseItem` cannot refuse because every class may wear cloth |
+| 3 - Raid readiness | **in progress** | Repair and durability are done (`5b2404cee`), and combat consumables have arrived early: a bot now carries and drinks health and mana potions mid fight, and a rogue carries the reagent Blind needs (`846ef5505`). Talent specs are *not* done at every level -- see below. Resistance sets, world buffs, composition rules and `.raidguild report` are not started |
 | 4 - Bridge to encounter awareness | **not started** | Gated on wipe recovery, which lives in the companion document |
 
 ### Landed
@@ -62,11 +62,11 @@ loop.
 | `991eb1ab5` | The rested xp switch flipped without knowing where it sits |
 | `a808f8b81` | A raid roster that actually fights, and a harness that can prove it |
 | `360f9ce98` | The raid put away when a run fails, not only when it passes |
-| `4dd87ec1d` | The rested pools drained whenever off is asked for, not only when the switch moves |
-| `6b72376ba` | Random gear that fills every slot, an armour class that demotes rather than disqualifies, a rare band, and one-handers scored against the hand they would go in |
-| `cb5f7d497` | An ordered protection build, so a warrior tank below sixty stops getting an arms one |
-| `7bf4378bd` | Potions carried and drunk mid fight, and the reagent Blind needs |
-| `e20fcb1df` | The robe a warrior would win refused, and a gear pass that produced a naked bot retried |
+| `9574b8f02` | The rested pools drained whenever off is asked for, not only when the switch moves |
+| `8fed1d4be` | Random gear that fills every slot, an armour class that demotes rather than disqualifies, a rare band, and one-handers scored against the hand they would go in |
+| `229a5d8fa` | An ordered protection build, so a warrior tank below sixty stops getting an arms one |
+| `846ef5505` | Potions carried and drunk mid fight, and the reagent Blind needs |
+| `43c44a1cc` | The robe a warrior would win refused, and a gear pass that produced a naked bot retried |
 
 ### Next
 
@@ -90,7 +90,7 @@ In order, because each depends on the one before it.
    when the template is *ordered* and sits at or above the bot's level, because an ordered spec can
    be spent down to a smaller talent budget and an unordered one means nothing applied in part. The
    warrior list had no ordered protection entry at all, so every tank warrior under 60 fell through
-   to `arms-pve`, which is ordered. `cb5f7d497` closes that one. Druid and paladin tanking, and
+   to `arms-pve`, which is ordered. `229a5d8fa` closes that one. Druid and paladin tanking, and
    healer builds between 19 and 60, are in the same position, and an unordered level 60 template is
    not evidence that a level is covered.
 5. **Phase 2**, beginning with the safety rules and then the four loot defects, since bots cannot be given
