@@ -1642,7 +1642,7 @@ bool ChatHandler::HandlePartyBotToggleCastingCommand(bool allowCasting)
                     else
                     {
                         pAI->m_preventCasting = true;
-                        pTarget->InterruptNonMeleeSpells(false);
+                        pMember->InterruptNonMeleeSpells(false);
                     }
                 }
             }
