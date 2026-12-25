@@ -6,11 +6,21 @@ characters that are saved, level, gear up from what they loot, and know what the
 
 VMaNGOS aims to recreate the game exactly, patch by patch. This fork keeps that engine and
 follows it closely, and builds something on top that VMaNGOS does not set out to be: a server
-where one person can clear Molten Core.
+where one person and a guild of bots can clear the whole game.
 
-**Status:** developed and played on one server, a Raspberry Pi 5 running the 1.12.1 client
-(patch 1.12). Molten Core and Onyxia are cleared with a full bot raid. Everything else is less
-tested, and only the 1.12.1 client is tested at all. Expect rough edges.
+**Goal:** every dungeon and raid in vanilla cleared by one player and bots, through all of the
+20 and 40 man content: Zul'Gurub, Ruins of Ahn'Qiraj, Molten Core, Onyxia's Lair, Blackwing Lair,
+Temple of Ahn'Qiraj and Naxxramas.
+
+**Status:**
+
+- **Cleared:** all of the 5 and 10 man content. Of the raids, Molten Core and Onyxia's Lair, with
+  a full bot raid.
+- **Next:** the rest of the 20 and 40 man raids, one by one, the same way: the encounter read
+  from the server's scripts and data, its tactics written, then fought and corrected against
+  Classic combat logs until it falls.
+- **Tested on:** one server, a Raspberry Pi 5 running the 1.12.1 client (patch 1.12). Other
+  clients are untested. Expect rough edges.
 
 ## What this fork adds
 
