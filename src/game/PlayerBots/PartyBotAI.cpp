@@ -6721,6 +6721,19 @@ Player* PartyBotAI::GetThreatReferencePlayer(Unit const* pTarget) const
 {
     ThreatManager& threat = const_cast<Unit*>(pTarget)->GetThreatManager();
 
+    // A held add is measured against its holder. The main tank is on every add's list from a
+    // shout or a heal's split threat without tanking any of them, and against that sliver the
+    // whole raid was capped: on Majordomo, 2026-12-26, the mages stood at full mana refusing
+    // Frostbolt as "threat" on Elites at 41 percent, and raid damage fell from 6,000 to 8,000 a
+    // second on the Healers (exempt as the kill target) to 2,000 to 3,000 on the Elites. Only a
+    // warrior holding it counts, so a damage dealer that pulled it is never the reference.
+    if (Creature const* pCreature = pTarget->ToCreature())
+        if (GetAddHoldStyle(me->GetMapId(), pCreature->GetEntry()) != DT_ADD_HOLD_NONE)
+            if (HostileReference const* pTop = threat.getCurrentVictim())
+                if (Player* pHolder = pTop->getTarget() ? pTop->getTarget()->ToPlayer() : nullptr)
+                    if (pHolder->GetClass() == CLASS_WARRIOR && me->IsInSameGroupWith(pHolder))
+                        return pHolder;
+
     // On the list at all is the test, not holding it. A tank with no threat here has not engaged
     // this mob and cannot be the reference for it.
     if (Player* pTank = GetGroupMainTank())
