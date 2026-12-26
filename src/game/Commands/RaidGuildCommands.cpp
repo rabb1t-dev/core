@@ -744,7 +744,8 @@ static void ReportRaidGuildReady(ChatHandler* handler)
         else if (pct < 80)
             lowCasters += " " + member.name + "=" + std::to_string(pct);
     }
-    bool const ready = lowHealers.empty() && lowCasters.empty() && dead.empty() && fighting.empty();
+    // No healer in the world is not a raid ready to pull: right after a restart this said YES.
+    bool const ready = healers && lowHealers.empty() && lowCasters.empty() && dead.empty() && fighting.empty();
     handler->PSendSysMessage("ready %s healers=%u healer_mana_min=%u healer_mana_avg=%u",
         ready ? "YES" : "NO", healers, healers ? minHealer : 0, healers ? minHealerSum / healers : 0);
     if (!lowHealers.empty())
