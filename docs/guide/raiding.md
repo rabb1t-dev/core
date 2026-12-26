@@ -280,8 +280,13 @@ opening does not restart it.
 
 - **Core Ragers are ignored.** They cannot be killed while Golemagg lives, and dragging one more
   than 100 yards from him resets the fight.
-- Tanks hold the Ragers 35 to 45 yards from Golemagg: past the 30 yards at which his aura buffs them,
-  within reach of the healers. The main tank holds Golemagg.
+- Tanks hold the Ragers 35 to 45 yards from Golemagg, past the 30 yards at which his aura buffs them,
+  on the healers' side of him, one either side of the line to the healers. The main tank holds
+  Golemagg.
+- Two healers are assigned to each Rager holder and walk to within 30 yards of it if it is out of
+  reach.
+- `.tele golemagg` (a GM teleport added to the world database) puts you at the raid's waiting spot,
+  59 yards east of him; the bots follow you in.
 - Shamans put down Fire Resistance Totem.
 
 ### Sulfuron Harbinger

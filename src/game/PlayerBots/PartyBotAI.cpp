@@ -2445,8 +2445,12 @@ Player* PartyBotAI::GetAssignedHolder() const
     std::sort(holders.begin(), holders.end(), byGuid);
     std::sort(healers.begin(), healers.end(), byGuid);
     size_t const index = size_t(std::find(healers.begin(), healers.end(), me) - healers.begin());
-    if (index < holders.size())
-        return holders[index];
+    // Two healers each for one or two holders (Golemagg's Core Ragers), one each for more. A Rager
+    // out of Golemagg's Trust still hits a warrior for about 850 with a 720 Mangle on top, and on
+    // 2026-12-26 Vexa, with one healer assigned, died eight seconds after the pull.
+    size_t const perHolder = holders.size() <= 2 ? 2 : 1;
+    if (index < holders.size() * perHolder)
+        return holders[index / perHolder];
 
     // On a boss with a set formation, the next four healers after the holders' are the main
     // tank's. Ragnaros on 2026-12-23: Grav took 1,100 a second against 1,000 healed, dipped to
@@ -2458,7 +2462,7 @@ Player* PartyBotAI::GetAssignedHolder() const
     DungeonBossFormation const* pFormation = nullptr;
     Creature const* pBoss = FindFormationBoss(pFormation);
     if (pBoss && pBoss->IsInCombat() && pMainTank->IsAlive() && pMainTank->IsInMap(me) &&
-        index != healers.size() && index < holders.size() + PB_MAIN_TANK_HEALERS)
+        index != healers.size() && index < holders.size() * perHolder + PB_MAIN_TANK_HEALERS)
         return pMainTank;
     return nullptr;
 }
@@ -2473,6 +2477,46 @@ bool PartyBotAI::HealAssignedHolder()
     // sooner: two of Ragnaros's hits and an Elemental Fire are most of Grav's health, and a
     // Greater Heal begun at ninety lands after them.
     bool const mainTank = pHolder == GetGroupMainTank();
+
+    // Out of reach: go to it. The assignment used to stop at "not in range", so it meant nothing
+    // whenever the holder had walked its add away: on 2026-12-26 Pris was Vexa's healer, stood
+    // 54 yards from her by Golemagg with the rest, and Vexa died to her Core Rager with two heals.
+    // Stops thirty yards short of the holder, on this healer's side, and casts instants on the way.
+    if (pHolder != me && pHolder->IsAlive() && pHolder->IsInCombat() && me->IsInCombat() &&
+        (!me->IsWithinDist(pHolder, 36.0f) || !me->IsWithinLOSInMap(pHolder)) &&
+        me->IsWithinDist(pHolder, 70.0f) && !IsMovementPinned() && !mainTank &&
+        !me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL | UNIT_STATE_ROOT))
+    {
+        if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE &&
+            pHolder->GetDistance(m_pulseWalkX, m_pulseWalkY, m_pulseWalkZ) <= 32.0f)
+        {
+            CastInstantsOnPulseWalk();
+            return true;
+        }
+        float const d = me->GetDistance2d(pHolder);
+        float const k = d > 1.0f ? 28.0f / d : 0.0f;
+        float x = pHolder->GetPositionX() + (me->GetPositionX() - pHolder->GetPositionX()) * k;
+        float y = pHolder->GetPositionY() + (me->GetPositionY() - pHolder->GetPositionY()) * k;
+        float z = pHolder->GetPositionZ();
+        me->UpdateAllowedPositionZ(x, y, z);
+        if (me->GetTerrain()->getLiquidStatus(x, y, z + 0.1f, MAP_ALL_LIQUIDS) == LIQUID_MAP_NO_WATER &&
+            !PathWouldAggroUnengaged(x, y, z) && CanWalkTo(x, y, z))
+        {
+            if (IsCombatLogged())
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                         "[BotCombat] holderwalk bot='%s' walking to its holder '%s' at %.1fy (%.0f%% health)",
+                         me->GetName(), pHolder->GetName(), me->GetDistance(pHolder), pHolder->GetHealthPercent());
+            NoteTactic("holderwalk", pHolder);
+            TagMove(__func__)->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+            m_pulseWalkX = x;
+            m_pulseWalkY = y;
+            m_pulseWalkZ = z;
+            NoteCombatMovement();
+            CastInstantsOnPulseWalk();
+            return true;
+        }
+    }
+
     if (pHolder->GetHealthPercent() >= (mainTank ? 95.0f : 90.0f))
         return false;
     if (!me->IsWithinLOSInMap(pHolder) || !me->IsWithinDist(pHolder, 38.0f))
@@ -2827,7 +2871,59 @@ bool PartyBotAI::UpdatePackHold(Creature* pHound)
         float const meFromBoss = me->GetDistance2d(pBoss);
         float x = 0.0f, y = 0.0f, z = 0.0f;
         bool found = false;
-        if (houndFromBoss < awayClear - 3.0f)
+
+        // Out on the healers' side of him, not wherever this holder happened to be. On 2026-12-26
+        // the two Rager holders walked theirs forty yards out on opposite sides while the healers
+        // stood thirteen from Golemagg on the third: 49 to 68 yards from every healer, and both
+        // holders died with almost nothing landing on them. The two adds go either side of the
+        // line to the healers (by guid), at the middle of the band.
+        float hx = 0.0f, hy = 0.0f;
+        uint32 healers = 0;
+        if (Group* pGroup = me->GetGroup())
+        {
+            for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+            {
+                Player const* pMember = itr->getSource();
+                if (pMember && pMember != me && pMember->IsAlive() && pMember->IsInMap(me) &&
+                    pMember->IsWithinDist(pBoss, 80.0f) && GetEffectiveRole(pMember) == ROLE_HEALER)
+                {
+                    hx += pMember->GetPositionX();
+                    hy += pMember->GetPositionY();
+                    ++healers;
+                }
+            }
+        }
+        if (healers)
+        {
+            hx /= float(healers);
+            hy /= float(healers);
+            bool lowerGuid = true;
+            std::list<Creature*> sameAdds;
+            pBoss->GetCreatureListWithEntryInGrid(sameAdds, pHound->GetEntry(), 120.0f);
+            for (Creature const* pOther : sameAdds)
+                if (pOther != pHound && pOther->IsAlive() && pOther->GetGUIDLow() < pHound->GetGUIDLow())
+                    lowerGuid = false;
+            float const bearing = std::atan2(hy - pBoss->GetPositionY(), hx - pBoss->GetPositionX()) +
+                                  (lowerGuid ? -1.0f : 1.0f) * (25.0f * M_PI_F / 180.0f);
+            float const want = (awayClear + awayKeep) * 0.5f;
+            float wx = pBoss->GetPositionX() + cos(bearing) * want;
+            float wy = pBoss->GetPositionY() + sin(bearing) * want;
+            float wz = me->GetPositionZ();
+            me->UpdateAllowedPositionZ(wx, wy, wz);
+            bool const farFromHealers = me->GetDistance2d(hx, hy) > 32.0f;
+            if ((houndFromBoss < awayClear - 3.0f || meFromBoss > awayKeep + 10.0f || farFromHealers) &&
+                me->GetDistance2d(wx, wy) > 6.0f &&
+                me->GetTerrain()->getLiquidStatus(wx, wy, wz + 0.1f, MAP_ALL_LIQUIDS) == LIQUID_MAP_NO_WATER &&
+                CanWalkTo(wx, wy, wz))
+            {
+                x = wx;
+                y = wy;
+                z = wz;
+                found = true;
+            }
+        }
+
+        if (!found && houndFromBoss < awayClear - 3.0f)
         {
             float const clear = std::min(awayClear + 2.0f, meFromBoss + 18.0f);
             std::vector<AvoidCircle> avoid;
@@ -2837,7 +2933,7 @@ bool PartyBotAI::UpdatePackHold(Creature* pHound)
             found = FindSpotClearOfPoint(pBoss->GetPositionX(), pBoss->GetPositionY(), clear, 22.0f, x, y, z, awayKeep,
                                          avoid.empty() ? nullptr : &avoid);
         }
-        else if (meFromBoss > awayKeep + 10.0f)
+        else if (!found && meFromBoss > awayKeep + 10.0f)
         {
             // Too far: back along the line towards him, to the middle of the band.
             float const want = (awayClear + awayKeep) * 0.5f;
