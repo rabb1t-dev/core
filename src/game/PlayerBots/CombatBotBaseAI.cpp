@@ -7076,7 +7076,13 @@ StatWeights const* CombatBotBaseAI::GetStatWeights() const
 // and a damage dealer's main stat by a margin, so that the set takes a resistance piece over the
 // everyday one in its slot until the target is met, and the cap then hands every remaining slot
 // back to the everyday weights.
-static float const RESIST_SET_POINT_WEIGHT = 8.0f;
+//
+// Sixteen, not eight: eight tied a protection warrior's defense (8) and lost to its dodge (28 a
+// percent), so Grav's fire set kept Medallion of Steadfast Might (12 defense, 1% dodge) over
+// Drakefire Amulet (+15 fire) and stopped at 111 of 255. On the kill of 2026-12-26, 103,000 of the
+// 132,000 he took from Ragnaros was fire, so below the target a point of resistance (about 0.24
+// percent of that fire) is worth several points of defense (about 0.16 percent of 29,000 melee).
+static float const RESIST_SET_POINT_WEIGHT = 16.0f;
 
 static void ApplyResistWant(StatWeights& w, uint8 school, float target)
 {
