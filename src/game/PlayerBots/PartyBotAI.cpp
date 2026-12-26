@@ -14411,6 +14411,135 @@ bool PartyBotAI::UpdateRingStage()
     return true;
 }
 
+// Out of each other's splash (DungeonCreatureTactic::allySpreadRadius).
+//
+// Only a short step, and only when somebody is inside the radius: this is a correction to where
+// the casters already stand, not a placement. Each bot tries its bearings starting from its own
+// angle (by guid, golden-angle spaced), so two bots standing on the same spot step different ways
+// rather than together -- the trap the Shazzrah ring spread fell into. A step keeps a healer in
+// reach of the main tank, a ranged bot in reach of its target, and both out of the boss's own ten
+// yards.
+bool PartyBotAI::SpreadFromAllies()
+{
+    if ((m_role != ROLE_RANGE_DPS && m_role != ROLE_HEALER) || !m_tactics || !me->IsInCombat() ||
+        !me->IsAlive() || IsMovementPinned())
+    {
+        m_allySpreadWalking = false;
+        return false;
+    }
+
+    uint32 const now = WorldTimer::getMSTime();
+    if (m_allySpreadWalking)
+    {
+        if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE &&
+            WorldTimer::getMSTimeDiff(m_allySpreadMs, now) < 3000)
+        {
+            CastInstantsOnPulseWalk();
+            return true;
+        }
+        m_allySpreadWalking = false;
+    }
+    if (m_allySpreadMs && WorldTimer::getMSTimeDiff(m_allySpreadMs, now) < 2500)
+        return false;
+    if (me->IsNonMeleeSpellCasted(false) ||
+        me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL) || me->HasUnitState(UNIT_STATE_ROOT))
+        return false;
+
+    float spread = 0.0f;
+    Creature* pBoss = nullptr;
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(me, 60.0f, enemies);
+    for (Unit* pEnemy : enemies)
+    {
+        if (!pEnemy || !pEnemy->IsAlive() || !pEnemy->IsCreature() || !pEnemy->IsInCombat())
+            continue;
+        for (DungeonCreatureTactic const& tactic : m_tactics->creatures)
+        {
+            if (tactic.creatureEntry == pEnemy->GetEntry() && tactic.allySpreadRadius > spread)
+            {
+                spread = tactic.allySpreadRadius;
+                pBoss = pEnemy->ToCreature();
+            }
+        }
+    }
+    if (!pBoss)
+        return false;
+    m_allySpreadMs = now ? now : 1;
+
+    std::vector<Player const*> others;
+    if (Group* pGroup = me->GetGroup())
+    {
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player const* pMember = itr->getSource();
+            if (!pMember || pMember == me || !pMember->IsAlive() || !pMember->IsInMap(me) ||
+                !pMember->IsWithinDist(me, spread * 3.0f))
+                continue;
+            CombatBotRoles const role = GetEffectiveRole(pMember);
+            if (role == ROLE_RANGE_DPS || role == ROLE_HEALER)
+                others.push_back(pMember);
+        }
+    }
+    auto const nearest = [&](float x, float y) -> float
+    {
+        float best = 100.0f;
+        for (Player const* pOther : others)
+            best = std::min(best, float(std::hypot(pOther->GetPositionX() - x, pOther->GetPositionY() - y)));
+        return best;
+    };
+    if (nearest(me->GetPositionX(), me->GetPositionY()) >= spread)
+        return false;
+
+    Player* pTank = m_role == ROLE_HEALER ? GetGroupMainTank() : nullptr;
+    float const healReach = GetMaxHealSpellRange() - 3.0f;
+    Unit* pVictim = m_role == ROLE_RANGE_DPS ? me->GetVictim() : nullptr;
+    float const bossKeep = std::min(14.0f, me->GetDistance2d(pBoss));
+    float const base = std::fmod(float(me->GetGUIDLow()) * 2.39996f, 2.0f * M_PI_F);
+
+    for (float step : { spread, spread * 1.5f })
+    {
+        for (uint32 i = 0; i < 12; ++i)
+        {
+            float const angle = base + float(i) * (M_PI_F / 6.0f);
+            float x = me->GetPositionX() + cos(angle) * step;
+            float y = me->GetPositionY() + sin(angle) * step;
+            float z = me->GetPositionZ();
+            me->UpdateAllowedPositionZ(x, y, z);
+            if (fabs(z - me->GetPositionZ()) > 4.0f)
+                continue;
+            if (nearest(x, y) < spread)
+                continue;
+            if (pBoss->GetDistance2d(x, y) < bossKeep)
+                continue;
+            if (pTank && pTank != me && pTank->IsAlive() && pTank->GetDistance(x, y, z) > healReach)
+                continue;
+            if (pVictim && pVictim->GetDistance(x, y, z) > 30.0f)
+                continue;
+            if (me->GetTerrain()->getLiquidStatus(x, y, z + 0.1f, MAP_ALL_LIQUIDS) != LIQUID_MAP_NO_WATER)
+                continue;
+            if (WouldLeaveHeldGround(x, y, z) || PathWouldAggroUnengaged(x, y, z) ||
+                !CanWalkTo(x, y, z, step * 1.8f + 4.0f))
+                continue;
+
+            if (IsCombatLogged())
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                         "[BotCombat] allyspread bot='%s' role=%s nearest ally %.1fy, stepping %.1fy (%s, %.0fy)",
+                         me->GetName(), GetRoleName(m_role),
+                         nearest(me->GetPositionX(), me->GetPositionY()), step, pBoss->GetName(), spread);
+            NoteTactic("allyspread", pBoss);
+            TagMove(__func__)->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+            m_pulseWalkX = x;
+            m_pulseWalkY = y;
+            m_pulseWalkZ = z;
+            m_allySpreadWalking = true;
+            NoteCombatMovement();
+            CastInstantsOnPulseWalk();
+            return true;
+        }
+    }
+    return false;
+}
+
 namespace
 {
     // One per boss with a timed interrupt, shared by the group: when he was engaged and when a
@@ -20261,6 +20390,7 @@ void PartyBotAI::UpdateInCombatAI()
     PB_BAIL_IF(SeekDecurse(), "seekdecurse");
     PB_BAIL_IF(StepOutOfGroundHazard(), "groundhazard");
     PB_BAIL_IF(StepClearOfDyingBurst(), "deathburst");
+    PB_BAIL_IF(SpreadFromAllies(), "allyspread");
 
     // Before the rotation, because standing in the swing radius of something that has been frozen
     // in place specifically to get it off this bot is free damage taken, and every tick spent

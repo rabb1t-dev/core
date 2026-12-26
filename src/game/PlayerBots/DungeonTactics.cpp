@@ -438,6 +438,17 @@ DungeonCreatureTactic ShazzrahTactic()
     return tactic;
 }
 
+// Sulfuron. Flame Spear (19781) is 850 to 1,150 fire in ten yards (radius index 13) round a random
+// attacker every 12 to 16 seconds (boss_sulfuron_harbinger.cpp). On 2026-12-26 it hit 13 to 19 of
+// the raid a cast, 162,000 in the attempt, where Era kills average 622 a kill: the ranged and
+// healers stood in one clump. Eleven keeps each one out of its neighbours' splash.
+DungeonCreatureTactic SulfuronTactic()
+{
+    DungeonCreatureTactic tactic = TotemTactic(NPC_SULFURON_HARBINGER, DT_TOTEM_FIRE_RESISTANCE);
+    tactic.allySpreadRadius = 11.0f;
+    return tactic;
+}
+
 // Majordomo's adds. Ranged and healers stand outside the area each one hits around itself:
 // Shadow Shock (20603) from a Healer, radius index 9, twenty yards, which in Era hit about nineteen
 // players a cast for ~840 shadow; Blast Wave (20229) from an Elite, radius index 13, ten yards.
@@ -1870,7 +1881,7 @@ DungeonTactics const g_dungeonTactics[] =
             // was out of mana from 130 seconds of 230.
             TotemTactic(NPC_GARR, DT_TOTEM_FIRE_RESISTANCE, false, DT_TOTEM_FIRE_RESISTANCE),
             TotemTactic(NPC_GOLEMAGG, DT_TOTEM_FIRE_RESISTANCE),
-            TotemTactic(NPC_SULFURON_HARBINGER, DT_TOTEM_FIRE_RESISTANCE),
+            SulfuronTactic(),
             TotemTactic(NPC_GEHENNAS, DT_TOTEM_FIRE_RESISTANCE),
             TotemTactic(NPC_MAGMADAR, DT_TOTEM_FIRE_RESISTANCE, true),
         },
@@ -3514,6 +3525,17 @@ bool GetAddHoldAwayBand(uint32 mapId, uint32 creatureEntry, float& clear, float&
     {
         clear = 35.0f;
         keepWithin = 45.0f;
+        return true;
+    }
+    // Sulfuron's priests, held out of Hand of Ragnaros (19780): radius index 13, ten yards round
+    // him, a two second stun and 300 fire on everyone in it every 11 to 31 seconds. Piled on the
+    // main tank beside him, every melee killing a priest stood in it: on 2026-12-26 it landed 179
+    // times, 103 of them on melee, against about a dozen in an Era kill. Twenty clears it with the
+    // melee round the priest; thirty keeps a healer between them in reach of both.
+    if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FLAMEWAKER_PRIEST)
+    {
+        clear = 20.0f;
+        keepWithin = 30.0f;
         return true;
     }
     // Majordomo's Elites, held out of the pile his Healers die in. Each Elite's Blast Wave (20229)

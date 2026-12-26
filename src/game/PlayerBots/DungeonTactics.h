@@ -221,6 +221,11 @@ struct DungeonCreatureTactic
     uint32 lockoutRepeatMinMs;
     uint32 lockoutRepeatMaxMs;
     float lockoutRadius;
+
+    // While this creature is in the fight, ranged and healers keep this far from each other: a
+    // splash on a random player (Sulfuron's Flame Spear) then finds one or two of them, not a
+    // clump. Zero, the default, leaves them where they stand.
+    float allySpreadRadius;
 };
 
 // An aura that hurts whoever stands near the person carrying it. Everybody else keeps this far

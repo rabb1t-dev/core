@@ -444,6 +444,10 @@ public:
     // predicted in, as WorldTimer milliseconds, zero when none applies to this bot. Casts with a cast
     // time that would still be going inside it are refused.
     void UpdateLockoutWindow();
+    // Ranged and healers apart from each other while a creature with allySpreadRadius is fought.
+    bool SpreadFromAllies();
+    uint32 m_allySpreadMs = 0;
+    bool m_allySpreadWalking = false;
     uint32 m_lockoutWindowStartMs = 0;
     uint32 m_lockoutWindowEndMs = 0;
     uint32 m_lockoutLogMs = 0;

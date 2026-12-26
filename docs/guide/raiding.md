@@ -290,6 +290,9 @@ opening does not restart it.
   Mending heals faster than a raid on him can hit.
 - Each off-tank takes one priest; the main tank takes Sulfuron. Priests are immune to Banish.
 - Dark Mending is interrupted from the first cast.
+- The off-tanks walk their priests 20 to 30 yards from Sulfuron, so the melee killing them are out
+  of Hand of Ragnaros (ten yards round him, a stun).
+- Ranged and healers keep 11 yards from each other, so Flame Spear's splash finds one of them.
 
 ### Majordomo Executus
 
