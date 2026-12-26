@@ -345,6 +345,9 @@ The plan:
 - **Sons of Flame**, while he is submerged: each burns mana from everyone within ten yards, so a
   warrior takes each one off the casters and brings it to the main tank, who waits on his spot. They
   are fought the ordinary way, piled on him.
+- **Lava Burst** erupts at one of nine fixed points and splashes 35 yards. Every spot in the room
+  is in reach of one to three of them, so it cannot be stood out of; it is healed through. It was
+  the largest damage source on the first kill (190,000).
 - **Lava.** The bots' paths avoid lava, and walks that the navigation mesh would route through the
   shallow lava on the west side go by checked waypoints instead.
 - **Potions.** The tank holding him drinks Greater Fire Protection at the pull and again whenever the
