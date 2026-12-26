@@ -745,6 +745,7 @@ Replies `resetbinds members=N cleared=N`.
 | `.raidguild outfit [name] restock` | Refill consumables and potions. |
 | `.raidguild resist on\|off [leader]` | Put on, or take off, the resistance set this fight calls for. |
 | `.raidguild give <from> <to> <item>` | Move an item between two characters' bags. |
+| `.raidguild give <from> auto <item>` | Give it to the bot that would Need it had it dropped (a boss chest you looted). |
 | `.raidguild loot <name> [item]` | Send a member to an opened chest to take an item. In game only. |
 
 #### `.raidguild gear <name>`
@@ -815,6 +816,11 @@ not. The item may be:
   items match, they are listed and nothing moves.
 
 Replies `give: '<item>' (...) from ... to ...`. Refused if the receiver has no room.
+
+With `auto` in place of a name, every bot in the giver's group on the same map is asked how it
+would roll had the item dropped, by the loot rules above, and the item goes to the one that Needs
+(a tie is rolled). If none would, the giver keeps it. This is how a boss chest is handed out: loot
+it yourself, then `.raidguild give Yourname auto <item>` for each piece.
 
 #### `.raidguild loot <name> [item]`
 

@@ -27,6 +27,7 @@
 #include "Database/DBCStores.h"
 #include "SharedDefines.h"
 #include "Util.h"
+#include "Utilities/Random.h"
 #include "RaidGuildMgr.h"
 #include "ItemEvaluator.h"
 #include "PlayerBotMgr.h"
@@ -2647,7 +2648,7 @@ bool ChatHandler::HandleRaidGuildStartCommand(char* args)
     return true;
 }
 
-// .raidguild give <from> <to> <item entry | item link | "item name">
+// .raidguild give <from> <to|auto> <item entry | item link | "item name">
 // Moves one carried item, as a trade would, between two characters in the world: the way to hand
 // a bot something without a trade window, soulbound items included. Worn items are not taken.
 // A name is matched against what the giver carries, exactly first and then as a part of the name,
@@ -2685,16 +2686,25 @@ bool ChatHandler::HandleRaidGuildGiveCommand(char* args)
     }
     if (!fromStr || !toStr || (!entry && wanted.empty()))
     {
-        SendSysMessage("Syntax: .raidguild give <from> <to> <item entry | item link | \"item name\">");
+        SendSysMessage("Syntax: .raidguild give <from> <to|auto> <item entry | item link | \"item name\">");
         SetSentErrorMessage(true);
         return false;
     }
     std::string fromName = fromStr, toName = toStr;
+    std::string lowerTo = toName;
+    std::transform(lowerTo.begin(), lowerTo.end(), lowerTo.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    bool const automatic = lowerTo == "auto";
     normalizePlayerName(fromName);
     normalizePlayerName(toName);
     Player* pFrom = ObjectAccessor::FindPlayerByName(fromName.c_str());
-    Player* pTo = ObjectAccessor::FindPlayerByName(toName.c_str());
-    if (!pFrom || !pTo || !pFrom->IsInWorld() || !pTo->IsInWorld() || pFrom == pTo)
+    Player* pTo = automatic ? pFrom : ObjectAccessor::FindPlayerByName(toName.c_str());
+    if (automatic && pFrom && !pFrom->GetGroup())
+    {
+        SendSysMessage("RaidGuild: give auto hands out to the giver's group, and they are in none.");
+        SetSentErrorMessage(true);
+        return false;
+    }
+    if (!pFrom || !pTo || !pFrom->IsInWorld() || !pTo->IsInWorld() || (pFrom == pTo && !automatic))
     {
         SendSysMessage("RaidGuild: both characters must be in the world, and different.");
         SetSentErrorMessage(true);
@@ -2762,6 +2772,44 @@ bool ChatHandler::HandleRaidGuildGiveCommand(char* args)
             PSendSysMessage("RaidGuild: %s carries nothing called '%s' in their bags.", pFrom->GetName(), wanted.c_str());
         SetSentErrorMessage(true);
         return false;
+    }
+
+    // auto: every bot of the giver's group on its map is asked how it would vote if the item had
+    // dropped, by the same rules as a real roll (DecideLootRoll), and the item goes to the one
+    // that Needs; the best-fit rule leaves one in the ordinary case, and a tie is rolled. A boss
+    // chest is looted by one person, so without this every chest item was handed out by hand.
+    if (automatic)
+    {
+        std::vector<std::pair<Player*, PartyBotAI const*>> bots;
+        LootItem const li(pItem->GetEntry(), 1, pItem->GetItemRandomPropertyId());
+        Roll roll(ObjectGuid(), li);
+        for (GroupReference* itr = pFrom->GetGroup()->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player* pMember = itr->getSource();
+            if (!pMember || pMember == pFrom || !pMember->IsInWorld() || pMember->GetMap() != pFrom->GetMap())
+                continue;
+            PartyBotAI const* pAI = pMember->AI() ? dynamic_cast<PartyBotAI const*>(pMember->AI()) : nullptr;
+            if (!pAI)
+                continue;
+            roll.playerVote[pMember->GetObjectGuid()] = ROLL_NOT_EMITED_YET;
+            bots.emplace_back(pMember, pAI);
+        }
+        std::vector<Player*> needs;
+        for (auto const& bot : bots)
+            if (bot.second->JudgeHandedOutItem(&roll) == ROLL_NEED)
+                needs.push_back(bot.first);
+        if (needs.empty())
+        {
+            PSendSysMessage("RaidGuild: none of the %u bots here would need '%s'; %s keeps it.",
+                            uint32(bots.size()), pItem->GetProto()->Name1, pFrom->GetName());
+            return true;
+        }
+        pTo = needs[urand(0, uint32(needs.size()) - 1)];
+        std::string names;
+        for (Player* p : needs)
+            names += std::string(names.empty() ? "" : ", ") + p->GetName();
+        PSendSysMessage("RaidGuild: '%s' needed by %s; going to %s.", pItem->GetProto()->Name1,
+                        names.c_str(), pTo->GetName());
     }
 
     // A soulbound item answers "not yours" to anyone but its owner, so it is rebound to the

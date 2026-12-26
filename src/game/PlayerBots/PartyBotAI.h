@@ -88,6 +88,9 @@ public:
     // tick, after DecideLootRoll has scored the item and after any person in the group has had
     // their say.
     bool AnswersLootRollsItself() const final { return true; }
+    // The vote this bot would cast on a roll, for an item handed out from somebody's bags rather
+    // than dropped (a boss chest the leader looted): .raidguild give <from> auto.
+    RollVote JudgeHandedOutItem(Roll const* pRoll) const { return DecideLootRoll(pRoll); }
 
     void CloneFromPlayer(Player const* pPlayer);
     bool AddToPlayerGroup();
