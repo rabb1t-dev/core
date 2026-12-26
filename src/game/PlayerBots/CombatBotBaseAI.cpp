@@ -7328,7 +7328,11 @@ void CombatBotBaseAI::EquipOrUseNewItem()
         // out from stat weights, because block and armour rarely outscore a two-hander's damage,
         // and the abilities lost are not stats at all.
         bool const requireShield = (m_role == ROLE_TANK) && IsShieldClass(me->GetClass());
-        sItemEvaluator.OptimizeEquipment(me, *pWeights, requireShield, m_role == ROLE_HEALER);
+        // Any armour class while a resistance set is on, as for healers: a resist set is worn for
+        // one fight and its pieces come in whatever weight they come in. Grav's fire set on
+        // 2026-12-26 came to about a hundred against a 255 target, with no shoulders at all,
+        // while Fireguard Shoulders (leather, +22 fire, +28 stamina) sat unworn in a rogue's bags.
+        sItemEvaluator.OptimizeEquipment(me, *pWeights, requireShield, m_role == ROLE_HEALER || resistTarget > 0.0f);
 
         // Roster members only. They keep what they carry for good, so what they will never wear
         // has to go somewhere, and a generated bot is gone at the end of the session anyway.

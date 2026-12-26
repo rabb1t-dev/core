@@ -115,7 +115,8 @@ cannot be changed in combat. The reply lists who is dressing and their resistanc
 The targets leave room for a Fire Resistance Aura or Totem, which adds 60 on top. Onyxia has no
 entry, because no source showed raids changing clothes for her.
 
-A bot can only wear what it carries. Put fire resistance pieces in the tanks' bags first, with
+While a set is on, a bot wears resistance pieces of any armour weight, so a warrior tank puts on
+leather or cloth fire resistance if it scores higher for the set. A bot can only wear what it carries. Put fire resistance pieces in the tanks' bags first, with
 `.raidguild give` or a trade (see [`raid-guild.md`](raid-guild.md)). `off` puts everyone back in
 their everyday gear.
 
