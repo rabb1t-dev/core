@@ -3732,8 +3732,10 @@ bool HoldsForTankAfterThreatWipe(uint32 mapId, uint32 creatureEntry)
 // on the south-west, with lava between it and the west and north floors.
 //
 // The melee arc runs from 165 to 95 degrees south of west. Magma Splash (21158), the Lava Burst
-// eruption, is radius index 21 at build 5302, 35 yards -- index 20, 25 yards, is the 1.11 row, and
-// the spots below were first chosen against that. Re-measured on the kill of 2026-12-26 (205 hits
+// eruption, is radius index 21 in every spell_template row from build 4297 to 5302, 35 yards;
+// index 20, 25 yards, is only the oldest row (4222), and the spots below were first chosen against
+// that. Classic Era logs behave like 25: 90 percent of its victims stand within 25 yards of a
+// burst point, against 27 on this server. Re-measured on the kill of 2026-12-26 (205 hits
 // from 14 bursts, victims up to 35 yards out): every melee spot round him is in reach of one to
 // three of the nine points, the rear arc of two to three, and the healer and ranged spots of one
 // or two each. A local search over the verified floor found no layout with fewer exposures that
