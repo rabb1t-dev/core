@@ -7197,14 +7197,17 @@ static char const* GetReasonToSell(Player* pPlayer, CombatBotRoles role, ItemPro
     if (ItemEvaluator::IsCosmeticArmor(pProto))
         return nullptr;
 
+    // Resistance gear is kept before the armour class is asked: a resistance set is dressed from
+    // any armour class, and on 2026-12-26 Grav sold the leather Fireguard Shoulders (+22 fire) for
+    // 4g as "wrong armour class" a minute after they were handed to him for his fire set.
+    if (pProto->HolyRes || pProto->FireRes || pProto->NatureRes || pProto->FrostRes ||
+        pProto->ShadowRes || pProto->ArcaneRes)
+        return nullptr;
+
     if (role != ROLE_HEALER && !ItemEvaluator::IsUsableArmorClass(pPlayer, pProto))
         return "wrong armour class";
 
     if (pProto->Quality >= ITEM_QUALITY_RARE)
-        return nullptr;
-
-    if (pProto->HolyRes || pProto->FireRes || pProto->NatureRes || pProto->FrostRes ||
-        pProto->ShadowRes || pProto->ArcaneRes)
         return nullptr;
 
     return "not worth wearing";
