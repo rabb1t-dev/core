@@ -2176,6 +2176,36 @@ Creature* PartyBotAI::GetPackHoldAssignment() const
         return a->GetGUIDLow() < b->GetGUIDLow();
     });
 
+    // A trash pack with a warlock in the group: the tanks take what Banish cannot hold, and leave
+    // the warlocks what it can. On 2026-12-26 two tanks met a Firewalker, a Flameguard and two
+    // Lava Elementals. Grav kept the Firewalker, Ragnar took the nearer Lava Elemental and kept it,
+    // a warlock banished the other, and the Flameguard -- immune to Banish -- went from healer to
+    // healer for thirty eight seconds and killed six of the eleven. Two pulls, two wipes. Holding
+    // the Flameguard instead leaves both elementals loose for the warlocks, and nothing on the
+    // healers.
+    auto const banishable = [](Creature const* pAdd)
+    {
+        CreatureInfo const* pInfo = pAdd->GetCreatureInfo();
+        uint32 const type = pAdd->GetCreatureType();
+        return pInfo && (type == CREATURE_TYPE_ELEMENTAL || type == CREATURE_TYPE_DEMON) &&
+               !(pInfo->mechanic_immune_mask & (1 << (MECHANIC_BANISH - 1)));
+    };
+    bool preferUnbanishable = false;
+    if (holdStyle == DT_ADD_HOLD_TANKS &&
+        std::any_of(hounds.begin(), hounds.end(), banishable) &&
+        !std::all_of(hounds.begin(), hounds.end(), banishable))
+    {
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr && !preferUnbanishable; itr = itr->next())
+        {
+            Player* pMember = itr->getSource();
+            if (!pMember || pMember->GetClass() != CLASS_WARLOCK || !pMember->IsAlive() ||
+                pMember->GetMap() != me->GetMap())
+                continue;
+            PartyBotAI const* pLockAI = pMember->AI() ? dynamic_cast<PartyBotAI const*>(pMember->AI()) : nullptr;
+            preferUnbanishable = pLockAI && pLockAI->m_spells.warlock.pBanish;
+        }
+    }
+
     // One add per holder, as every guide has it. Two each was tried on 2026-12-19 with only two
     // off-tanks and gave nothing back: an off-tank at 5,600 health does not outlast two Firesworn.
     std::map<Player*, Creature*> assigned;
@@ -2212,6 +2242,27 @@ Creature* PartyBotAI::GetPackHoldAssignment() const
             unheld.erase(kept);
         }
 
+    // A holder on something Banish can hold lets it go while something Banish cannot is loose,
+    // whether it was kept or is simply hitting the holder. The free holders below then take the
+    // unbanishable ones first, and a holder left over takes back the one already on it.
+    if (preferUnbanishable)
+    {
+        auto const unbanishableLoose = [&]()
+        {
+            return std::any_of(unheld.begin(), unheld.end(), [&](Creature* pAdd) { return !banishable(pAdd); });
+        };
+        for (auto itr = assigned.begin(); itr != assigned.end() && unbanishableLoose();)
+        {
+            if (banishable(itr->second))
+            {
+                unheld.push_back(itr->second);
+                itr = assigned.erase(itr);
+            }
+            else
+                ++itr;
+        }
+    }
+
     // Free holders take the nearest unheld hound, in holder order. By guid order instead, two
     // off-tanks ran 40 and 53 yards under Magma Shackles to Firesworn that were already on a
     // healer, past closer ones, and loose adds killed six of the raid before either arrived.
@@ -2241,6 +2292,8 @@ Creature* PartyBotAI::GetPackHoldAssignment() const
             // or a Lava Elemental's Pyroclast Barrage, loose, is aimed at whoever it is chasing
             // and takes the raid standing behind them with it. A Firewalker's damage goes to
             // random targets wherever it is held, so holding it buys back only its melee.
+            if (preferUnbanishable && banishable(a) != banishable(b))
+                return !banishable(a);
             if (holdStyle == DT_ADD_HOLD_TANKS && m_tactics)
             {
                 bool const coneA = m_tactics->GetFrontalConeRange(a->GetEntry()) > 0.0f;
@@ -2248,6 +2301,10 @@ Creature* PartyBotAI::GetPackHoldAssignment() const
                 if (coneA != coneB)
                     return coneA;
             }
+            // The one already on this holder, so a holder handed back a Lava Elemental keeps the
+            // one it has rather than taunting the other across.
+            if (preferUnbanishable && (a->GetVictim() == pHolder) != (b->GetVictim() == pHolder))
+                return a->GetVictim() == pHolder;
             return pHolder->GetDistance(a) < pHolder->GetDistance(b);
         });
         assigned[pHolder] = *nearest;
@@ -2259,6 +2316,8 @@ Creature* PartyBotAI::GetPackHoldAssignment() const
         return nullptr;
 
     m_packHoldGuid = mine->second->GetObjectGuid();
+    if (preferUnbanishable && !banishable(mine->second))
+        NoteTactic("holdunbanishable", mine->second);
     return mine->second;
 }
 
@@ -7935,6 +7994,8 @@ Unit* PartyBotAI::SelectGroupFocusTarget() const
 // than nothing, because the first hit breaks it and the cast is wasted. Aimed at anything else in
 // the pack it is a mob's whole damage output removed for the length of the fight, which at this
 // level is the difference between a healer that copes and one that does not.
+static bool IsControlInFlight(Group* pGroup, Player const* pSelf, Unit const* pTarget, SpellEntry const* pSpellEntry);
+
 bool PartyBotAI::CrowdControlOffFocus()
 {
     if (IsInDuel())
@@ -8007,6 +8068,9 @@ bool PartyBotAI::CrowdControlOffFocus()
             if (breaksOnDamage && AreOthersOnSameTarget(pAdd->GetObjectGuid()))
                 continue;
 
+            if (IsControlInFlight(pGroup, me, pAdd, pSpellEntry))
+                continue;
+
             if (!CanUseCrowdControl(pSpellEntry, pAdd))
                 continue;
 
@@ -8073,6 +8137,9 @@ bool PartyBotAI::CrowdControlOffFocus()
             // the one Banish that did land, at 1.6 seconds, held its elemental out of the whole
             // fight.
             if (breaksOnDamage && AreOthersOnSameTarget(pAttacker->GetObjectGuid()))
+                continue;
+
+            if (IsControlInFlight(pGroup, me, pAttacker, pSpellEntry))
                 continue;
 
             if (!CanUseCrowdControl(pSpellEntry, pAttacker))
@@ -11890,6 +11957,31 @@ Unit* PartyBotAI::SelectPeelTarget() const
     }
 
     return pBest;
+}
+
+// Whether another group member already has this control on its way to this target. Every caster
+// scans the attackers in the same order and takes the first one eligible, so without this they all
+// pick the same one: on 2026-12-26 four warlocks cast Banish at the same Lava Elemental within a
+// fifth of a second, three of the casts were spent on an immune target, and the second elemental
+// went unbanished. Checked by mechanic, so a Polymorph in flight and a Sap count against each other
+// only when they are the same kind of control.
+static bool IsControlInFlight(Group* pGroup, Player const* pSelf, Unit const* pTarget, SpellEntry const* pSpellEntry)
+{
+    if (!pGroup || !pTarget || !pSpellEntry)
+        return false;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || pMember == pSelf || !pMember->IsAlive() || !pMember->IsInMap(pSelf))
+            continue;
+        Spell const* pSpell = pMember->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!pSpell || !pSpell->m_spellInfo || pSpell->m_targets.getUnitTargetGuid() != pTarget->GetObjectGuid())
+            continue;
+        if (pSpell->m_spellInfo->Id == pSpellEntry->Id ||
+            (pSpellEntry->Mechanic && pSpell->m_spellInfo->Mechanic == pSpellEntry->Mechanic))
+            return true;
+    }
+    return false;
 }
 
 // Whether a taunt could be put on this target right now.
