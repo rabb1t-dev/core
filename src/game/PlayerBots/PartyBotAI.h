@@ -314,6 +314,9 @@ public:
     // Since when the only adds left are banished ones waiting for the raid to be ready.
     uint32 m_banishReleaseWaitMs = 0;
     uint32 m_banishCastMs = 0;
+    // When the last leftovercombat line was written, so a healer re-entering combat on every heal
+    // of a debuffed pet logs it twice a minute rather than every tick.
+    uint32 m_leftoverCombatLogMs = 0;
     uint32 m_banishWalkMs = 0;
     // The pack opener: see StartPackOpener.
     bool UpdatePackOpener();

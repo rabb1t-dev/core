@@ -16776,6 +16776,42 @@ Player* PartyBotAI::SelectResurrectionTarget(SpellEntry const* pSpellEntry) cons
     return pBest;
 }
 
+// Whether anything alive is fighting this bot's group: an attacker on a member or a member's pet,
+// a creature holding one of them on its threat list, or a living hostile one of them is attacking.
+// Being flagged in combat is not the same question. On 2026-12-26 Baron Geddon died with Ignite
+// Mana on two felhunters, a five minute mana burn that kept ticking after him; each tick kept the
+// pets and their warlocks in combat, the healers healing the pets were pulled in with them, and
+// for five minutes nobody would resurrect Etti and Moxy, three yards away, because the raid read
+// as fighting a corpse.
+static bool IsGroupFightingLiveEnemy(Player* pBot)
+{
+    auto const fighting = [pBot](Unit* pUnit) -> bool
+    {
+        if (!pUnit || !pUnit->IsAlive() || !pUnit->IsInMap(pBot))
+            return false;
+        for (Unit* pAttacker : pUnit->GetAttackers())
+            if (pAttacker && pAttacker->IsAlive())
+                return true;
+        for (HostileReference* pRef = pUnit->GetHostileRefManager().getFirst(); pRef; pRef = pRef->next())
+            if (pRef->isValid() && pRef->getSourceUnit() && pRef->getSourceUnit()->IsAlive())
+                return true;
+        if (Unit* pVictim = pUnit->GetVictim())
+            if (pVictim->IsAlive() && pUnit->IsHostileTo(pVictim))
+                return true;
+        return false;
+    };
+
+    Group* pGroup = pBot->GetGroup();
+    if (!pGroup)
+        return fighting(pBot) || fighting(pBot->GetPet());
+
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        if (Player* pMember = itr->getSource())
+            if (fighting(pMember) || fighting(pMember->GetPet()))
+                return true;
+    return false;
+}
+
 // Out of combat resurrection, for the whole group rather than this bot alone. A healer nobody has
 // hit yet reads as out of combat in the middle of a pull, and used to spend ten seconds raising a
 // corpse that the fight it was standing in then killed again.
@@ -16785,7 +16821,9 @@ Player* PartyBotAI::SelectResurrectionTarget(SpellEntry const* pSpellEntry) cons
 // resurrection after a wipe waits the length of one drink per corpse.
 bool PartyBotAI::TryResurrectGroupMember()
 {
-    if (!m_resurrectionSpell || IsInDuel() || IsGroupInCombat())
+    // Not whether anybody is flagged in combat, but whether anything alive is fighting: a debuff
+    // left behind by a dead boss holds the flag on its carriers for its whole duration.
+    if (!m_resurrectionSpell || IsInDuel() || IsGroupFightingLiveEnemy(me))
         return false;
 
     Player* pTarget = SelectResurrectionTarget(m_resurrectionSpell);
@@ -17394,6 +17432,13 @@ static uint32 GetLootFit(Player const* pPlayer, ItemPrototype const* pProto, uin
     return fit;
 }
 
+// Whether WantsLootItem wanted the item only for a resistance set (the three reasons it gives for
+// that), rather than as an upgrade to what the bot wears every day.
+static bool IsResistSetReason(char const* reason)
+{
+    return reason && strstr(reason, "resistance set") != nullptr;
+}
+
 // Whether this bot would wear the item, with the score that decided it.
 //
 // relative is the upgrade as a share of what the item is worth to this bot. Raw deltas from two
@@ -17557,6 +17602,10 @@ Player const* PartyBotAI::FindBetterLootFit(Roll const* pRoll, ItemPrototype con
         float otherRelative;
         bool const wants = pOtherAI->WantsLootItem(pProto, otherReason, otherDelta, otherRelative);
         if (!wants && vote.second != ROLL_NEED)
+            continue;
+        // A bot that wants it only for a resistance set greeds it, so it is no better fit to step
+        // aside for.
+        if (wants && IsResistSetReason(otherReason) && vote.second != ROLL_NEED)
             continue;
 
         uint32 const fit = GetLootFit(pOther, pProto, setClasses);
@@ -17832,8 +17881,13 @@ RollVote PartyBotAI::DecideLootRoll(Roll const* pRoll) const
             float mtDelta;
             float mtRelative;
             StatWeights const* pMainWeights = pMainAI->GetStatWeights();
+            // Not for a resistance set. Seal of the Archmagus, ten intellect, spirit and stamina and
+            // five to every resistance, read as tank gear to Grav on its stamina and fire
+            // resistance and as a +4.6 gain to his fire set, and on 2026-12-26 every caster in
+            // the raid passed a ring made for them so that he could carry it for Ragnaros.
             if (pMainWeights && IsTankGear(pProto, *pMainWeights) &&
-                pMainAI->WantsLootItem(pProto, mtReason, mtDelta, mtRelative))
+                pMainAI->WantsLootItem(pProto, mtReason, mtDelta, mtRelative) &&
+                !IsResistSetReason(mtReason))
             {
                 if (IsCombatLogged())
                     sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] roll bot='%s' %s '%s' (%u): "
@@ -17887,6 +17941,19 @@ RollVote PartyBotAI::DecideLootRoll(Roll const* pRoll) const
                      "%s, worth %+.1f", me->GetName(), pProto->Name1, pProto->ItemId, reason, delta);
         }
         return ROLL_PASS;
+    }
+
+    // Wanted only for a resistance set: greed, so a bot that would wear it every day can need it
+    // and win, and the set still gets it when nobody does.
+    if (IsResistSetReason(reason))
+    {
+        if (IsCombatLogged())
+        {
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] roll bot='%s' greeds '%s' (%u): "
+                     "%s, worth %+.1f, and nobody's everyday upgrade gives way to a resistance set",
+                     me->GetName(), pProto->Name1, pProto->ItemId, reason, delta);
+        }
+        return ROLL_GREED;
     }
 
     char const* why = nullptr;
@@ -18672,6 +18739,26 @@ void PartyBotAI::UpdateAI(uint32 const diff)
 
     if (KeepMountedTravel(pLeader))
         return;
+
+    // A combat flag nothing alive is behind any more: a dead boss's debuff ticking on somebody, or
+    // a heal on a pet that debuff keeps in combat. Let it go, so this bot does what a group does
+    // after a fight -- resurrect, drink, buff -- rather than waiting out the debuff. Resurrection
+    // cannot be cast in combat at all, so without this a healer topping up such a pet never
+    // raises anybody. Not while this bot has a target of its own, and nothing here touches the
+    // player.
+    if (me->IsInCombat() && !me->GetVictim() && !IsInDuel() && !IsGroupFightingLiveEnemy(me))
+    {
+        me->ClearInCombat();
+        uint32 const nowMs = WorldTimer::getMSTime();
+        if (IsCombatLogged() &&
+            (!m_leftoverCombatLogMs || WorldTimer::getMSTimeDiff(m_leftoverCombatLogMs, nowMs) >= 30000))
+        {
+            m_leftoverCombatLogMs = nowMs;
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] leftovercombat bot='%s' role=%s left combat: nothing alive is fighting the group",
+                     me->GetName(), GetRoleName(GetRole()));
+        }
+    }
 
     if (!me->IsInCombat())
     {
@@ -20237,10 +20324,52 @@ bool PartyBotAI::CheckForDispelTargets()
         return false;
     };
 
+    // Then the group's pets, when no member needed it. Nothing dispelled a pet before, so a dead
+    // boss's Ignite Mana ran its whole five minutes on two felhunters on 2026-12-26 and held the
+    // raid in combat for all of it. Same rules as for a member: removable by this spell, worth it
+    // in a real fight, and one healer per pet per few seconds.
+    auto const tryDispelPet = [this](SpellEntry const* pSpellEntry) -> bool
+    {
+        static std::mutex s_petDispelLock;
+        static std::map<ObjectGuid, uint32> s_petDispelClaims;
+
+        if (!pSpellEntry)
+            return false;
+        Group* pGroup = me->GetGroup();
+        if (!pGroup)
+            return false;
+
+        bool const inFight = IsGroupFightingLiveEnemy(me);
+        uint32 const nowMs = WorldTimer::getMSTime();
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player* pMember = itr->getSource();
+            Pet* pPet = pMember ? pMember->GetPet() : nullptr;
+            if (!pPet || !pPet->IsAlive() || !me->IsValidHelpfulTarget(pPet) ||
+                !IsValidDispelTarget(pPet, pSpellEntry) ||
+                !me->IsWithinDist(pPet, 30.0f) || !me->IsWithinLOSInMap(pPet))
+                continue;
+            if (inFight && !IsWorthDispelling(pPet, pSpellEntry))
+                continue;
+            {
+                std::lock_guard<std::mutex> guard(s_petDispelLock);
+                auto const claim = s_petDispelClaims.find(pPet->GetObjectGuid());
+                if (claim != s_petDispelClaims.end() && WorldTimer::getMSTimeDiff(claim->second, nowMs) < 4000)
+                    continue;
+                s_petDispelClaims[pPet->GetObjectGuid()] = nowMs;
+            }
+            if (CanTryToCastSpell(pPet, pSpellEntry) && DoCastSpell(pPet, pSpellEntry) == SPELL_CAST_OK)
+                return true;
+            std::lock_guard<std::mutex> guard(s_petDispelLock);
+            s_petDispelClaims.erase(pPet->GetObjectGuid());
+        }
+        return false;
+    };
+
     switch (me->GetClass())
     {
         case CLASS_PALADIN:
-            return tryDispel(m_spells.paladin.pCleanse);
+            return tryDispel(m_spells.paladin.pCleanse) || tryDispelPet(m_spells.paladin.pCleanse);
         case CLASS_SHAMAN:
             return tryDispel(m_spells.shaman.pCureDisease) ||
                    tryDispel(m_spells.shaman.pCurePoison);
@@ -20249,7 +20378,8 @@ bool PartyBotAI::CheckForDispelTargets()
         case CLASS_PRIEST:
             return tryDispel(m_spells.priest.pDispelMagic) ||
                    tryDispel(m_spells.priest.pAbolishDisease ? m_spells.priest.pAbolishDisease
-                                                             : m_spells.priest.pCureDisease);
+                                                             : m_spells.priest.pCureDisease) ||
+                   tryDispelPet(m_spells.priest.pDispelMagic);
         case CLASS_DRUID:
             return tryDispel(m_spells.druid.pAbolishPoison ? m_spells.druid.pAbolishPoison
                                                            : m_spells.druid.pCurePoison) ||
