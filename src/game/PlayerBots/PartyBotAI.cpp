@@ -17589,7 +17589,13 @@ Player* PartyBotAI::SelectShieldTarget() const
             // A shield on a warrior or bear tank eats the hits their rage comes from, so it costs
             // threat as well as four hundred mana. Eight shields in one Emperor fight, half of them
             // on the tank, were most of what emptied the priest. Kept for when it is life or death.
-            if (pMember->GetPowerType() == POWER_RAGE && GetEffectiveRole(pMember) == ROLE_TANK &&
+            //
+            // The same for any warrior with something hitting it, not only the role tank: the
+            // Majordomo Elite holders are damage warriors in Defensive Stance, and on 2026-12-26
+            // they drew most of 34 shields, 17,000 mana, at a five hundred mana shield per one of
+            // the Elites' 900 swings.
+            if (pMember->GetPowerType() == POWER_RAGE &&
+                (GetEffectiveRole(pMember) == ROLE_TANK || !pMember->GetAttackers().empty()) &&
                 pMember->GetHealthPercent() >= PB_SHIELD_RAGE_TANK_EMERGENCY_PCT)
                 continue;
 

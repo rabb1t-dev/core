@@ -2554,10 +2554,16 @@ SpellEntry const* CombatBotBaseAI::SelectMostEfficientHealingSpell(Unit const* p
     // when nothing else in the book can be cast.
     bool const holdGreaterHeal = pTarget->GetHealthPercent() > CB_GREATER_HEAL_ABOVE_PCT;
 
+    // Among the ranks that fit the hole about as well as the best fit does, the one that heals the
+    // most per point of mana. Closest fit alone took whichever spell landed nearest, and on
+    // Majordomo, 2026-12-26, that was top-rank Flash Heal and Greater Heal ranks four and five at
+    // 2.0 to 2.4 healing per mana while Heal and the lower ranks sat at 2.5 to 4.0 in the same
+    // book; the healers were dry at ninety seconds. "About as well" is within a fifth of the hole
+    // or 150, whichever is larger, past the best fit's own miss.
     auto pick = [&](bool skipGreaterHeal) -> SpellEntry const*
     {
-        SpellEntry const* pHealSpell = nullptr;
-        int32 healthDiff = INT32_MAX;
+        struct Option { SpellEntry const* spell; int32 diff; float perMana; };
+        std::vector<Option> options;
 
         // The rank closest to the hole, judged by what each would really heal. The list is ordered
         // by base points, which is no longer the order once spell power is added -- the bonus
@@ -2574,13 +2580,32 @@ SpellEntry const* CombatBotBaseAI::SelectMostEfficientHealingSpell(Unit const* p
             if (!CanTryToCastSpell(pTarget, pSpellEntry))
                 continue;
 
-            int32 const diff = std::abs(EstimateHealAmount(pTarget, pSpellEntry) - missingHealth);
-            if (diff < healthDiff)
-            {
-                healthDiff = diff;
-                pHealSpell = pSpellEntry;
-            }
+            int32 const amount = EstimateHealAmount(pTarget, pSpellEntry);
+            uint32 const cost = Spell::CalculatePowerCost(pSpellEntry, me, nullptr, nullptr, false);
+            float const fitted = float(std::min(amount, missingHealth));
+            options.push_back({ pSpellEntry, std::abs(amount - missingHealth),
+                                cost ? fitted / float(cost) : fitted });
         }
+
+        if (options.empty())
+            return nullptr;
+
+        int32 best = INT32_MAX;
+        for (Option const& o : options)
+            best = std::min(best, o.diff);
+        int32 const slack = best + std::max(150, missingHealth / 5);
+
+        SpellEntry const* pHealSpell = nullptr;
+        float bestPerMana = -1.0f;
+        int32 bestDiff = INT32_MAX;
+        for (Option const& o : options)
+            if (o.diff <= slack &&
+                (o.perMana > bestPerMana || (o.perMana == bestPerMana && o.diff < bestDiff)))
+            {
+                pHealSpell = o.spell;
+                bestPerMana = o.perMana;
+                bestDiff = o.diff;
+            }
 
         return pHealSpell;
     };
