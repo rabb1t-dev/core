@@ -3731,8 +3731,15 @@ bool HoldsForTankAfterThreatWipe(uint32 mapId, uint32 creatureEntry)
 // and each was checked again individually. He sits on an island of rock reached by a land bridge
 // on the south-west, with lava between it and the west and north floors.
 //
-// The melee arc runs from 165 to 95 degrees south of west, where it is 23 to 27 yards from every
-// Lava Burst point but the west one (812 -821) -- Magma Splash (21158) is radius index 20, 25 yards.
+// The melee arc runs from 165 to 95 degrees south of west. Magma Splash (21158), the Lava Burst
+// eruption, is radius index 21 at build 5302, 35 yards -- index 20, 25 yards, is the 1.11 row, and
+// the spots below were first chosen against that. Re-measured on the kill of 2026-12-26 (205 hits
+// from 14 bursts, victims up to 35 yards out): every melee spot round him is in reach of one to
+// three of the nine points, the rear arc of two to three, and the healer and ranged spots of one
+// or two each. A local search over the verified floor found no layout with fewer exposures that
+// did not give them back to Intense Heat, and the only melee spots in reach of fewer points are in
+// front of him, where a fifth of the swings were parried or blocked. So this is a cost of the
+// fight, not of the layout; see docs/guide/raiding.md.
 // The main tank stands at 130 degrees.
 //
 // Intense Heat (21155) is radius index 9, twenty yards round a random mana user, and throws
