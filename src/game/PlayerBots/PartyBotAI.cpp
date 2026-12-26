@@ -18276,10 +18276,14 @@ bool PartyBotAI::IsOnlyWearerOfSetPiece(ItemPrototype const* pProto) const
 // because the priority took anything that scored as an upgrade for him.
 static bool IsTankGear(ItemPrototype const* pProto, StatWeights const& weights)
 {
-    if (pProto->InventoryType == INVTYPE_SHIELD)
-        return true;
-
     ResolvedStats const all = sItemEvaluator.ResolveItem(pProto);
+
+    // A shield, unless it is a healer's: Malistar's Defender (+12 Intellect, +9 Spirit, 9 mana
+    // per five seconds) went to Grav on 2026-12-26 at +68.8, all of it armour, while five resto
+    // shamans never got to weigh it. A caster's shield goes by the ordinary upgrade rules.
+    if (pProto->InventoryType == INVTYPE_SHIELD)
+        return !(all.intellect > 0 || all.spi > 0 || all.mp5 > 0 || all.spheal > 0 || all.spdmg > 0);
+
     ResolvedStats tank;
     tank.armor = all.armor;
     tank.stam = all.stam;

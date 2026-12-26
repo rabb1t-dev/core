@@ -2833,6 +2833,12 @@ bool ChatHandler::HandleRaidGuildGiveCommand(char* args)
     pFrom->SaveInventoryAndGoldToDB();
     pTo->SaveInventoryAndGoldToDB();
 
+    // As a trade does: the bot weighs what it was handed and puts it on if it is better. Without
+    // this four chest items handed out on 2026-12-26 sat in the bags.
+    if (pTo->IsBot())
+        if (CombatBotBaseAI* pAI = dynamic_cast<CombatBotBaseAI*>(pTo->AI()))
+            pAI->EquipOrUseNewItem();
+
     PSendSysMessage("give: '%s' (%u) from %s to %s", pItem->GetProto()->Name1, entry, pFrom->GetName(), pTo->GetName());
     return true;
 }

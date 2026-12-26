@@ -304,7 +304,8 @@ rules are built so that exactly one bot ends up wanting any given item.
 3. **Class quest items** for the bot's own class (an item with no slot, restricted to a few
    classes, such as the hunter's Mature Black Dragon Sinew): **Need**, while it does not already
    hold its limit.
-4. **Tank gear for the main tank.** If the main tank is in the roll, and the item is a shield or
+4. **Tank gear for the main tank.** If the main tank is in the roll, and the item is a shield
+   without healer or caster stats or
    gets at least half of its value to the main tank from armour, stamina, defense, dodge, parry,
    block, block value and resistances, and it is an upgrade for the main tank, then the main tank
    Needs and every other bot passes. The main tank has **no** priority on anything else: a weapon
@@ -820,7 +821,8 @@ Replies `give: '<item>' (...) from ... to ...`. Refused if the receiver has no r
 With `auto` in place of a name, every bot in the giver's group on the same map is asked how it
 would roll had the item dropped, by the loot rules above, and the item goes to the one that Needs
 (a tie is rolled). If none would, the giver keeps it. This is how a boss chest is handed out: loot
-it yourself, then `.raidguild give Yourname auto <item>` for each piece.
+it yourself, then `.raidguild give Yourname auto <item>` for each piece. A bot handed an item by `give`, auto
+or not, weighs it at once and puts it on if it is better.
 
 #### `.raidguild loot <name> [item]`
 
