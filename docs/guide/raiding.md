@@ -305,7 +305,8 @@ Majordomo cannot be killed. The encounter is won when his eight adds, four Flame
 four Flamewaker Elites, are dead. An attack order on him is treated as an order on them.
 
 - The main tank holds Majordomo.
-- Healers die first. Mages polymorph the Healers waiting their turn.
+- Elites die first, while mages keep all four Healers polymorphed. Then the Healers, one at a time:
+  once half the adds are dead Majordomo makes the Healers immune to Polymorph anyway.
 - Warriors hold the Elites at four fixed spots on the raid's side of the room, far enough apart that
   no Blast Wave reaches a second holder.
 - Casters and healers stand 21 yards from the Healers (Shadow Shock) and outside the Elites' ten

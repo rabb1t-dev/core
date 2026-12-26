@@ -1789,11 +1789,12 @@ DungeonTactics const g_dungeonTactics[] =
         // time -- for Garr that is the point, since each explodes on death (Eruption, 15 yards)
         // and a stack of them dying together is the wipe.
         //
-        // Majordomo's eight adds last, Healers before Elites: the Healers' Shadow Shock is the
-        // raid-wide damage (twenty yards around each, every ~18 s), and the Elites, immune to
-        // stun, polymorph and interrupt, are the ones worth leaving on the tanks.
+        // Majordomo's eight adds last, Elites before Healers, with every Healer sheeped until the
+        // Elites are dead (PartyBotAI::UpdateSheepPlan). Healers first left the four Elites, immune
+        // to stun, polymorph and interrupt, on their holders for eighty seconds under a growing
+        // stack of Encouragement, and on 2026-12-26 they killed seven warriors that way.
         /* focusFirst */ { NPC_FLAMEWAKER_PRIEST, NPC_FIREWALKER, NPC_FLAMEWAKER, NPC_FIRESWORN,
-                           NPC_FLAMEWAKER_HEALER, NPC_FLAMEWAKER_ELITE },
+                           NPC_FLAMEWAKER_ELITE, NPC_FLAMEWAKER_HEALER },
 
 
         /* creatures */

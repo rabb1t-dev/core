@@ -9063,9 +9063,32 @@ void PartyBotAI::UpdateSheepPlan() const
         }
     if (!pKill)
         return;
-    m_sheepKillGuid = pKill->GetObjectGuid();
-    if (live < 2)
-        return;
+
+    // Every Healer held while an Elite is up, and the Elites killed first; then the Healers, one at
+    // a time as before. Healers first left four Elites on their holders for eighty seconds while
+    // each death added a stack of Encouragement (21086, +8% damage), and on 2026-12-26 their melee
+    // did 192,000, the last swings at 1,900, and killed seven warriors; Era kills take 43,000 from
+    // it, alternating and usually opening on an Elite. With the Elites dead, Majordomo's Immunity
+    // (21087, at half the adds) makes the Healers polymorph-immune anyway.
+    bool othersUp = false;
+    if (uint32 const packBoss = GetKillFirstAddBoss(me->GetMapId(), entry))
+    {
+        std::list<Unit*> enemies;
+        me->GetEnemyListInRadiusAround(me, 150.0f, enemies);
+        for (Unit* pUnit : enemies)
+            if (Creature const* pOther = pUnit ? pUnit->ToCreature() : nullptr)
+                if (pOther->GetEntry() != entry && pOther->IsAlive() && pOther->IsInCombat() &&
+                    GetKillFirstAddBoss(me->GetMapId(), pOther->GetEntry()) == packBoss)
+                    othersUp = true;
+    }
+    if (othersUp)
+        pKill = nullptr;
+    else
+    {
+        m_sheepKillGuid = pKill->GetObjectGuid();
+        if (live < 2)
+            return;
+    }
 
     // Dead mages keep their place too, so one dying moves nobody else's Healer.
     std::vector<Player*> mages;
