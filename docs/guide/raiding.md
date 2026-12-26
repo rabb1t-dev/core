@@ -306,6 +306,8 @@ four Flamewaker Elites, are dead. An attack order on him is treated as an order 
 
 - The main tank holds Majordomo.
 - Healers die first. Mages polymorph the Healers waiting their turn.
+- Pull at full mana: run `.raidguild status ready` and wait for YES. The fight is a healer-mana
+  race; pulled at 75% the healers ran dry at 60 seconds, against 140 on a kill pulled at 86%.
 - Warriors hold the Elites at four fixed spots on the raid's side of the room, far enough apart that
   no Blast Wave reaches a second holder.
 - Casters and healers stand 21 yards from the Healers (Shadow Shock) and outside the Elites' ten

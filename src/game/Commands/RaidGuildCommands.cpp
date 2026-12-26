@@ -710,8 +710,61 @@ bool ChatHandler::HandleRaidGuildRezCommand(char* args)
 // Who is actually in the world and where the group put them. Logging out takes a while and
 // joining a group takes a couple of seconds, so anything waiting on either needs to be able
 // to ask rather than assume.
-bool ChatHandler::HandleRaidGuildStatusCommand(char* /*args*/)
+// .raidguild status ready: one line saying whether the raid can pull. Majordomo on 2026-12-26 was
+// pulled with the healers at 75 percent mana, against 86 on the kill four days before; they were
+// dry at 60 seconds instead of 140, and the fight was lost there. Healers want 95, other mana users
+// 80; the dead and anyone still in combat are named too.
+static void ReportRaidGuildReady(ChatHandler* handler)
 {
+    std::string lowHealers, lowCasters, dead, fighting;
+    uint32 healers = 0, minHealer = 100, minHealerSum = 0;
+    for (RaidGuildMember const& member : sRaidGuildMgr.GetRoster())
+    {
+        Player* pPlayer = sRaidGuildMgr.FindSummonedMember(member);
+        if (!pPlayer || !pPlayer->IsInWorld())
+            continue;
+        if (!pPlayer->IsAlive())
+        {
+            dead += " " + member.name;
+            continue;
+        }
+        if (pPlayer->IsInCombat())
+            fighting += " " + member.name;
+        if (pPlayer->GetPowerType() != POWER_MANA || !pPlayer->GetMaxPower(POWER_MANA))
+            continue;
+        uint32 const pct = pPlayer->GetPower(POWER_MANA) * 100 / pPlayer->GetMaxPower(POWER_MANA);
+        if (member.role == ROLE_HEALER)
+        {
+            ++healers;
+            minHealerSum += pct;
+            minHealer = std::min(minHealer, pct);
+            if (pct < 95)
+                lowHealers += " " + member.name + "=" + std::to_string(pct);
+        }
+        else if (pct < 80)
+            lowCasters += " " + member.name + "=" + std::to_string(pct);
+    }
+    bool const ready = lowHealers.empty() && lowCasters.empty() && dead.empty() && fighting.empty();
+    handler->PSendSysMessage("ready %s healers=%u healer_mana_min=%u healer_mana_avg=%u",
+        ready ? "YES" : "NO", healers, healers ? minHealer : 0, healers ? minHealerSum / healers : 0);
+    if (!lowHealers.empty())
+        handler->PSendSysMessage("  healers under 95:%s", lowHealers.c_str());
+    if (!lowCasters.empty())
+        handler->PSendSysMessage("  casters under 80:%s", lowCasters.c_str());
+    if (!dead.empty())
+        handler->PSendSysMessage("  dead:%s", dead.c_str());
+    if (!fighting.empty())
+        handler->PSendSysMessage("  in combat:%s", fighting.c_str());
+}
+
+bool ChatHandler::HandleRaidGuildStatusCommand(char* args)
+{
+    if (args && strcmp(args, "ready") == 0)
+    {
+        ReportRaidGuildReady(this);
+        return true;
+    }
+
     uint32 online = 0;
     uint32 grouped = 0;
 

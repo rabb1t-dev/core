@@ -659,6 +659,7 @@ with `spec` first. Replies `builddeleted entry=...`.
 | `.raidguild summon [leader] [name...]` | Bring members into the world around the leader, in the leader's group. |
 | `.raidguild dismiss [name...]` | Take members out of the group and log them out, saving them. |
 | `.raidguild status` | Who is in the world, where, and in which group and subgroup. |
+| `.raidguild status ready` | Whether the raid can pull: YES, or the healers under 95% mana, other casters under 80%, the dead and anyone in combat. |
 | `.raidguild subgroup <0-8> <name> [name...]` | Seat several members in one subgroup. |
 | `.raidguild attune [leader] [name]` | Copy the leader's attunements onto summoned members. |
 | `.raidguild resetbinds [name]` | Drop members' personal instance binds. |
