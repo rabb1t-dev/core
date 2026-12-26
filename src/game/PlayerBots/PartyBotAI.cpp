@@ -20,6 +20,7 @@
 #include "BotProvisions.h"
 #include "Player.h"
 #include "Corpse.h"
+#include "Bag.h"
 #include "CreatureAI.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
@@ -18027,11 +18028,52 @@ bool PartyBotAI::WantsLootItem(ItemPrototype const* pProto, char const*& reason,
                              pProto->InventoryType == INVTYPE_HOLDABLE ||
                              pProto->InventoryType == INVTYPE_WEAPONOFFHAND;
 
+    // Beside a two-hander, a hand is judged as a pair with the best partner the bot carries. The
+    // resto shamans all wield staves: Malistar's Defender went into one's bags on 2026-12-26 for
+    // the day a healing one-hander drops, and weighed against the staff alone that one-hander
+    // would always lose and the shield never be worn. The equip pass already pairs hands from the
+    // bags; this lets the roll see the same pair. No partner carried leaves the old judgement.
+    float pairDelta = 0.0f;
+    bool pairJudged = false;
+    StatWeights const* pPairWeights = GetStatWeights();
+    bool const mainTwoHand = pMainHand && pMainHand->GetProto()->InventoryType == INVTYPE_2HWEAPON;
+    bool const oneHandWeapon = pProto->InventoryType == INVTYPE_WEAPON ||
+                               pProto->InventoryType == INVTYPE_WEAPONMAINHAND;
+    if (pPairWeights && mainTwoHand && (offHandOnly || oneHandWeapon) && me->CanUseItem(pProto) == EQUIP_ERR_OK)
+    {
+        float bestPartner = -1.0f;
+        auto const consider = [&](Item* pItem)
+        {
+            ItemPrototype const* pHeld = pItem ? pItem->GetProto() : nullptr;
+            if (!pHeld || me->CanUseItem(pHeld) != EQUIP_ERR_OK)
+                return;
+            bool const partner = offHandOnly
+                ? (pHeld->InventoryType == INVTYPE_WEAPON || pHeld->InventoryType == INVTYPE_WEAPONMAINHAND)
+                : (pHeld->InventoryType == INVTYPE_SHIELD || pHeld->InventoryType == INVTYPE_HOLDABLE ||
+                   (pHeld->InventoryType == INVTYPE_WEAPONOFFHAND && me->CanDualWield()));
+            if (partner)
+                bestPartner = std::max(bestPartner,
+                    sItemEvaluator.Score(sItemEvaluator.ResolveItem(pHeld, pItem), *pPairWeights));
+        };
+        for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+            consider(me->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
+        for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
+            if (Bag* pBag = dynamic_cast<Bag*>(me->GetItemByPos(INVENTORY_SLOT_BAG_0, bag)))
+                for (uint32 i = 0; i < pBag->GetBagSize(); ++i)
+                    consider(pBag->GetItemByPos(uint8(i)));
+        if (bestPartner >= 0.0f)
+        {
+            float const twoHand = sItemEvaluator.Score(sItemEvaluator.ResolveItem(pMainHand->GetProto(), pMainHand), *pPairWeights);
+            pairDelta = sItemEvaluator.Score(sItemEvaluator.ResolveItem(pProto), *pPairWeights) + bestPartner - twoHand;
+            pairJudged = true;
+        }
+    }
+
     if (me->CanUseItem(pProto) != EQUIP_ERR_OK)
         reason = "cannot use it at all";
     // An off-hand scores against an empty slot, so beside a two-hander it reads as a full upgrade:
     // Mogrim's staff took Draconian Deflector from both tanks as worth "100%" of itself.
-    else if (offHandOnly && pMainHand && pMainHand->GetProto()->InventoryType == INVTYPE_2HWEAPON)
+    else if (offHandOnly && mainTwoHand && !pairJudged)
         reason = "does not fit beside its two-handed weapon";
     // A shield is a tank's item on a warrior. Scored against a damage warrior's off-hand weapon
     // it reads as a small upgrade, and on 2026-12-19 Slam, fury with Phase Blade in the off-hand,
@@ -18049,7 +18091,15 @@ bool PartyBotAI::WantsLootItem(ItemPrototype const* pProto, char const*& reason,
         // replaced rather than the drop in isolation. Passed as a prototype with no Item behind it,
         // since the instance does not exist until somebody wins it: random-property enchantments
         // are invisible here, which understates a few drops and never overstates one.
-        delta = sItemEvaluator.UpgradeDelta(me, pProto, nullptr, *pWeights);
+        delta = pairJudged ? pairDelta : sItemEvaluator.UpgradeDelta(me, pProto, nullptr, *pWeights);
+
+        if (delta > 0.0f && pairJudged)
+        {
+            float const worth = sItemEvaluator.Score(sItemEvaluator.ResolveItem(pProto), *pWeights);
+            relative = delta / std::max(worth, 1.0f);
+            reason = "better than its two-hander, paired with what it carries";
+            return true;
+        }
 
         if (delta > 0.0f)
         {

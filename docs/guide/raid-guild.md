@@ -315,7 +315,10 @@ rules are built so that exactly one bot ends up wanting any given item.
    or not, and the roll decides. If a person of that class is in the group, the bots weigh the
    piece by the normal rules instead.
 6. **Upgrades.** Otherwise a bot Needs if the item would improve its loadout, or would once a
-   set bonus is counted, or would improve a resistance set it wears (see above). Among the bots
+   set bonus is counted, or would improve a resistance set it wears (see above). A bot holding a
+   two-hander judges a one-hander or a shield as a pair with the best partner it carries in its
+   bags: a shaman with a shield in its bags weighs a healing mace as mace plus shield against its
+   staff. Among the bots
    that want it, the best fit Needs and the rest pass: a set piece for the set's class, then armour
    that is the bot's heaviest class, then the main tank over another tank, then the larger
    upgrade relative to the item's value, then the lower guid.
