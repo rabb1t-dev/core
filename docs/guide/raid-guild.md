@@ -310,9 +310,9 @@ rules are built so that exactly one bot ends up wanting any given item.
    Needs and every other bot passes. The main tank has **no** priority on anything else: a weapon
    or a damage piece goes by the rules below like any other drop.
 5. **Class set pieces.** For a set tied to a class (by the items or by the quests that hand them
-   out), one bot of that class collects the whole set: the one already holding the most pieces,
-   then the lower guid. It Needs; the others pass. If a person of that class is in the group,
-   there is no collector and the normal rules apply.
+   out), every bot of that class that can wear it and does not have that piece yet Needs, upgrade
+   or not, and the roll decides. If a person of that class is in the group, the bots weigh the
+   piece by the normal rules instead.
 6. **Upgrades.** Otherwise a bot Needs if the item would improve its loadout, or would once a
    set bonus is counted, or would improve a resistance set it wears (see above). Among the bots
    that want it, the best fit Needs and the rest pass: a set piece for the set's class, then armour

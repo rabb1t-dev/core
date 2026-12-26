@@ -453,8 +453,8 @@ you are not allowed to loot (so they become skinnable), set `PartyBot.LootCorpse
   is the main tank's: it needs, every other bot passes.
 - **Thunderfury parts** (both Bindings of the Windseeker and the Essence of the Firelord) go to the
   main tank only.
-- **Set pieces** go to the one bot of that class already collecting the set, upgrade or not, so the
-  set bonuses build up on one character. A set piece nobody else in the group can wear is needed by
+- **Set pieces** are needed by every bot of that class that does not have the piece yet, upgrade
+  or not, and the dice decide. A set piece nobody else in the group can wear is needed by
   its class even if it scores lower than what the bot wears now.
 - **Class quest items** (Mature Black Dragon Sinew, for example) are needed by a bot of that class
   that does not already hold one.

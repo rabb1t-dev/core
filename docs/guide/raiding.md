@@ -475,7 +475,7 @@ The summon sets group loot with an uncommon threshold. Bots roll on everything a
   rolled for like anything else.
 - **Thunderfury parts** (both Bindings of the Windseeker, from Garr and Baron Geddon, and the Essence
   of the Firelord from Ragnaros) go to the main tank only.
-- **Set pieces** go to the bot of that class already collecting the set.
+- **Set pieces** are rolled for by every bot of that class that does not have the piece yet.
 - **Everything else** goes by need: a bot needs an item only if its stat weights say it is an
   upgrade and no other bot in the roll gains clearly more. Otherwise it passes.
 

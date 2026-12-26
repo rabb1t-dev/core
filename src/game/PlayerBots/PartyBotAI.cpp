@@ -18142,13 +18142,18 @@ bool PartyBotAI::IsOnlyWearerOfSetPiece(ItemPrototype const* pProto) const
     return true;
 }
 
-// The bot in this group collecting the class set this item belongs to, or null when there is
-// none to collect for: not a class set, nobody here can wear it, the collector already has this
-// piece, or a person of the class is in the group and rolls for it themselves.
+// Whether this bot rolls Need on a class set piece regardless of how it scores: it is of the class,
+// can wear it, does not have this piece yet, and no person of the class is in the group (a person
+// rolls for it themselves, and the bots then weigh it on its stats like anything else).
 //
-// One per set, so the pieces come together on one character instead of one each on five shamans,
-// none of whom ever reaches a bonus. Every bot asks the same question and gets the same answer:
-// the most pieces of the set already held, worn or carried or banked, then the lower guid.
+// Every bot of the class rolls, so the pieces spread by the dice. This used to be one collector per
+// set, the bot already holding the most pieces, so the pieces would come together on one character
+// for the bonuses: on 2026-12-26 that gave Slick four Nightslayer pieces while every other rogue
+// passed on all of them, gearing one rogue at a time.
+//
+// Still upgrade or not, which is what the rule was for: each piece weighed alone was passed by
+// every shaman (Earthfury Boots and Gauntlets on 2026-12-24 lost to their healing gear on stats),
+// and kept in the bags the equip pass puts the set on once enough bonuses beat what is worn.
 // Whether an item is tank gear to the bot weighing it: a shield, or a piece whose worth to that
 // bot comes at least half from what keeps a tank alive -- armour, stamina, defense, avoidance,
 // block and resistances. The main tank's loot priority is for these alone. Gutgore Ripper, a
@@ -18176,58 +18181,27 @@ static bool IsTankGear(ItemPrototype const* pProto, StatWeights const& weights)
     return total > 0.0f && sItemEvaluator.Score(tank, weights) >= 0.5f * total;
 }
 
-static Player* FindSetCollector(Player const* pAsker, ItemPrototype const* pProto)
+static bool NeedsClassSetPiece(Player const* pAsker, ItemPrototype const* pProto)
 {
     if (!pAsker || !pProto || !pProto->ItemSet || pProto->InventoryType == INVTYPE_NON_EQUIP)
-        return nullptr;
+        return false;
 
     uint32 const setClasses = GetItemSetClassMask(pProto->ItemSet);
-    if (!setClasses || setClasses == CLASSMASK_ALL_PLAYABLE)
-        return nullptr;
+    if (!setClasses || setClasses == CLASSMASK_ALL_PLAYABLE || !(pAsker->GetClassMask() & setClasses))
+        return false;
+    if (pAsker->CanUseItem(pProto) != EQUIP_ERR_OK || pAsker->GetItemCount(pProto->ItemId, true) > 0)
+        return false;
 
     Group* pGroup = const_cast<Group*>(pAsker->GetGroup());
     if (!pGroup)
-        return nullptr;
-
-    static std::unordered_map<uint32, std::vector<uint32>> const setItems = []()
-    {
-        std::unordered_map<uint32, std::vector<uint32>> items;
-        for (auto const& itr : sObjectMgr.GetItemPrototypeMap())
-            if (itr.second.ItemSet)
-                items[itr.second.ItemSet].push_back(itr.second.ItemId);
-        return items;
-    }();
-    auto const pieces = setItems.find(pProto->ItemSet);
-    if (pieces == setItems.end())
-        return nullptr;
-
-    Player* pBest = nullptr;
-    uint32 bestHeld = 0;
+        return false;
     for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
     {
-        Player* pMember = itr->getSource();
-        if (!pMember || !(pMember->GetClassMask() & setClasses))
-            continue;
-        if (!pMember->IsBot())
-            return nullptr;
-        if (!dynamic_cast<PartyBotAI const*>(pMember->AI()) || pMember->CanUseItem(pProto) != EQUIP_ERR_OK)
-            continue;
-
-        uint32 held = 0;
-        for (uint32 itemId : pieces->second)
-            if (pMember->GetItemCount(itemId, true) > 0)
-                ++held;
-
-        if (!pBest || held > bestHeld || (held == bestHeld && pMember->GetGUIDLow() < pBest->GetGUIDLow()))
-        {
-            pBest = pMember;
-            bestHeld = held;
-        }
+        Player const* pMember = itr->getSource();
+        if (pMember && (pMember->GetClassMask() & setClasses) && !pMember->IsBot())
+            return false;
     }
-
-    if (!pBest || pBest->GetItemCount(pProto->ItemId, true) > 0)
-        return nullptr;
-    return pBest;
+    return true;
 }
 
 RollVote PartyBotAI::DecideLootRoll(Roll const* pRoll) const
@@ -18348,19 +18322,16 @@ RollVote PartyBotAI::DecideLootRoll(Roll const* pRoll) const
         }
     }
 
-    // A class set piece goes to the one bot collecting that set, upgrade or not. Each piece was
-    // weighed alone and passed by every shaman: Earthfury Boots and Gauntlets on 2026-12-24 lost
-    // to their healing gear on stats, and the set bonuses that are the point of the set never got
-    // the chance. Kept in the bags (an epic is never sold), the equip pass puts the set on once
-    // enough pieces unlock enough bonuses to beat what is worn.
-    if (Player const* pCollector = FindSetCollector(me, pProto))
+    // A class set piece: every bot of the class without it rolls Need, upgrade or not
+    // (NeedsClassSetPiece). Kept in the bags (an epic is never sold), the equip pass puts the set
+    // on once enough pieces unlock enough bonuses to beat what is worn.
+    if (NeedsClassSetPiece(me, pProto))
     {
-        bool const mine = pCollector == me;
         if (IsCombatLogged())
-            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] roll bot='%s' %s '%s' (%u): "
-                     "a piece of the set '%s' is collecting", me->GetName(),
-                     mine ? "needs" : "passes on", pProto->Name1, pProto->ItemId, pCollector->GetName());
-        return mine ? ROLL_NEED : ROLL_PASS;
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] roll bot='%s' needs '%s' (%u): "
+                     "a set piece for its class it does not have; every bot of the class rolls",
+                     me->GetName(), pProto->Name1, pProto->ItemId);
+        return ROLL_NEED;
     }
 
     char const* reason;
