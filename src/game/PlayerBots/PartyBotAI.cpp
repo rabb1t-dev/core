@@ -6918,6 +6918,16 @@ bool PartyBotAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* pSpell
         (pSpellEntry->GetCastTime(me) > 0 || pSpellEntry->IsChanneledSpell()))
         return false;
 
+    // Not into a timed interrupt (UpdateLockoutWindow): a cast that would still be going when the
+    // window opens is one the interrupt can catch, and catching it locks the school for ten seconds.
+    if (m_lockoutWindowEndMs && (pSpellEntry->GetCastTime(me) > 0 || pSpellEntry->IsChanneledSpell()))
+    {
+        uint32 const now = WorldTimer::getMSTime();
+        uint32 const finish = now + (pSpellEntry->IsChanneledSpell() ? 5000u : pSpellEntry->GetCastTime(me)) + 200;
+        if (int32(finish - m_lockoutWindowStartMs) >= 0 && int32(m_lockoutWindowEndMs - now) >= 0)
+            return false;
+    }
+
     // Onyxia's gate. Positive spells stay available: a healer who is not allowed to Smite is
     // still the healer, and a shaman who is waiting on sunders still drops Tremor and fire
     // resistance. Area spells that reach her are refused even after the gate opens, because one
@@ -7355,6 +7365,7 @@ void PartyBotAI::CancelOrders()
         EndPackOpener("cancelled");
     if (m_formationOrder)
         SetFormationOrder(nullptr);
+    SetRingStage(ObjectGuid());
     me->SetAttackOrders(ObjectGuid());
     StopPet();
     me->AttackStop(true);
@@ -14179,8 +14190,13 @@ Unit* PartyBotAI::FindPulsingBoss(float& radius, bool* pIsRing) const
 // among a handful. It also puts decursers and healers within reach of the melee on his far side.
 //
 // Small steps along the ring, never across it: a walk to the far side would cut through the thirty
-// yards it is keeping out of. Forty degrees at this radius keeps the straight line outside it, and
-// repeated every couple of seconds the bots drift apart like a gas.
+// yards it is keeping out of. Forty degrees at this radius keeps the straight line outside it.
+//
+// Each bot walks to a slot of its own (GetRingSlotAngle) rather than away from whoever is nearest.
+// The nearest-neighbour rule this replaced never separated anybody: on 2026-12-26 nine mages
+// arrived on Shazzrah's ring from the same spot on the same tick, each judged the same candidates
+// crowded by the other eight standing where it stood, all chose the same one, and they walked the
+// ring as one body for the whole fight, fifty yards from a cursed mage on the far side.
 bool PartyBotAI::SpreadOnRing(Unit const* pBoss, float clear)
 {
     uint32 const now = WorldTimer::getMSTime();
@@ -14192,61 +14208,354 @@ bool PartyBotAI::SpreadOnRing(Unit const* pBoss, float clear)
     if (fromBoss < clear - 1.0f || fromBoss > clear + 8.0f)
         return false;
 
-    Group* pGroup = me->GetGroup();
-    if (!pGroup)
+    float slot = 0.0f;
+    if (!GetRingSlotAngle(slot))
         return false;
-    std::vector<Player const*> others;
-    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
-    {
-        Player const* pMember = itr->getSource();
-        if (pMember && pMember != me && pMember->IsAlive() && pMember->IsInMap(me) &&
-            pMember->GetDistance(pBoss, SizeFactor::None) >= clear - 2.0f)
-            others.push_back(pMember);
-    }
 
-    static float const PB_RING_SPACING = 5.0f;
-    auto const crowding = [&](float x, float y) -> float
-    {
-        float nearest = 100.0f;
-        for (Player const* pOther : others)
-            nearest = std::min(nearest, float(std::hypot(pOther->GetPositionX() - x, pOther->GetPositionY() - y)));
-        return nearest;
-    };
-    if (crowding(me->GetPositionX(), me->GetPositionY()) >= PB_RING_SPACING)
+    float const myAngle = pBoss->GetAngle(me);
+    float diff = slot - myAngle;
+    while (diff > M_PI_F)
+        diff -= 2.0f * M_PI_F;
+    while (diff < -M_PI_F)
+        diff += 2.0f * M_PI_F;
+    static float const PB_RING_SLOT_TOLERANCE = 8.0f * M_PI_F / 180.0f;
+    if (fabs(diff) <= PB_RING_SLOT_TOLERANCE)
         return false;
 
     // A healer keeps the main tank in reach, which beside the boss it always is from the edge.
     Player* pTank = m_role == ROLE_HEALER ? GetGroupMainTank() : nullptr;
     float const healReach = GetMaxHealSpellRange() - 2.0f;
 
-    float const myAngle = pBoss->GetAngle(me);
+    float const sign = diff > 0.0f ? 1.0f : -1.0f;
     float const ring = clear + 1.5f;
-    for (int step = 1; step <= 8; ++step)
+    for (float stepDeg : { 40.0f, 30.0f, 20.0f, 10.0f })
     {
-        for (float sign : { 1.0f, -1.0f })
-        {
-            float const angle = myAngle + sign * float(step) * (5.0f * M_PI_F / 180.0f);
-            float x = pBoss->GetPositionX() + cos(angle) * ring;
-            float y = pBoss->GetPositionY() + sin(angle) * ring;
-            float z = me->GetPositionZ();
-            me->UpdateAllowedPositionZ(x, y, z);
-            if (fabs(z - me->GetPositionZ()) > 5.0f)
-                continue;
-            if (crowding(x, y) < PB_RING_SPACING)
-                continue;
-            if (pTank && pTank != me && pTank->IsAlive() && pTank->GetDistance(x, y, z) > healReach)
-                continue;
-            float const travel = me->GetDistance(x, y, z, SizeFactor::None);
-            if (WouldLeaveHeldGround(x, y, z) || PathWouldAggroUnengaged(x, y, z) ||
-                !CanWalkTo(x, y, z, travel * 1.6f + 4.0f))
-                continue;
+        float const step = std::min(fabs(diff), stepDeg * M_PI_F / 180.0f);
+        float const angle = myAngle + sign * step;
+        float x = pBoss->GetPositionX() + cos(angle) * ring;
+        float y = pBoss->GetPositionY() + sin(angle) * ring;
+        float z = me->GetPositionZ();
+        me->UpdateAllowedPositionZ(x, y, z);
+        if (fabs(z - me->GetPositionZ()) > 5.0f)
+            continue;
+        if (pTank && pTank != me && pTank->IsAlive() && pTank->GetDistance(x, y, z) > healReach)
+            continue;
+        float const travel = me->GetDistance(x, y, z, SizeFactor::None);
+        if (WouldLeaveHeldGround(x, y, z) || PathWouldAggroUnengaged(x, y, z) ||
+            !CanWalkTo(x, y, z, travel * 1.6f + 4.0f))
+            continue;
 
-            NoteTactic("ringspread", pBoss->ToCreature());
-            TagMove(__func__)->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
-            return true;
-        }
+        NoteTactic("ringspread", pBoss->ToCreature());
+        TagMove(__func__)->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+        m_pulseWalkX = x;
+        m_pulseWalkY = y;
+        m_pulseWalkZ = z;
+        return true;
     }
     return false;
+}
+
+bool PartyBotAI::GetRingSlotAngle(float& angle, uint32* pIndex, uint32* pCount) const
+{
+    if (m_role != ROLE_RANGE_DPS && m_role != ROLE_HEALER)
+        return false;
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return false;
+
+    std::vector<ObjectGuid> members;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        // The dead keep their slots, so a death does not move everybody else round the ring.
+        Player const* pMember = itr->getSource();
+        if (!pMember || !pMember->IsInMap(me))
+            continue;
+        CombatBotRoles const role = GetEffectiveRole(pMember);
+        if (role == ROLE_RANGE_DPS || role == ROLE_HEALER)
+            members.push_back(pMember->GetObjectGuid());
+    }
+    std::sort(members.begin(), members.end());
+    auto const mine = std::find(members.begin(), members.end(), me->GetObjectGuid());
+    if (mine == members.end())
+        return false;
+
+    uint32 const index = uint32(mine - members.begin());
+    uint32 const count = uint32(members.size());
+    angle = 2.0f * M_PI_F * float(index) / float(count);
+    if (pIndex)
+        *pIndex = index;
+    if (pCount)
+        *pCount = count;
+    return true;
+}
+
+// Instants on the way out of a pulse or along the ring, which is the time the walk used to cost
+// the healing outright. On 2026-12-26 Shazzrah's first explosion landed at five seconds while the
+// priests were walking out of it, and from then to the ninth second, at thirty yards from the tank
+// and with Grav at 54 percent, they cast nothing: EscapeBossPulse owned the tick for every step of
+// the walk. Renew, Power Word: Shield and Rejuvenation do not stop a walk; the cast-time refusal
+// is the same one that lets a bot leave Onyxia's cone casting.
+void PartyBotAI::CastInstantsOnPulseWalk()
+{
+    if (m_role != ROLE_HEALER && m_role != ROLE_RANGE_DPS)
+        return;
+    if (me->IsNonMeleeSpellCasted(false))
+        return;
+
+    m_frontalConeInstantsOnly = true;
+    RunClassRotation();
+    m_frontalConeInstantsOnly = false;
+
+    if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != POINT_MOTION_TYPE &&
+        me->GetDistance(m_pulseWalkX, m_pulseWalkY, m_pulseWalkZ) > 1.0f)
+        TagMove(__func__)->MovePoint(0, m_pulseWalkX, m_pulseWalkY, m_pulseWalkZ, MOVE_PATHFINDING | MOVE_RUN_MODE);
+}
+
+// The ring before the pull (.raidguild start shazzrah). Without it the raid stood together where
+// the tank pulled from, Shazzrah ran into the middle of it, and his first explosion at five seconds
+// hit thirty eight of forty before anybody had walked out. Here every ranged bot and healer waits
+// on its own slot of the ring the fight will use, a little outside the explosion, so the first one
+// finds only the melee and the tanks, and the in-fight spread starts from where it would end.
+//
+// The spot is chosen once, from the boss's spawn standing, trying the slot and then up to forty
+// degrees either side and a few yards further out for ground the bot can walk to without passing
+// within his aggro range. Melee and tanks are not moved. Cleared when he is fought, dies or is gone.
+bool PartyBotAI::UpdateRingStage()
+{
+    if (m_ringStageBoss.IsEmpty())
+        return false;
+
+    Creature* pBoss = me->GetMap()->GetCreature(m_ringStageBoss);
+    if (!pBoss || !pBoss->IsAlive() || pBoss->IsInCombat() || !me->IsAlive())
+    {
+        m_ringStageBoss.Clear();
+        m_ringStageSpotSet = false;
+        return false;
+    }
+    if (me->IsInCombat() || me->GetDistance(pBoss) > 150.0f)
+        return false;
+
+    if (!m_ringStageSpotSet)
+    {
+        float slot = 0.0f;
+        uint32 index = 0, count = 0;
+        if (!GetRingSlotAngle(slot, &index, &count))
+        {
+            // Melee and tanks stay with the leader; nothing to walk to.
+            m_ringStageBoss.Clear();
+            return false;
+        }
+
+        bool found = false;
+        for (float radius : { 37.0f, 40.0f, 43.0f })
+        {
+            for (int off = 0; off <= 8 && !found; ++off)
+            {
+                for (float sign : { 1.0f, -1.0f })
+                {
+                    if (off == 0 && sign < 0.0f)
+                        continue;
+                    float const angle = slot + sign * float(off) * (5.0f * M_PI_F / 180.0f);
+                    float x = pBoss->GetPositionX() + cos(angle) * radius;
+                    float y = pBoss->GetPositionY() + sin(angle) * radius;
+                    float z = pBoss->GetPositionZ();
+                    me->UpdateAllowedPositionZ(x, y, z);
+                    if (fabs(z - pBoss->GetPositionZ()) > 6.0f)
+                        continue;
+                    // Any liquid at all, lava above all: a path search ends on a lava surface as
+                    // readily as on a floor, and only the liquid data tells the two apart.
+                    if (me->GetTerrain()->getLiquidStatus(x, y, z + 0.1f, MAP_ALL_LIQUIDS) != LIQUID_MAP_NO_WATER)
+                        continue;
+                    float const travel = me->GetDistance(x, y, z, SizeFactor::None);
+                    if (PathWouldAggroUnengaged(x, y, z) || !CanWalkTo(x, y, z, travel * 1.8f + 10.0f))
+                        continue;
+                    m_ringStageX = x;
+                    m_ringStageY = y;
+                    m_ringStageZ = z;
+                    found = true;
+                    break;
+                }
+            }
+            if (found)
+                break;
+        }
+
+        if (IsCombatLogged())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] ringstage bot='%s' role=%s slot=%u/%u '%s' %s (%.1f %.1f) at %.1fy",
+                     me->GetName(), GetRoleName(m_role), index, count, pBoss->GetName(),
+                     found ? "spot" : "nospot", m_ringStageX, m_ringStageY,
+                     found ? pBoss->GetDistance(m_ringStageX, m_ringStageY, m_ringStageZ, SizeFactor::None) : 0.0f);
+        if (!found)
+        {
+            m_ringStageBoss.Clear();
+            return false;
+        }
+        m_ringStageSpotSet = true;
+    }
+
+    if (me->GetDistance2d(m_ringStageX, m_ringStageY) <= 1.5f)
+    {
+        if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
+        {
+            me->GetMotionMaster()->Clear(false, true);
+            me->GetMotionMaster()->MoveIdle();
+        }
+        if (!me->IsStopped())
+            me->StopMoving();
+        return true;
+    }
+
+    if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != POINT_MOTION_TYPE)
+        TagMove(__func__)->MovePoint(0, m_ringStageX, m_ringStageY, m_ringStageZ, MOVE_PATHFINDING | MOVE_RUN_MODE);
+    return true;
+}
+
+namespace
+{
+    // One per boss with a timed interrupt, shared by the group: when he was engaged and when a
+    // lockout was last seen landing on somebody near him.
+    struct LockoutTrack
+    {
+        uint32 engageMs = 0;
+        uint32 lastMs = 0;
+        uint32 touchedMs = 0;
+        bool wasLocked = false;
+    };
+    std::mutex s_lockoutMutex;
+    std::map<ObjectGuid, LockoutTrack> s_lockoutTracks;
+}
+
+// Keep the casts that can be interrupted out of the window the next Counterspell is due in.
+//
+// The interrupt is instant and has no cast bar to react to, so it is predicted: from the pull for
+// the first, from the last one seen for the rest. Seen means a group member near him turning up
+// school-locked (SpellCaster::CheckLockout), which only happens if somebody was casting; a window
+// that passes with nobody locked rolls forward by the repeat interval, wider each time, and stops
+// being acted on once it is too wide to mean anything.
+//
+// Only healers, and not all of them. A priest or a druid has instants to fill the window with and
+// always keeps to it. A shaman or a paladin has nothing but cast-time heals, so only half of them
+// keep to it (by guid) and the other half heal straight through: some healers always eat the lockout,
+// but never all of them at once.
+void PartyBotAI::UpdateLockoutWindow()
+{
+    m_lockoutWindowStartMs = 0;
+    m_lockoutWindowEndMs = 0;
+    if (!m_tactics || !me->IsInCombat() || !me->IsAlive())
+        return;
+
+    Creature* pBoss = nullptr;
+    DungeonCreatureTactic const* pTactic = nullptr;
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(me, 70.0f, enemies);
+    for (Unit* pEnemy : enemies)
+    {
+        if (!pEnemy || !pEnemy->IsAlive() || !pEnemy->IsCreature() || !pEnemy->IsInCombat())
+            continue;
+        for (DungeonCreatureTactic const& tactic : m_tactics->creatures)
+        {
+            if (tactic.creatureEntry == pEnemy->GetEntry() && tactic.lockoutRepeatMinMs)
+            {
+                pBoss = pEnemy->ToCreature();
+                pTactic = &tactic;
+                break;
+            }
+        }
+        if (pBoss)
+            break;
+    }
+    if (!pBoss)
+        return;
+
+    uint32 const now = WorldTimer::getMSTime();
+    bool anyLocked = false;
+    if (Group* pGroup = me->GetGroup())
+    {
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player const* pMember = itr->getSource();
+            if (pMember && pMember->IsAlive() && pMember->IsInMap(me) &&
+                pMember->IsWithinDist(pBoss, pTactic->lockoutRadius) &&
+                pMember->CheckLockout(SPELL_SCHOOL_MASK_ALL))
+            {
+                anyLocked = true;
+                break;
+            }
+        }
+    }
+
+    uint32 engageMs, lastMs;
+    {
+        std::lock_guard<std::mutex> guard(s_lockoutMutex);
+        for (auto itr = s_lockoutTracks.begin(); itr != s_lockoutTracks.end();)
+        {
+            if (WorldTimer::getMSTimeDiff(itr->second.touchedMs, now) > 60000)
+                itr = s_lockoutTracks.erase(itr);
+            else
+                ++itr;
+        }
+
+        LockoutTrack& track = s_lockoutTracks[pBoss->GetObjectGuid()];
+        uint32 const combatMs = uint32(pBoss->GetCombatTime(false)) * 1000;
+        // A new attempt: no track yet, or one whose engage is far older than the boss's own combat
+        // timer says this fight is.
+        if (!track.engageMs || WorldTimer::getMSTimeDiff(track.engageMs, now) > combatMs + 5000)
+        {
+            track = LockoutTrack();
+            track.engageMs = now - std::min(combatMs, now);
+        }
+        if (anyLocked && !track.wasLocked)
+            track.lastMs = now;
+        track.wasLocked = anyLocked;
+        track.touchedMs = now;
+        engageMs = track.engageMs;
+        lastMs = track.lastMs;
+    }
+
+    if (m_role != ROLE_HEALER || !me->IsWithinDist(pBoss, pTactic->lockoutRadius))
+        return;
+    uint8 const cls = me->GetClass();
+    if (cls != CLASS_PRIEST && cls != CLASS_DRUID && (me->GetGUIDLow() & 1) == 0)
+        return;
+
+    uint32 const elapsed = WorldTimer::getMSTimeDiff(engageMs, now);
+    uint32 start, end;
+    if (lastMs)
+    {
+        uint32 const base = WorldTimer::getMSTimeDiff(engageMs, lastMs);
+        start = base + pTactic->lockoutRepeatMinMs;
+        end = base + pTactic->lockoutRepeatMaxMs;
+    }
+    else
+    {
+        start = pTactic->lockoutFirstMinMs;
+        end = pTactic->lockoutFirstMaxMs;
+    }
+    while (end + 500 < elapsed)
+    {
+        start += pTactic->lockoutRepeatMinMs;
+        end += pTactic->lockoutRepeatMaxMs;
+    }
+    if (end - start > 9000)
+        return;
+
+    m_lockoutWindowStartMs = engageMs + start - 300;
+    m_lockoutWindowEndMs = engageMs + end + 300;
+    if (!m_lockoutWindowStartMs)
+        m_lockoutWindowStartMs = 1;
+    if (!m_lockoutWindowEndMs)
+        m_lockoutWindowEndMs = 1;
+
+    if (IsCombatLogged() && (!m_lockoutLogMs || WorldTimer::getMSTimeDiff(m_lockoutLogMs, now) > 8000) &&
+        start <= elapsed + 3000)
+    {
+        m_lockoutLogMs = now ? now : 1;
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] lockout bot='%s' role=%s '%s' window %.1f-%.1fs into the fight (now %.1f, %s)",
+                 me->GetName(), GetRoleName(m_role), pBoss->GetName(), start / 1000.0f, end / 1000.0f,
+                 elapsed / 1000.0f, lastMs ? "from the last one seen" : "first");
+    }
 }
 
 // Out to a decurser, for a curse that kills melee where they stand (Shazzrah's Curse). Only while
@@ -14460,7 +14769,10 @@ bool PartyBotAI::EscapeBossPulse()
     if (distance >= outside)
     {
         if (walking)
+        {
+            CastInstantsOnPulseWalk();
             return true;
+        }
         m_pulseEscapeSince = 0;
 
         // Outside. Whatever fights in melee waits here; a caster carries on, from a standoff its
@@ -14470,6 +14782,7 @@ bool PartyBotAI::EscapeBossPulse()
             if (isRing && SpreadOnRing(pBoss, clear))
             {
                 m_pulseEscapeSince = now;
+                CastInstantsOnPulseWalk();
                 return true;
             }
             return false;
@@ -14485,7 +14798,10 @@ bool PartyBotAI::EscapeBossPulse()
     }
 
     if (walking)
+    {
+        CastInstantsOnPulseWalk();
         return true;
+    }
 
     // Candidates on a ring just outside the radius, nearest first. The tank's are scored towards
     // where the fight began as well, so that the next walk-in brings Geddon back rather than on.
@@ -14555,6 +14871,10 @@ bool PartyBotAI::EscapeBossPulse()
         me->InterruptNonMeleeSpells(false);
         TagMove(__func__)->MovePoint(0, spot.x, spot.y, spot.z, MOVE_PATHFINDING | MOVE_RUN_MODE);
         m_pulseEscapeSince = now;
+        m_pulseWalkX = spot.x;
+        m_pulseWalkY = spot.y;
+        m_pulseWalkZ = spot.z;
+        CastInstantsOnPulseWalk();
         return true;
     }
 
@@ -19408,6 +19728,10 @@ void PartyBotAI::UpdateOutOfCombatAI()
     // Ragnaros in the room). Standing on the spot falls through, so the wait is spent buffing.
     PB_BAIL_IF(UpdateFormationFight(), "formation");
 
+    // The pre-pull ring round Shazzrah (.raidguild start shazzrah). Holds the bot on its slot,
+    // standing included, so the follow cannot walk it back into the middle; buff before ordering it.
+    PB_BAIL_IF(UpdateRingStage(), "ringstage");
+
     // Mining a deposit the leader walked past, or smelting and crafting at the forge and anvil.
     PB_BAIL_IF(UpdateProfessionWork(), "profession");
 
@@ -19913,6 +20237,9 @@ void PartyBotAI::UpdateInCombatAI()
     // lands, and a tick spent elsewhere is a tick where that decision was not made. Reports true
     // only when it actually cancelled, so a cast being held reads as no decision and falls through
     // to everything below.
+    // The timed interrupt's window, ahead of everything that might start a cast.
+    UpdateLockoutWindow();
+
     PB_BAIL_IF(ReconsiderHealInFlight(), "healinflight");
 
     // Ahead of the step below and of everything under it, because this is the only damage in a

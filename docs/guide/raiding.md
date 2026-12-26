@@ -158,11 +158,13 @@ different:
   within 80 yards of the other (Geddon also checks Golemagg), with a reply telling you to wait.
 - **Ragnaros** has a formation the raid walks into before he can be hit, started with
   `.raidguild start ragnaros`.
+- **Shazzrah** has a pre-pull ring, started with `.raidguild start shazzrah`.
 
 ### `.raidguild start`
 
 ```
 .raidguild start ragnaros
+.raidguild start shazzrah
 .raidguild start off
 ```
 
@@ -177,7 +179,14 @@ the order first means everyone is in place before that.
   The automatic plan is then off as well until the next `start`.
 - `.partybot cometome` also cancels it. Give `start ragnaros` again afterwards.
 
-Ragnaros is the only boss with a formation so far.
+`start shazzrah` (or `shaz`) sends every ranged bot and healer to its own slot on a ring 37 yards
+round Shazzrah, just outside Arcane Explosion, and holds it there until he is pulled. Melee and tanks
+stay with you. Each bot picks ground it can reach without walking into his aggro range. Buff first:
+a bot holding its slot does not buff. When they have stopped, send the tanks in with an attack
+order, not `.partybot pull`: he should be fought where he stands, in the middle of the ring. In the
+fight each bot keeps to the same slot, so the decursers and healers stay spread round him.
+
+Ragnaros is the only boss with a fixed formation so far.
 
 ## Molten Core, boss by boss
 
@@ -254,7 +263,12 @@ opening does not restart it.
 
 ### Shazzrah
 
-- Casters and healers stand outside Arcane Explosion's 30 yards.
+- Casters and healers stand outside Arcane Explosion's 30 yards, each on its own slot of the ring
+  round him, so decursers and healers reach every side. `.raidguild start shazzrah` sets the ring
+  up before the pull.
+- Healers cast instants (Renew, Power Word: Shield, Rejuvenation) while walking out or along the ring.
+- Counterspell (45 yards, every 16 to 21 seconds) locks out whatever is being cast. Priests and
+  druids, and half the shamans and paladins, keep cast-time spells out of the window it is due in.
 - His curse doubles magic damage taken, and the melee standing in Arcane Explosion die to it. Mages
   walk to cursed melee to remove it.
 - Shamans Purge Deaden Magic off him.

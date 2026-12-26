@@ -427,6 +427,26 @@ public:
     // Ranged and healers spread round a ring boss rather than standing in one clump.
     bool SpreadOnRing(Unit const* pBoss, float clear);
     uint32 m_ringSpreadMs = 0;
+    // This bot's slot on a ring round a boss, shared by the pre-pull stage and the in-fight spread
+    // so the two agree: every ranged member and healer in the group, by guid, evenly round the
+    // circle from due east. False when this bot is not one of them.
+    bool GetRingSlotAngle(float& angle, uint32* pIndex = nullptr, uint32* pCount = nullptr) const;
+    // The walk a pulse escape or ring spread is on, put back after casting instants on the way.
+    float m_pulseWalkX = 0.0f, m_pulseWalkY = 0.0f, m_pulseWalkZ = 0.0f;
+    void CastInstantsOnPulseWalk();
+    // Pre-pull ring (.raidguild start shazzrah): walk to this bot's slot round the boss and wait
+    // there until he is fought. True while it took the place of the follow.
+    bool UpdateRingStage();
+    ObjectGuid m_ringStageBoss;
+    float m_ringStageX = 0.0f, m_ringStageY = 0.0f, m_ringStageZ = 0.0f;
+    bool m_ringStageSpotSet = false;
+    // A timed raid-wide interrupt (DungeonCreatureTactic::lockoutFirstMinMs): the window it is
+    // predicted in, as WorldTimer milliseconds, zero when none applies to this bot. Casts with a cast
+    // time that would still be going inside it are refused.
+    void UpdateLockoutWindow();
+    uint32 m_lockoutWindowStartMs = 0;
+    uint32 m_lockoutWindowEndMs = 0;
+    uint32 m_lockoutLogMs = 0;
     // A melee bot carrying a curse no decurser can reach walks out to one.
     bool SeekDecurse();
     uint32 m_seekDecurseSinceMs = 0;
@@ -509,6 +529,9 @@ public:
     // next order: without that, "off" in his room changed nothing at all.
     void SetFormationOrder(DungeonBossFormation const* pFormation) { m_formationOrder = pFormation; m_formationOff = !pFormation; m_formationSawFight = false; }
     DungeonBossFormation const* GetFormationOrder() const { return m_formationOrder; }
+    // The pre-pull ring round a boss that is fought on the move (Shazzrah). Empty guid cancels.
+    void SetRingStage(ObjectGuid bossGuid) { m_ringStageBoss = bossGuid; m_ringStageSpotSet = false; }
+    bool HasRingStage() const { return !m_ringStageBoss.IsEmpty(); }
     Creature* FindFormationBoss(DungeonBossFormation const*& pFormation) const;
     bool FormationSpotFor(DungeonBossFormation const& f, Creature const* pBoss, bool waiting,
                           float& x, float& y, float& z, uint32& slot, char const*& kind) const;

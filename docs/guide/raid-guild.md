@@ -893,6 +893,7 @@ Thorium Brotherhood standing.
 | Command | What it does |
 | --- | --- |
 | `.raidguild start ragnaros [leader]` | Send the bots to their Ragnaros spots to wait for the fight. |
+| `.raidguild start shazzrah [leader]` | Ranged and healers to their slots on a ring round Shazzrah, held until the pull. |
 | `.raidguild start off [leader]` | Cancel every standing order the bots hold. |
 | `.raidguild rez [spot] [member]` | Revive the dead of a group at full health and mana. |
 

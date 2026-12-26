@@ -425,6 +425,16 @@ DungeonCreatureTactic ShazzrahTactic()
     tactic.creatureEntry = NPC_SHAZZRAH;
     tactic.rangedStandoff = 28.0f;
     tactic.healerStandoff = 28.0f;
+    // Counterspell (19715): instant, radius index 11, forty five yards round him, and it locks the
+    // school of whatever is being cast for ten seconds. boss_shazzrah.cpp casts the first 9.5 to
+    // 11.5 seconds in and the rest every 15.7 to 21.1. On 2026-12-26 the first one caught both
+    // priests a second into their first heals and the melee died through the ten seconds of
+    // lockout that followed.
+    tactic.lockoutFirstMinMs = 9500;
+    tactic.lockoutFirstMaxMs = 11500;
+    tactic.lockoutRepeatMinMs = 15700;
+    tactic.lockoutRepeatMaxMs = 21100;
+    tactic.lockoutRadius = 47.0f;
     return tactic;
 }
 

@@ -211,6 +211,16 @@ struct DungeonCreatureTactic
     // every party and every shaman drops Tremor. A ten yard roar on the melee is the true case;
     // a roar that fills the room stays false.
     bool tremorForTankParty;
+
+    // A raid-wide interrupt on a timer (Shazzrah's Counterspell): when the first comes after the
+    // pull and how far apart the rest are, in milliseconds, from the boss script. Nonzero makes the
+    // healers within lockoutRadius keep casts with a cast time out of the predicted window, so the
+    // interrupt finds them casting instants or nothing. Zero, the default, means no such spell.
+    uint32 lockoutFirstMinMs;
+    uint32 lockoutFirstMaxMs;
+    uint32 lockoutRepeatMinMs;
+    uint32 lockoutRepeatMaxMs;
+    float lockoutRadius;
 };
 
 // An aura that hurts whoever stands near the person carrying it. Everybody else keeps this far

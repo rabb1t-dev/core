@@ -2478,14 +2478,58 @@ bool ChatHandler::HandleRaidGuildResistCommand(char* args)
 bool ChatHandler::HandleRaidGuildStartCommand(char* args)
 {
     char* nameStr = ExtractLiteralArg(&args);
-    std::string const name = nameStr ? nameStr : "";
+    std::string name = nameStr ? nameStr : "";
+    std::transform(name.begin(), name.end(), name.begin(), ::tolower);
+
+    // Shazzrah is fought on the move -- Gate of Shazzrah puts him on a random player -- so there is
+    // no fixed plan to walk to, only the ring round him: every ranged bot and healer to its own slot
+    // a little outside Arcane Explosion, holding there until he is pulled (PartyBotAI::UpdateRingStage).
+    if (name == "shazzrah" || name == "shaz")
+    {
+        Player* pLeader = RaidGuildResolveLeader(&args);
+        if (!pLeader)
+        {
+            SetSentErrorMessage(true);
+            return false;
+        }
+        Group* pGroup = pLeader->GetGroup();
+        Creature* pBoss = pLeader->FindNearestCreature(12264, 200.0f);
+        if (!pGroup || !pBoss || pBoss->IsInCombat())
+        {
+            SendSysMessage(!pGroup ? "RaidGuild: the leader is not in a group." :
+                           !pBoss ? "RaidGuild: Shazzrah is not alive within 200 yards of the leader." :
+                                    "RaidGuild: Shazzrah is already in combat.");
+            SetSentErrorMessage(true);
+            return false;
+        }
+        uint32 staged = 0;
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player* pMember = itr->getSource();
+            if (!pMember || !pMember->IsBot() || !pMember->IsAlive() || !pMember->IsInMap(pLeader))
+                continue;
+            PartyBotAI* pAI = dynamic_cast<PartyBotAI*>(pMember->AI());
+            if (!pAI)
+                continue;
+            CombatBotRoles const role = pAI->GetRole();
+            if (role != ROLE_RANGE_DPS && role != ROLE_HEALER)
+                continue;
+            pAI->SetRingStage(pBoss->GetObjectGuid());
+            ++staged;
+        }
+        PSendSysMessage("start shazzrah: %u ranged and healers walking to their slots on a 37 yard ring "
+                        "round him, holding until he is pulled. Melee and tanks stay with you; pull "
+                        "when they have stopped. \".raidguild start off\" cancels.", staged);
+        return true;
+    }
+
     DungeonBossFormation const* pFormation = nullptr;
     if (name != "off")
     {
         pFormation = name.empty() ? nullptr : FindBossFormationByName(name.c_str());
         if (!pFormation)
         {
-            SendSysMessage("Syntax: .raidguild start ragnaros|off [leader]");
+            SendSysMessage("Syntax: .raidguild start ragnaros|shazzrah|off [leader]");
             SetSentErrorMessage(true);
             return false;
         }
