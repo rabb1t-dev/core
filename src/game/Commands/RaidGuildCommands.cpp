@@ -2976,12 +2976,12 @@ SpellEntry const* PermanentEnchantSpellOf(Item const* pItem, uint8& spellIndex, 
 }
 
 // .raidguild enchant <member> <their item> [<your enchant item>]
-// The item-use enchants (Argent Dawn mantles, Zandalar signets, librams, Lesser Arcanum) carry
-// SPELL_ATTR_EX2_ENCHANT_OWN_ITEM_ONLY, so Spell::CheckItems refuses them with
-// SPELL_FAILED_NOT_TRADEABLE on an item in the trade window's "will not be traded" slot, as 1.12
-// did: only an enchanter's spells work through a trade. This does what the spell would have done
-// had it been allowed (Spell::EffectEnchantItemPerm) and uses up the enchant item as the cast
-// would (Spell::TakeCastItem), after the same fit and item level checks.
+// The Argent Dawn mantles and Zandalar signets carry SPELL_ATTR_EX2_ENCHANT_OWN_ITEM_ONLY, so
+// Spell::CheckItems refuses them with SPELL_FAILED_NOT_TRADEABLE on an item in the trade window's
+// "will not be traded" slot, as 1.12 did. (Librams and arcanums lack the flag and do work through
+// a trade, and an enchanter's spells always do.) This does what the spell would have done had it
+// been allowed (Spell::EffectEnchantItemPerm) and uses up the enchant item as the cast would
+// (Spell::TakeCastItem), after the same fit and item level checks.
 bool ChatHandler::HandleRaidGuildEnchantCommand(char* args)
 {
     char* memberStr = ExtractArg(&args);
