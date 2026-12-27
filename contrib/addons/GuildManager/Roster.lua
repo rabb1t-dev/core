@@ -546,8 +546,8 @@ StaticPopupDialogs["GUILDMANAGER_RESET_GEAR"] = {
 }
 
 StaticPopupDialogs["GUILDMANAGER_RETIRE"] = {
-    text = "Retire %s? They leave the roster and the guild. The character and its gear are kept, " ..
-           "and adding the name back later brings them back.",
+    text = "Retire %s? The character is deleted for good, gear and all, and cannot be brought back. " ..
+           "The name is free to make again as any race and class.",
     button1 = "Retire",
     button2 = "Cancel",
     OnAccept = function()

@@ -1828,8 +1828,8 @@ bool ChatHandler::HandleRaidGuildRenameCommand(char* args)
 }
 
 // .raidguild retire <name>
-// Off the roster and out of the guild, for a member that is not in the world. The character
-// and everything it carries are kept.
+// Off the roster, and the character deleted for good with everything it carries, for a member
+// that is not in the world. The name is free for a new member of any race and class.
 bool ChatHandler::HandleRaidGuildRetireCommand(char* args)
 {
     char* nameStr = ExtractArg(&args);

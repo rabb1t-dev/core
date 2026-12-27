@@ -76,9 +76,14 @@ class, gender, role, spec, subgroup and a loot group. It has no character behind
   adopted rather than duplicated: the row takes that character's guid and account. This is what
   lets you rebuild the roster table without losing anyone, but it also means a roster row named
   after any existing character, including a player's, will adopt it. Pick unique names.
-- **Removing a member never deletes the character.** `remove` and `retire` take the row away and
-  leave the character and everything it carries in the database. Adding the same name back later
-  and provisioning adopts it again, gear and all.
+- **`remove` keeps the character; `retire` deletes it.** `remove` takes the row away and leaves
+  the character and everything it carries in the database, so adding the same name back later and
+  provisioning adopts it again, gear and all. `retire` deletes the character for good, through the
+  server's own character delete, so the name can be made again as any race and class.
+- **Adoption needs a match.** Provisioning refuses to adopt an existing character of another race
+  or class than the row asks for, and says which character is in the way. Erase it with
+  `.character erase <name>` or pick another name. The server also logs, at startup, any roster row
+  whose character is already of another race or class.
 
 `.partybot add` bots are different: they are generated, never saved, and gone when dismissed. The
 `.partybot clone`, `.partybot load` and `.partybot setrole` commands belong to that family, not to
@@ -94,7 +99,7 @@ class, gender, role, spec, subgroup and a loot group. It has no character behind
 | Summon | `summon` | The character logs in next to you as a bot, at your level, in your group. |
 | Play | (raid) | It fights, loots, equips what it wins, and sells what it never will wear. |
 | Dismiss | `dismiss` | It leaves your group and logs out, which saves it. |
-| Rename / retire | `rename`, `retire` | Only while it is not in the world. |
+| Rename / retire | `rename`, `retire` | Only while it is not in the world. Retiring deletes the character. |
 
 ### Level matching
 
@@ -428,7 +433,7 @@ to mean you.
 | `.raidguild spec <name> <spec\|->` | Change or clear a member's spec. |
 | `.raidguild rename <name> <newname>` | Rename a member that is not in the world. |
 | `.raidguild remove <name>` | Take a row off the roster. Keeps the character and its guild membership. |
-| `.raidguild retire <name>` | Take a member off the roster and out of the guild. Keeps the character. |
+| `.raidguild retire <name>` | Take a member off the roster and **delete its character for good**. |
 | `.raidguild guild <name> [founder]` | Found or find the guild and put every provisioned member in it. |
 
 #### `.raidguild add <name> <race> <class> [gender] [role] [subgroup] [spec]`
@@ -525,8 +530,12 @@ provision again to bring it back.
 
 #### `.raidguild retire <name>`
 
-Like `remove`, and also takes the character out of its guild. The member must not be in the world.
-Runs on the next world update and replies `retired name=...`.
+Takes the row off the roster and **deletes the character for good**: its gear, bags, bank, mail,
+spells, guild membership and group place, through the same delete as `.character erase`. It cannot
+be undone. Afterwards the name is free, and adding it again makes a brand new character of whatever
+race and class the new row says. The member must not be in the world: dismiss it first. Runs on
+the next world update, logs `retired '<name>' and deleted character <guid>`, and replies
+`retired name=...`.
 
 #### `.raidguild guild <name> [founder]`
 

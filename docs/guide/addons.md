@@ -167,7 +167,7 @@ state for it, and all of them grey out while a member is arriving or leaving.
 |---|---|---|---|
 | **Summon** | created and offline | Brings the member into the world beside you and into your group | `.raidguild summon <you> <name>` |
 | **Dismiss** | summoned | Logs the member out, which saves it | `.raidguild dismiss <name>` |
-| **Retire** | offline | After a confirmation, takes the member off the roster and out of the guild. The character and its gear are kept, and adding the same name back later brings them back | `.raidguild retire <name>` |
+| **Retire** | offline | After a confirmation, takes the member off the roster and **deletes the character for good**, gear and all. The name is then free to make again as any race and class | `.raidguild retire <name>` |
 | **Character sheet** | | Opens or closes the character sheet | none |
 | **Respec now** | summoned | Re-spends talents from the member's build now and re-chooses its gear by that build's stat weights | `.raidguild respec <name>` |
 | **Restock** | summoned | Refills potions and any missing consumables. Touches nothing worn and works in combat. The status line reports how many mana, health and fire protection potions it got | `.raidguild outfit <name> restock` |
@@ -313,7 +313,8 @@ name. Members on it pick up the change at their next summon, or select each and 
 now**.
 
 **Rename or retire a member:** both need the member offline. **Dismiss** first, wait for
-`offline`, then type the new name and click **Rename**, or click **Retire** and confirm.
+`offline`, then type the new name and click **Rename**, or click **Retire** and confirm. Retiring
+deletes the character for good; to bring the name back as another class, add it again afterwards.
 
 **Look at a member's gear without summoning it:** select it. The character sheet and the Bags and
 Carried rows fill in from the database, marked *As last saved*.

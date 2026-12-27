@@ -103,6 +103,19 @@ void RaidGuildMgr::Load()
             member.accountId = 0;
         }
 
+        // The other way a row and its character disagree: a row remade as another class that
+        // adopted the old character by name, before provisioning refused to. Reported rather
+        // than corrected, for the same reason; retiring the member deletes the character.
+        if (member.IsProvisioned())
+        {
+            PlayerCacheData const* pData = sObjectMgr.GetPlayerDataByGUID(member.guid);
+            if (pData && (pData->uiRace != member.race || pData->uiClass != member.classId))
+                sLog.Out(LOG_BASIC, LOG_LVL_ERROR,
+                    "[RaidGuild] '%s' is race %u class %u on the roster, but character %u is race %u class %u.",
+                    member.name.c_str(), uint32(member.race), uint32(member.classId), member.guid,
+                    pData->uiRace, pData->uiClass);
+        }
+
         if (member.IsProvisioned())
             provisioned++;
 
@@ -370,9 +383,16 @@ bool RaidGuildMgr::RenameMember(std::string const& oldName, std::string const& n
     return true;
 }
 
-// Off the roster and out of the guild. The character is kept, as RemoveMember keeps it: a
-// retired member's gear is still a record of what the guild earned, and adding the name back
-// to the roster adopts the character again.
+// Off the roster, and the character deleted for good. Retiring used to keep the character, as
+// RemoveMember does, on the theory that its gear was a record of what the guild earned. In
+// practice a retired name is made again as a different class, and provisioning that row adopted
+// the old character by name: a member remade in the addon as a warrior logged in as the level 60
+// mage it had been, gear and all. Retiring is how a member is let go, so it now lets go of the body.
+//
+// The deletion is Player::DeleteFromDB, the same path a character list delete and
+// `.character erase` take: guild, group, petitions, mail, pet, items and every character table,
+// and the name cache entry. Nothing else in the raid guild holds the guid: the roster row is the
+// only table keyed to it, and it goes with RemoveMember below.
 bool RaidGuildMgr::RetireMember(std::string const& name, std::string& error)
 {
     RaidGuildMember const* pMember = FindMemberInternal(name);
@@ -382,21 +402,40 @@ bool RaidGuildMgr::RetireMember(std::string const& name, std::string& error)
         return false;
     }
 
-    if (FindSummonedMember(*pMember))
+    // Refused rather than logged out here. A logout saves the character on its way out, and a
+    // save that lands after the delete writes the rows straight back. A session still opening,
+    // which is a summon a moment old with no Player yet, counts as in the world for the same
+    // reason.
+    if (FindSummonedMember(*pMember) || (pMember->accountId && sWorld.FindSession(pMember->accountId)))
     {
         error = "in the world; dismiss it first";
         return false;
     }
 
+    uint32 const deletedGuid = pMember->guid;
     if (pMember->IsProvisioned())
     {
-        ObjectGuid const guid(HIGHGUID_PLAYER, pMember->guid);
-        if (uint32 const guildId = Player::GetGuildIdFromDB(guid))
-            if (Guild* pGuild = sGuildMgr.GetGuildById(guildId))
-                pGuild->DelMember(guid);
+        // Final, whatever CharDelete.Method says: a soft delete keeps the rows and frees the name,
+        // which leaves a character nobody can reach. No realm count to update either, since
+        // roster accounts have no realmd row.
+        Player::DeleteFromDB(ObjectGuid(HIGHGUID_PLAYER, deletedGuid), pMember->accountId, false, true);
+
+        // DeleteFromDB queues its deletes, and ProvisionMember asks the table, not the queue,
+        // whether the name is taken. The `characters` row goes now as well, so a name added
+        // again straight after retiring cannot find the old character still there and adopt
+        // it. The queued delete of the same row is then a no-op.
+        CharacterDatabase.DirectPExecute("DELETE FROM `characters` WHERE `guid` = %u", deletedGuid);
     }
 
-    return RemoveMember(name, error);
+    if (!RemoveMember(name, error))
+        return false;
+
+    if (deletedGuid)
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[RaidGuild] retired '%s' and deleted character %u.", name.c_str(), deletedGuid);
+    else
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[RaidGuild] retired '%s', which had no character.", name.c_str());
+
+    return true;
 }
 
 void RaidGuildMgr::Defer(std::function<void()> job)
@@ -524,11 +563,24 @@ bool RaidGuildMgr::ProvisionMember(std::string const& name, std::string& error)
     std::string escapedName = pMember->name;
     CharacterDatabase.escape_string(escapedName);
     std::unique_ptr<QueryResult> existing(CharacterDatabase.PQuery(
-        "SELECT `guid`, `account` FROM `characters` WHERE `name` = '%s'", escapedName.c_str()));
+        "SELECT `guid`, `account`, `race`, `class` FROM `characters` WHERE `name` = '%s'", escapedName.c_str()));
 
     if (existing)
     {
         Field* fields = existing->Fetch();
+
+        // Adopting a character of another race or class would give the roster row a body that
+        // does not match it: the addon shows the row, while the bot that logs in is the old
+        // character, with the row's role and spec laid over the wrong class. That is how a
+        // name retired before retiring deleted anything came back. Refused, so the leftover is
+        // dealt with on purpose rather than worn.
+        if (fields[2].GetUInt8() != pMember->race || fields[3].GetUInt8() != pMember->classId)
+        {
+            error = "a character of that name already exists (character " + std::to_string(fields[0].GetUInt32()) +
+                ") as another race or class; erase it with .character erase " + pMember->name + ", or pick another name";
+            return false;
+        }
+
         pMember->guid = fields[0].GetUInt32();
         pMember->accountId = fields[1].GetUInt32();
         SaveProvisioning(*pMember);

@@ -143,6 +143,28 @@ def main():
         failures.append(
             f"re-adding {adopt_name} made character {readopted} instead of adopting {adopt_guid}")
 
+    # Retiring is the opposite of removing: the character is deleted, so the name comes back as
+    # a brand new character of whatever class the new row says. When retire kept the character,
+    # a name remade as another class adopted the old one and logged in as it, gear and all.
+    # Retire runs on the next world update, so wait for the row to leave the roster.
+    retire_name, retire_race, _, _, _ = MEMBERS[2]
+    retire_guid = members.get(retire_name, {}).get("guid")
+    harness.run(f"raidguild retire {retire_name}")
+    deadline = time.time() + 10.0
+    while time.time() < deadline and retire_name in parse_list(harness)[0]:
+        time.sleep(0.5)
+    if retire_name in parse_list(harness)[0]:
+        failures.append(f"retiring {retire_name} never took it off the roster")
+    else:
+        harness.run(f"raidguild add {retire_name} {retire_race} 1 0 tank")
+        harness.run(f"raidguild provision {retire_name}")
+        members, summary = parse_list(harness)
+        remade = members.get(retire_name, {}).get("guid", "0")
+        if remade in ("0", retire_guid):
+            failures.append(
+                f"remaking retired {retire_name} as a warrior gave character {remade}, "
+                f"not a new one (it was {retire_guid})")
+
     # The claim the rest of the roster work rests on: these are real characters, and the
     # bot login path takes them despite their accounts existing nowhere else.
     for name, race, class_id, _, description in MEMBERS:
