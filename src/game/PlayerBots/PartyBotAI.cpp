@@ -18507,6 +18507,20 @@ RollVote PartyBotAI::DecideLootRoll(Roll const* pRoll) const
         // Shadow binds on equip and seven classes can carry it, so the class-item rule below would
         // have the warlocks and mages roll it away from the priest who can finish the staff. Only
         // a bot holding The Eye of Divinity, bank included, and neither the Shadow nor the staff.
+        // Amberseal Keeper (Lord Kazzak): a staff of intellect, mana per five and spell damage. The
+        // mages and warlocks score it as an upgrade on the damage, but the house rule is that it is
+        // a healer's staff. Every healer bot that can wield it and does not own one needs, the dice
+        // choose between them, and every other bot passes.
+        case 17113:     // Amberseal Keeper
+        {
+            bool const mine = m_role == ROLE_HEALER && me->CanUseItem(pProto) == EQUIP_ERR_OK &&
+                              me->GetItemCount(17113, true) == 0;
+            if (IsCombatLogged())
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] roll bot='%s' %s '%s' (%u): "
+                         "healers only (role=%s)", me->GetName(), mine ? "needs" : "passes on",
+                         pProto->Name1, pProto->ItemId, GetRoleName(m_role));
+            return mine ? ROLL_NEED : ROLL_PASS;
+        }
         case 18665:     // The Eye of Shadow
         {
             bool const mine = me->GetItemCount(18646, true) > 0 &&     // The Eye of Divinity
