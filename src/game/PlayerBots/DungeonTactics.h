@@ -226,6 +226,13 @@ struct DungeonCreatureTactic
     // splash on a random player (Sulfuron's Flame Spear) then finds one or two of them, not a
     // clump. Zero, the default, leaves them where they stand.
     float allySpreadRadius;
+
+    // The full width, in radians, of the front a bot other than the victim keeps out of, in place
+    // of the cone walk's own arcs. Zero, the default, keeps those. Lord Kazzak's Cleave is a chain
+    // on this server, not a cone: everyone within melee range of his victim is a target, whichever
+    // side of him they stand (Spell.cpp, TARGET_UNIT_ENEMY with chain targets). Melee at his
+    // flank at sixty degrees are five yards from the tank and were cleaved every nine seconds.
+    float frontalConeArc;
 };
 
 // An aura that hurts whoever stands near the person carrying it. Everybody else keeps this far
@@ -461,6 +468,7 @@ struct DungeonTactics
     std::vector<uint32> selfDefenceOnlyEntries;
 
     float GetFrontalConeRange(uint32 creatureEntry) const;
+    float GetFrontalConeArc(uint32 creatureEntry) const;
     bool WantsTremorFor(uint32 creatureEntry) const;
     uint8 GetWantedTotemsFor(uint32 creatureEntry) const;
     // The subset of GetWantedTotemsFor that the main tank's party drops, and that another party

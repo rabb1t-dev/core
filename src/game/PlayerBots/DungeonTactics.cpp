@@ -375,6 +375,7 @@ constexpr float KAZZAK_MINION_KILL_RANGE = 110.0f;
 // Cleave (16044) chains to ten targets in front of him. Twelve yards net of his size, as for
 // Kirtonos, keeps everyone but his victim behind his shoulders.
 constexpr float KAZZAK_CLEAVE_CONE_RANGE = 12.0f;
+constexpr float KAZZAK_CLEAVE_CLEAR_ARC = 170.0f * float(M_PI) / 180.0f;
 
 // Mark of Kazzak's explosion, 21058: radius index 18, fifteen yards. The carrier walks out with
 // about four leech ticks left, which at a run is twenty five yards.
@@ -818,6 +819,9 @@ DungeonTactics EasternKingdomsTactics()
 {
     DungeonCreatureTactic kazzak = ConeTactic(NPC_LORD_KAZZAK, KAZZAK_CLEAVE_CONE_RANGE);
     kazzak.offTankSecondOnThreat = true;
+    // Clear of his victim's five yards: at his melee reach of about four and three quarter yards,
+    // eighty five degrees off his front is six and a half yards from the tank.
+    kazzak.frontalConeArc = KAZZAK_CLEAVE_CLEAR_ARC;
 
     DungeonTactics tactics = MakeTotemOnlyTactics(MAP_EASTERN_KINGDOMS, "Eastern Kingdoms", { kazzak });
     tactics.spreadAuras = { { SPELL_MARK_OF_KAZZAK, KAZZAK_MARK_BLAST_RADIUS, KAZZAK_MARK_RUN_MANA } };
@@ -4042,6 +4046,15 @@ float DungeonTactics::GetHealWatchPercent(uint32 creatureEntry) const
     for (DungeonCreatureTactic const& tactic : creatures)
         if (tactic.creatureEntry == creatureEntry)
             return tactic.healsBelowPercent;
+
+    return 0.0f;
+}
+
+float DungeonTactics::GetFrontalConeArc(uint32 creatureEntry) const
+{
+    for (auto const& tactic : creatures)
+        if (tactic.creatureEntry == creatureEntry)
+            return tactic.frontalConeArc;
 
     return 0.0f;
 }

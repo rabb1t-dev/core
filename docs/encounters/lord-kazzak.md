@@ -134,7 +134,7 @@ All keyed on his entry or spells; an instance without them behaves as before. Co
 | Mark of Kazzak | Mages decurse (ordinary dispel). Carrier under 2,000 mana breaks its cast and drinks a potion, gem or rune; under 1,000 walks 18 yd clear of everyone | `DrinkForManaBomb`, `CarryBombAway`, map-0 `spreadAuras` with `belowMana` |
 | Self-resurrection into the Volley | No Reincarnation, soulstone or Rebirth while he is in combat within 110 yd | `UseSelfResurrection`, druid Rebirth gate |
 | Tank death hands Void Bolt to cloth | Off-tanks stand on him second on threat (`offTankSecondOnThreat`) | map-0 tactic, `KeepsBossOverOrder` and the boss-tank branch |
-| Cleave | Everyone but his victim behind him, 12 yd cone | `ConeTactic` |
+| Cleave (a chain on this server: every unit within melee range of the tank, any side) | Everyone but his victim more than 85 degrees off his front, about 6.5 yd from the tank | `ConeTactic` + `frontalConeArc` |
 | Shadow damage | Priests buff Shadow Protection within 150 yd before the pull | priest buff routine, `FindResistBuffWantNear` |
 
 Tactic lines to read after the pull: `nototems`, `nopet`, `dispelurgent`, `urgentclose`,
@@ -190,3 +190,4 @@ drink and run cover it); the paladin branch's pet dispel in urgent mode (no pala
 
 | Date | Result | Length | Deaths | Root cause or what worked | Change made |
 |---|---|---|---|---|---|
+| 2026-12-27 | Wipe; he reached ~20% at 70 s, then 18 Capture Souls (531k) healed him to full | 105 s | 40 | Every map-0 tactic was dead: `m_tacticsMapId` started at 0, so bots that entered the world on map 0 never looked the entry up -- no Cleave walk, no second tank, no Mark run-out (Pris exploded on four). Cleave is a chain on this server, every unit within melee range of the tank in any direction: 8-10 targets every 9 s, five melee killed by it. Healers started at 81% mana and were all under 10% by 70 s; Grav then died to Void Bolt at 81 s. Twisted Reflection healed only 25k (dispels worked); no totem or pet died | Sentinel for `m_tacticsMapId`; Kazzak's front widened to 170 degrees (`frontalConeArc`) so melee stand far enough round him to be clear of the tank's five yards |

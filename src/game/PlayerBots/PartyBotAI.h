@@ -990,7 +990,10 @@ public:
     // for the great majority of maps that ask nothing. The map it was looked up for is kept
     // alongside it because a bot changes maps without being reinitialised.
     DungeonTactics const* m_tactics = nullptr;
-    uint32 m_tacticsMapId = 0;
+    // Not 0: that is Eastern Kingdoms, and a bot that came into the world there matched it on its
+    // first tick and never looked its tactics up. Lord Kazzak's whole map-0 entry -- the Cleave
+    // walk, the second tank, the Mark run-out -- did nothing on the first pull of 2026-12-27.
+    uint32 m_tacticsMapId = UINT32_MAX;
     // When the walk to cover was started, or zero when there is no such walk. Needed because a
     // point move in flight is not on its own evidence of one: half this class asks for point moves,
     // and hiding behind a wall is the only one that is allowed to be the whole of a tick. Aged out

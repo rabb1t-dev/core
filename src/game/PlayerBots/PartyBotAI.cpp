@@ -15743,7 +15743,7 @@ bool PartyBotAI::StayOutOfFrontalCone()
 
     bool const settled = m_frontalConeSettledSince &&
         WorldTimer::getMSTimeDiff(m_frontalConeSettledSince, now) < PB_FRONTAL_CONE_SETTLE_MS;
-    float const arc = settled ? PB_FRONTAL_CONE_SETTLED_ARC : PB_FRONTAL_CONE_ARC;
+    float const defaultArc = settled ? PB_FRONTAL_CONE_SETTLED_ARC : PB_FRONTAL_CONE_ARC;
 
     if (!me->IsAlive() || me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL) ||
         me->IsTaxiFlying() || me->HasUnitState(UNIT_STATE_ROOT))
@@ -15777,7 +15777,8 @@ bool PartyBotAI::StayOutOfFrontalCone()
         if (pCreature->GetDistance(me) > range + PB_FRONTAL_CONE_ENTER_MARGIN)
             continue;
 
-        if (!pCreature->HasInArc(me, arc))
+        float const wideArc = m_tactics->GetFrontalConeArc(pCreature->GetEntry());
+        if (!pCreature->HasInArc(me, wideArc > 0.0f ? wideArc : defaultArc))
             continue;
 
         // Melee still walking in and not yet inside the breath itself. Its chase already ends at
