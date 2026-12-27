@@ -1,6 +1,6 @@
 # Lord Kazzak (Blasted Lands, world boss)
 
-Status: strategy and budgets done; bot logic next.
+Status: bot logic built and reviewed; awaiting deploy and first pull.
 
 ## Identity
 
@@ -105,6 +105,15 @@ problem alone would break it.
   the Volley total, about 17,000 mana. That is the margin made comfortable, and why the buff is
   in the plan.
 
+**Corrected after review.** The roster's health is ~4,100 on average unbuffed (cloth 3,000-3,550,
+Grav 6,330), not 5,000, so the buffer is ~165,000. His armour is 4,712 (multiplier 1.3) against
+Ragnaros' 3,625, and without Windfury, Strength of Earth, Grace of Air or pets the kill is more
+likely 65-75 s, ~13-15 Volleys, with each death costing ~12-13 s. On Ragnaros average healer mana
+fell 93 -> 49 percent by 60 s and six of eleven healers reached zero by 148 s; here the healing
+asked is ~1.5-1.8x that rate. **The binding limit is healer mana at about 60-90 s, not the
+enrage.** It closes only with every healer's Prayer of Healing reaching its own party (see the
+seating below), runes and potions drunk early, and no deaths that feed him.
+
 **Threat.** Nothing resets or drops threat. The main tank is the reference for everyone; no adds.
 
 **Resistances.** ~88 percent of the incoming damage is shadow. No bot carries shadow resistance
@@ -112,19 +121,70 @@ gear, and there is none to collect before the pull; Shadow Protection is the lev
 
 ## Bot logic
 
-To be written (Phase 3).
+All keyed on his entry or spells; an instance without them behaves as before. Commits 24be9b348,
+2e1caa35d and the review fixes after them.
+
+| Threat | Bot response | Where |
+|---|---|---|
+| Totems die to Volley, 70k each | Shamans within 110 yd recall every totem each tick and drop none; Mana Tide gated | `RecallTotemsNearMinionKillHealer`, `SummonShamanTotems` (CombatBotBaseAI), PartyBotAI update loop |
+| Pets die to Volley, 70k each | Hunters' pets dismissed as the pet bar does, demons unsummoned; no resummon within 110 yd | `UpdatePetCombat` (PartyBotAI), `SummonPetIfNeeded` |
+| Twisted Reflection, 25k per hit taken | Healers dispel it before any heal, past the 8 s repeat window, top priority | `DispelUrgentDebuff`, `SelectDispelTarget` urgent branch |
+| ...on someone no priest reaches | Nearest bot priest walks to 22 yd of the carrier when every priest is past 28 | `CloseOnUrgentDispel` |
+| Thunderclap, a magic slow | Never dispelled from him | `IsNeverDispelAura`, `IsWorthDispelling` |
+| Mark of Kazzak | Mages decurse (ordinary dispel). Carrier under 2,000 mana breaks its cast and drinks a potion, gem or rune; under 1,000 walks 18 yd clear of everyone | `DrinkForManaBomb`, `CarryBombAway`, map-0 `spreadAuras` with `belowMana` |
+| Self-resurrection into the Volley | No Reincarnation, soulstone or Rebirth while he is in combat within 110 yd | `UseSelfResurrection`, druid Rebirth gate |
+| Tank death hands Void Bolt to cloth | Off-tanks stand on him second on threat (`offTankSecondOnThreat`) | map-0 tactic, `KeepsBossOverOrder` and the boss-tank branch |
+| Cleave | Everyone but his victim behind him, 12 yd cone | `ConeTactic` |
+| Shadow damage | Priests buff Shadow Protection within 150 yd before the pull | priest buff routine, `FindResistBuffWantNear` |
+
+Tactic lines to read after the pull: `nototems`, `nopet`, `dispelurgent`, `urgentclose`,
+`bombdrink`, `bombbreak`, `bombcarry`, `noselfres`, `secondthreat`, `shadowprot`.
 
 ## Timeline walk
 
-To be written (Phase 4).
+From the code, for a pull at waypoint 20 with the raid staged ~55 yd south-west.
+
+- **-60 s to 0.** Raid walks inside 150 yd: priests lay Shadow Protection. Inside 110 yd: shamans
+  recall totems, hunters and warlocks dismiss pets. Healers drink to full.
+- **0 s.** `.partybot pull Grav`. Grav opens; off-tanks join and climb to second on threat; the
+  damage dealers wait out the threat lead, melee behind him.
+- **3 s.** First Cleave, on Grav (and an off-tank if in front: plate, accepted).
+- **7-12 s.** First Thunderclap on the melee pile; nobody dispels it.
+- **8-12 s.** First Volley, ~640 on everyone after Shadow Protection. No totem or pet is up to die.
+  Healers start Prayer of Healing per party, shamans Chain Heal.
+- **10 s.** First Void Bolt on Grav (1.5 s cast, uninterruptible, 3.5-4.5k), and first Mark on a
+  random mana user. A mage decurses it in ~2-6 s; at 2,000 mana the carrier drinks, at 1,000 walks.
+- **12 s.** First Twisted Reflection, random including Grav. A priest in range dispels it before
+  its next heal (~1 s); out of range, the nearest priest walks in.
+- **12-30 s.** Volleys every 4-6 s, Marks every 10, Reflections every 15, Void Bolts every 9-12.
+  Grav takes swing + Cleave + Void Bolt + Volley; worst stacked case ~7.8k against ~7k buffed.
+- **40-60 s.** Healer mana ~50 percent on the Ragnaros curve; runes and potions at the usual
+  thresholds; Mark carriers drink at 2,000 regardless.
+- **65-75 s.** Expected kill. A death adds ~12-13 s each; three deaths push it toward 110 s, where
+  healers are dry. The enrage at 180 s is far behind that.
 
 ## Review
 
-To be written (Phase 4).
+Independent review, 2026-12-26, read-only against the dossier, the diff and the server code.
+Held up and fixed: Twisted Reflection out of dispel reach (`CloseOnUrgentDispel`); Mark explosion on
+a low-mana carrier (drink, break cast, run out); self-resurrection feeding Capture Soul (gated); no
+second tank (`offTankSecondOnThreat`). Held up and given to the user: Prayer of Healing reaches only
+the caster's party and four priests sat in subgroup 2; kill time and raid health corrected in
+Budgets. Verified sound: totem and pet handling, the dispel path in range, server mechanics as
+described here. Not acted on: a mage breaking its cast to decurse a low-mana Mark (the carrier's own
+drink and run cover it); the paladin branch's pet dispel in urgent mode (no paladins on Horde).
 
 ## Residual risks
 
-To be written (Phase 4).
+1. **Healer mana.** The fight is lost here if anything adds three or more deaths. Shows as
+   `fightsum` mana at 0 for several healers before he is under 30 percent.
+2. **Tank spike.** Crushing + Cleave + Void Bolt + Volley inside 2 s is ~7.8k. Shows as a Grav
+   death with Void Bolt as killing blow; the off-tank taking him should follow (`secondthreat`).
+3. **Mark decurse latency.** A carrier already near empty explodes before anyone acts. Shows as
+   21058 damage events and deaths with the carrier as source.
+4. **Priests are the only magic dispel.** Priests dead means every Reflection runs its 45 s. Shows
+   as 21064 heals on him after the priests' deaths.
+5. **Your own pet or totem.** Nothing stops a player's; Capture Soul counts them.
 
 ## Pulls
 

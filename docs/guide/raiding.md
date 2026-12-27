@@ -451,6 +451,8 @@ research is in [docs/encounters/lord-kazzak.md](../encounters/lord-kazzak.md).
   their totems and drop none, hunters and warlocks dismiss their pets. Every pet or totem he kills
   heals him 70,000. **Do not bring a pet or a totem yourself.**
 - The priests put Shadow Protection on the raid while it waits there.
+- Seat one priest in each party. Prayer of Healing heals only the caster's party, and healer mana
+  is what this fight runs out of first. Bring the druid (decurse) and a second tank if you can.
 
 **The pull.** Target him and type `.partybot pull Grav`, with your main tank's name, once he has
 stopped at the north end.
@@ -463,6 +465,11 @@ stopped at the north end.
   gone, blows up for 4,000 on everyone within 15 yards.
 - Nobody dispels his Thunderclap. It is only a slow, and dispelling it is mana the healers need.
 - Everyone but the main tank stays behind him, out of his Cleave.
+- A priest walks to anyone with Twisted Reflection who is out of dispel range.
+- Someone carrying the Mark drinks a potion or rune when their mana runs low, and walks clear of
+  everyone if it gets close to empty.
+- Nobody uses Reincarnation, a soulstone or Rebirth while he is alive; each death in his reach heals
+  him. Off-tanks stay second on his threat in case Grav dies.
 
 **What to watch.** Anyone who dies heals him 70,000 too. If he is still above a third at two
 minutes, the enrage is close: pull the raid out of a hundred yards before 3:00 rather than lose
