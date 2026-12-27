@@ -14006,6 +14006,211 @@ bool PartyBotAI::StepOutOfGroundHazard()
     return true;
 }
 
+// ZG Venoxis: begin
+// Hold a creature on its named spots, moving to the next when the floor there goes bad.
+//
+// High Priest Venoxis lays Poison Cloud under himself every seven to ten seconds of his second
+// phase: eight yards, 500 nature a second, ten seconds. In Classic Era kills it is the raid's
+// second-largest damage after his melee, though their raids see two of them; ours sees four or five.
+// The tank's walk is long enough that he and everybody round him are off the cloud when it ends,
+// and always between the same few spots, so that five clouds do not walk the fight out of the room
+// (above z 43 he resets).
+bool PartyBotAI::DragBossToSpot()
+{
+    // Clear of a cloud's edge by the melee ring round the boss.
+    static constexpr float PB_DRAG_SPOT_CLEAR = 5.0f;
+    // How close counts as there, and how far the tank may drift before it is walked back.
+    static constexpr float PB_DRAG_SPOT_ARRIVE = 2.5f;
+    static constexpr float PB_DRAG_SPOT_SLACK = 7.0f;
+    // A walk that has not arrived by now is not going to: give the tick back.
+    static constexpr uint32 PB_DRAG_WALK_MAX_MS = 9000;
+    static constexpr float PB_DRAG_SCAN = 45.0f;
+    // A creature first held this near one of its spots is kept there rather than taken to the first.
+    static constexpr float PB_DRAG_SPOT_HERE = 12.0f;
+
+    if (!me->IsInCombat())
+    {
+        m_dragBossGuid.Clear();
+        m_dragWalkMs = 0;
+        return false;
+    }
+
+    if ((m_role != ROLE_TANK && m_role != ROLE_MELEE_DPS) || !m_tactics || !me->IsAlive() ||
+        IsInDuel() || IsPulling() || IsMovementPinned() || me->IsTaxiFlying() ||
+        me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL) || me->HasUnitState(UNIT_STATE_ROOT))
+        return false;
+
+    // The spot is remembered through a change of target, so a tank that turns for a Parasitic
+    // Serpent, or loses him for a moment, does not walk him back to the first one after it.
+    Unit* pVictim = me->GetVictim();
+    Creature* pBoss = pVictim ? pVictim->ToCreature() : nullptr;
+    std::vector<DungeonDragSpot> const* pSpots =
+        (pBoss && pBoss->IsAlive() && pBoss->IsInCombat()) ? m_tactics->GetDragSpots(pBoss->GetEntry()) : nullptr;
+    if (!pSpots)
+    {
+        m_dragWalkMs = 0;
+        return false;
+    }
+
+    uint32 const now = WorldTimer::getMSTime();
+    bool const onPointMove = me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE;
+
+    // Not the one it is hitting: out of the hazard towards where the tank is taking it. The ordinary
+    // step goes the shortest way out, which for half the melee is the far side, and the chase then
+    // brings them back through the cloud.
+    if (pBoss->GetVictim() != me)
+    {
+        float hazardX, hazardY, hazardRadius;
+        uint32 hazardSpell;
+        if (!FindGroundHazardUnderfoot(hazardX, hazardY, hazardRadius, hazardSpell))
+        {
+            // Out. Drop the walk, so that the chase takes over rather than the tank's own spot.
+            if (m_dragWalkMs)
+            {
+                m_dragWalkMs = 0;
+                if (onPointMove)
+                {
+                    me->GetMotionMaster()->Clear(false, true);
+                    me->GetMotionMaster()->MoveIdle();
+                }
+                BeginChasing(pBoss);
+            }
+            return false;
+        }
+
+        Player* pHolder = pBoss->GetVictim() ? pBoss->GetVictim()->ToPlayer() : nullptr;
+        PartyBotAI const* pHolderAI = (pHolder && pHolder->AI()) ? dynamic_cast<PartyBotAI const*>(pHolder->AI()) : nullptr;
+        if (!pHolderAI || pHolderAI->m_dragBossGuid != pBoss->GetObjectGuid() ||
+            pHolderAI->m_dragSpotIndex >= pSpots->size())
+        {
+            m_dragWalkMs = 0;
+            return false;
+        }
+
+        // The tank has not chosen a new spot yet, or there was none to choose.
+        DungeonDragSpot const& spot = (*pSpots)[pHolderAI->m_dragSpotIndex];
+        if (std::hypot(spot.x - hazardX, spot.y - hazardY) < hazardRadius + PB_DRAG_SPOT_CLEAR)
+        {
+            m_dragWalkMs = 0;
+            return false;
+        }
+
+        if (m_dragWalkMs && onPointMove && WorldTimer::getMSTimeDiff(m_dragWalkMs, now) < PB_DRAG_WALK_MAX_MS)
+            return true;
+
+        NoteTactic("bossdragfollow", pBoss);
+        TagMove(__func__)->MovePoint(0, spot.x, spot.y, spot.z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+        m_dragWalkMs = now ? now : 1;
+        return true;
+    }
+
+    if (m_dragBossGuid != pBoss->GetObjectGuid())
+    {
+        m_dragBossGuid = pBoss->GetObjectGuid();
+        m_dragSpotIndex = 0;
+        m_dragWalkMs = 0;
+        for (uint32 i = 0; i < pSpots->size(); ++i)
+            if (me->GetDistance2d((*pSpots)[i].x, (*pSpots)[i].y) < PB_DRAG_SPOT_HERE)
+            {
+                m_dragSpotIndex = i;
+                break;
+            }
+    }
+
+    // Every hazard in the room, not only those within a step: the spot across it matters too.
+    std::vector<AvoidCircle> hazards;
+    std::list<WorldObject*> found;
+    MaNGOS::AllWorldObjectsInRange check(me, PB_DRAG_SCAN);
+    MaNGOS::WorldObjectListSearcher<MaNGOS::AllWorldObjectsInRange> searcher(found, check);
+    Cell::VisitAllObjects(me, searcher, PB_DRAG_SCAN);
+    for (WorldObject* pObject : found)
+    {
+        float x, y, radius;
+        uint32 spellId;
+        if (ReadGroundHazard(pObject, me, m_tactics, x, y, radius, spellId))
+            hazards.push_back({ x, y, radius });
+    }
+
+    // How far a spot is outside the nearest hazard's edge.
+    auto const clearance = [&hazards](DungeonDragSpot const& spot)
+    {
+        float least = 100.0f;
+        for (AvoidCircle const& circle : hazards)
+            least = std::min(least, float(std::hypot(spot.x - circle.x, spot.y - circle.y)) - circle.radius);
+        return least;
+    };
+
+    if (m_dragSpotIndex >= pSpots->size())
+        m_dragSpotIndex = 0;
+
+    if (clearance((*pSpots)[m_dragSpotIndex]) < PB_DRAG_SPOT_CLEAR)
+    {
+        // The nearest clear one, or with none clear the one furthest out of the worst of it.
+        uint32 best = m_dragSpotIndex;
+        bool bestClear = false;
+        float bestScore = clearance((*pSpots)[m_dragSpotIndex]);
+        for (uint32 i = 0; i < pSpots->size(); ++i)
+        {
+            if (i == m_dragSpotIndex)
+                continue;
+            DungeonDragSpot const& spot = (*pSpots)[i];
+            float const out = clearance(spot);
+            bool const isClear = out >= PB_DRAG_SPOT_CLEAR;
+            float const score = isClear ? -me->GetDistance2d(spot.x, spot.y) : out;
+            if ((isClear && !bestClear) || (isClear == bestClear && score > bestScore))
+            {
+                best = i;
+                bestClear = isClear;
+                bestScore = score;
+            }
+        }
+
+        if (best != m_dragSpotIndex)
+        {
+            if (IsCombatLogged())
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                         "[BotCombat] bossdrag bot='%s' takes '%s' (hp=%.0f) from spot %u to spot %u, %.1fy, "
+                         "clear=%u hazards=%u",
+                         me->GetName(), pBoss->GetName(), pBoss->GetHealthPercent(), m_dragSpotIndex, best,
+                         me->GetDistance2d((*pSpots)[best].x, (*pSpots)[best].y), bestClear ? 1 : 0,
+                         uint32(hazards.size()));
+            m_dragSpotIndex = best;
+            m_dragWalkMs = 0;
+        }
+    }
+
+    DungeonDragSpot const& spot = (*pSpots)[m_dragSpotIndex];
+    float const off = me->GetDistance2d(spot.x, spot.y);
+    if (off <= (m_dragWalkMs ? PB_DRAG_SPOT_ARRIVE : PB_DRAG_SPOT_SLACK))
+    {
+        m_dragWalkMs = 0;
+        return false;
+    }
+
+    if (m_dragWalkMs)
+    {
+        if (WorldTimer::getMSTimeDiff(m_dragWalkMs, now) >= PB_DRAG_WALK_MAX_MS)
+        {
+            // Asked again on a later tick, from wherever the fight has got to.
+            m_dragWalkMs = 0;
+            return false;
+        }
+        if (onPointMove)
+            return true;
+    }
+    // Only once it is following, or the walk just leaves it behind.
+    else if (!me->CanReachWithMeleeAutoAttack(pBoss))
+        return false;
+
+    NoteTactic("bossdrag", pBoss);
+    NoteCombatMovement();
+    TagMove(__func__)->MovePoint(0, spot.x, spot.y, spot.z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+    if (!m_dragWalkMs)
+        m_dragWalkMs = now ? now : 1;
+    return true;
+}
+// ZG Venoxis: end
+
 // Whether this carrier's spread aura is a danger to its allies yet. See DungeonSpreadAura::belowMana.
 static bool IsSpreadAuraLive(Unit const* pUnit, DungeonSpreadAura const& spread)
 {
@@ -14280,6 +14485,10 @@ Unit* PartyBotAI::FindPulsingBoss(float& radius, bool* pIsRing) const
             {
                 if (pEnemy->GetEntry() != ring.creatureEntry)
                     continue;
+                // ZG Venoxis: begin
+                if (ring.untilHealthPercent > 0.0f && pEnemy->GetHealthPercent() <= ring.untilHealthPercent)
+                    continue;
+                // ZG Venoxis: end
                 float const distance = me->GetDistance(pEnemy, SizeFactor::None);
                 if (!pBest || distance < bestDistance)
                 {
@@ -20805,6 +21014,11 @@ void PartyBotAI::UpdateInCombatAI()
     PB_BAIL_IF(SpreadFromMarkedAlly(), "spread");
     PB_BAIL_IF(EscapeBossPulse(), "pulse");
     PB_BAIL_IF(SeekDecurse(), "seekdecurse");
+    // ZG Venoxis: begin
+    // Ahead of the ordinary step, which would leave the boss at the edge of the cloud and his melee
+    // in it.
+    PB_BAIL_IF(DragBossToSpot(), "bossdrag");
+    // ZG Venoxis: end
     PB_BAIL_IF(StepOutOfGroundHazard(), "groundhazard");
     PB_BAIL_IF(StepClearOfDyingBurst(), "deathburst");
     PB_BAIL_IF(SpreadFromAllies(), "allyspread");

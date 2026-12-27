@@ -411,6 +411,16 @@ public:
     // Walk out of it. True whenever the bot is on its way out or has just set off, so the rest of
     // the tick is left alone until it is clear.
     bool StepOutOfGroundHazard();
+    // ZG Venoxis: begin
+    // Holding a creature with named tank spots (DungeonCreatureTactic::dragSpots): the tank walks it
+    // to the first, and to the next clear one when a ground hazard reaches where it is; the melee
+    // on it leave the hazard towards the tank's spot. True while the walk is under way.
+    bool DragBossToSpot();
+    // The creature being held on its spots, which spot, and when the walk to it began (0 for none).
+    ObjectGuid m_dragBossGuid;
+    uint32 m_dragSpotIndex = 0;
+    uint32 m_dragWalkMs = 0;
+    // ZG Venoxis: end
 
     // The spread radius of whichever spread aura from the instance tactics the unit carries, or 0.
     float SpreadRadiusCarriedBy(Unit const* pUnit) const;
