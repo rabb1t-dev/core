@@ -18502,6 +18502,22 @@ RollVote PartyBotAI::DecideLootRoll(Roll const* pRoll) const
                          pMainTank ? pMainTank->GetName() : "none");
             return mine ? ROLL_NEED : ROLL_PASS;
         }
+        // The Eye of Shadow (Lord Kazzak, Azuregos) is half of Benediction, and the other half, The
+        // Eye of Divinity out of Majordomo's cache, is bind on pickup and priest only. The Eye of
+        // Shadow binds on equip and seven classes can carry it, so the class-item rule below would
+        // have the warlocks and mages roll it away from the priest who can finish the staff. Only
+        // a bot holding The Eye of Divinity, bank included, and neither the Shadow nor the staff.
+        case 18665:     // The Eye of Shadow
+        {
+            bool const mine = me->GetItemCount(18646, true) > 0 &&     // The Eye of Divinity
+                              me->GetItemCount(18665, true) == 0 &&
+                              me->GetItemCount(18608, true) == 0;      // Benediction
+            if (IsCombatLogged())
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] roll bot='%s' %s '%s' (%u): "
+                         "Benediction part, only for a holder of The Eye of Divinity", me->GetName(),
+                         mine ? "needs" : "passes on", pProto->Name1, pProto->ItemId);
+            return mine ? ROLL_NEED : ROLL_PASS;
+        }
         default:
             break;
     }
