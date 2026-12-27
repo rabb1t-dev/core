@@ -4248,6 +4248,15 @@ bool CombatBotBaseAI::CarriesUrgentDispel(Unit const* pTarget, SpellEntry const*
         SpellEntry const* pProto = pHolder->GetSpellProto();
         if (pProto && ((1 << pProto->Dispel) & dispelMask) && IsUrgentDispelAura(pProto->Id))
             return true;
+        // ZG Edge of Madness: begin
+        // Urgent only while its caster is in the state that makes it one: Gri'lek's root is a death
+        // under Avatar and not worth an emergency heal's place the rest of the time.
+        if (pProto && ((1 << pProto->Dispel) & dispelMask))
+            if (uint32 const casterAura = GetUrgentDispelCasterAura(pProto->Id))
+                if (Unit const* pCaster = pTarget->GetMap() ? pTarget->GetMap()->GetUnit(pHolder->GetCasterGuid()) : nullptr)
+                    if (pCaster->HasAura(casterAura))
+                        return true;
+        // ZG Edge of Madness: end
     }
     return false;
 }

@@ -211,6 +211,21 @@ public:
     // Something hitting this bot that the instance leaves to whoever it hits. See
     // DungeonTactics::selfDefenceOnlyEntries.
     Unit* SelectSelfDefenceAttacker() const;
+    // ZG Edge of Madness: begin
+    // This damage dealer's share of the one-hit summons that are up (IsSplitKillAdd), or nullptr.
+    Unit* SelectSplitKillAdd() const;
+    mutable uint32 m_splitAddScanMs = 0;
+    mutable ObjectGuid m_splitAddGuid;
+    // A boss that has vanished mid-fight and not come back yet (GetVanishingBosses).
+    Creature* FindVanishedBoss() const;
+    mutable uint32 m_vanishScanMs = 0;
+    mutable ObjectGuid m_vanishedBossGuid;
+    // Keeps the bot off the leader's heels while one is gone, and walks it to the main tank. The
+    // walk reports true while it is under way.
+    void RefreshVanishPin();
+    bool GatherWhileBossVanished();
+    uint32 m_vanishWalkMs = 0;
+    // ZG Edge of Madness: end
 
     // An intercept the instance leaves to the damage dealers, which the tank neither taunts nor
     // walks to. See DungeonTactics::interceptSparesTank.

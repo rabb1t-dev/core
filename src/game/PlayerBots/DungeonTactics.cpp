@@ -837,7 +837,88 @@ void AddZGJeklik(DungeonTactics& /*tactics*/) {}        // High Priestess Jeklik
 void AddZGVenoxis(DungeonTactics& /*tactics*/) {}       // High Priest Venoxis
 void AddZGMarli(DungeonTactics& /*tactics*/) {}         // High Priestess Mar'li
 void AddZGMandokir(DungeonTactics& /*tactics*/) {}      // Bloodlord Mandokir and Ohgan
-void AddZGEdgeOfMadness(DungeonTactics& /*tactics*/) {} // Gri'lek, Hazza'rah, Renataki, Wushoolay
+// ZG Edge of Madness: begin
+// Gri'lek, Hazza'rah, Renataki or Wushoolay, whichever the calendar has at the Brazier of Madness.
+// Only Renataki has a C++ script; the other three are EventAI and spell lists 150820, 150830 and
+// 150850. See docs/encounters/zg-edge-of-madness.md.
+enum EdgeOfMadnessCreatures
+{
+    NPC_GRILEK                  = 15082,
+    NPC_HAZZARAH                = 15083,
+    NPC_RENATAKI                = 15084,
+    NPC_WUSHOOLAY               = 15085,
+    NPC_NIGHTMARE_ILLUSION      = 15163,
+};
+
+enum EdgeOfMadnessSpells
+{
+    // Gri'lek: six times the damage at a quarter of the speed for fifteen seconds, with his threat
+    // list wiped as it starts (creature_ai_scripts 1508202).
+    SPELL_GRILEK_AVATAR         = 24646,
+    // Gri'lek: ten seconds of root on his victim, dispel type magic.
+    SPELL_GRILEK_ROOTS          = 24648,
+    // Wushoolay: a ten yard DynamicObject under his victim for fifteen seconds, about 1,000 nature
+    // every five.
+    SPELL_WUSHOOLAY_CLOUD       = 24683,
+};
+
+// Gri'lek's Ground Tremor (6524) reaches twenty yards from his centre and stuns for two seconds.
+// Avatar triples his combat reach to 10.8 yards, so he then swings at 13.6. The circle everybody
+// leaves during Avatar is the Tremor's rather than the swing's, because two seconds of stun inside
+// it is four yards of his walk.
+constexpr float GRILEK_AVATAR_RADIUS = 20.0f;
+constexpr float GRILEK_AVATAR_THREAT_CAP = 2000.0f;
+
+// Outside Chain Burn, which starts on Hazza'rah's victim and jumps ten yards to the next.
+constexpr float HAZZARAH_STANDOFF = 20.0f;
+// Outside Renataki's Gouge (24698), eight yards round him.
+constexpr float RENATAKI_STANDOFF = 12.0f;
+// Forked Lightning (24682) is a cone a hundred yards long. Past any spell's range there is no
+// standing back out of it, only standing beside or behind him.
+constexpr float WUSHOOLAY_CONE_RANGE = 40.0f;
+// Chain Lightning (24680) jumps ten yards.
+constexpr float WUSHOOLAY_SPREAD = 11.0f;
+
+void AddZGEdgeOfMadness(DungeonTactics& tactics)
+{
+    // Gri'lek. Casters outside Ground Tremor. Avatar is in GetBossPulseAuras, the threat it wipes
+    // in HoldsForTankAfterThreatWipe and GetPulseThreatCap, the root in GetUrgentDispelCasterAura.
+    DungeonCreatureTactic grilek = {};
+    grilek.creatureEntry = NPC_GRILEK;
+    grilek.rangedStandoff = ST_ATALALARION_STANDOFF;
+    grilek.healerStandoff = ST_ATALALARION_STANDOFF;
+    tactics.creatures.push_back(grilek);
+
+    // Hazza'rah. Tremor Totem takes his Sleep (24664, mechanic sleep) off the party: 8146 dispels
+    // mechanics charm, fear and sleep. Nothing else does; the Sleep has no dispel type.
+    DungeonCreatureTactic hazzarah = {};
+    hazzarah.creatureEntry = NPC_HAZZARAH;
+    hazzarah.rangedStandoff = HAZZARAH_STANDOFF;
+    hazzarah.healerStandoff = HAZZARAH_STANDOFF;
+    hazzarah.wantsTremorTotem = true;
+    tactics.creatures.push_back(hazzarah);
+
+    // An illusion is dead to any hit. One polymorphed is one that wakes up and kills somebody.
+    tactics.neverControlEntries.push_back(NPC_NIGHTMARE_ILLUSION);
+
+    // Renataki. A second tank on his list, because his script halves his victim's threat every
+    // seven to twenty seconds and turns on somebody else.
+    DungeonCreatureTactic renataki = {};
+    renataki.creatureEntry = NPC_RENATAKI;
+    renataki.rangedStandoff = RENATAKI_STANDOFF;
+    renataki.healerStandoff = RENATAKI_STANDOFF;
+    renataki.offTankSecondOnThreat = true;
+    tactics.creatures.push_back(renataki);
+
+    // Wushoolay. Everything he casts is nature, and he cannot be interrupted.
+    DungeonCreatureTactic wushoolay = ConeTactic(NPC_WUSHOOLAY, WUSHOOLAY_CONE_RANGE);
+    wushoolay.wantedTotems = DT_TOTEM_NATURE_RESISTANCE;
+    wushoolay.allySpreadRadius = WUSHOOLAY_SPREAD;
+    tactics.creatures.push_back(wushoolay);
+
+    tactics.groundHazardSpellIds.push_back(SPELL_WUSHOOLAY_CLOUD);
+}
+// ZG Edge of Madness: end
 void AddZGGahzranka(DungeonTactics& /*tactics*/) {}     // Gahz'ranka
 void AddZGThekal(DungeonTactics& /*tactics*/) {}        // High Priest Thekal, Zealot Lor'Khan, Zealot Zath
 void AddZGArlokk(DungeonTactics& /*tactics*/) {}        // High Priestess Arlokk
@@ -3558,6 +3639,10 @@ DungeonTactics const* GetDungeonTactics(uint32 mapId)
 // hounds from standing back up.
 bool IsFreeAreaDamageTarget(uint32 mapId, uint32 creatureEntry)
 {
+    // ZG Edge of Madness: begin
+    if (IsSplitKillAdd(mapId, creatureEntry))
+        return true;
+    // ZG Edge of Madness: end
     return mapId == MAP_MOLTEN_CORE && (creatureEntry == NPC_FLAME_IMP || creatureEntry == NPC_CORE_HOUND);
 }
 
@@ -3780,6 +3865,16 @@ std::vector<DungeonPulseAura> const& GetBossPulseAuras(uint32 mapId)
         { SPELL_GEDDON_INFERNO,    20.0f },
         { SPELL_GEDDON_ARMAGEDDON, 20.0f },
     };
+    // ZG Edge of Madness: begin
+    // Gri'lek's Avatar hurts nobody by itself, but he does 17,000 a swing under it. He walks at two
+    // yards a second, so whoever he is after steps out of the circle again each time he closes.
+    static std::vector<DungeonPulseAura> const zulGurub =
+    {
+        { SPELL_GRILEK_AVATAR, GRILEK_AVATAR_RADIUS, true },
+    };
+    if (mapId == MAP_ZUL_GURUB)
+        return zulGurub;
+    // ZG Edge of Madness: end
     static std::vector<DungeonPulseAura> const none;
     return mapId == MAP_MOLTEN_CORE ? moltenCore : none;
 }
@@ -3820,6 +3915,14 @@ bool HoldsForTankAfterThreatWipe(uint32 mapId, uint32 creatureEntry)
     // Gate of Shazzrah: every 41 to 50 seconds (first at 30 to 34) he zeroes his whole threat
     // list, teleports to a random player and attacks them. From zero, whoever does damage first
     // owns him; a raid that keeps casting through the Gate hands him to a mage.
+    //
+    // ZG Edge of Madness: begin
+    // Gri'lek wipes his threat as Avatar starts and cannot be taunted; the wait starts when Avatar
+    // ends (IsWaitingForTankAfterWipe). Renataki wipes his when he vanishes and comes back on a
+    // random player.
+    if (mapId == MAP_ZUL_GURUB && (creatureEntry == NPC_GRILEK || creatureEntry == NPC_RENATAKI))
+        return true;
+    // ZG Edge of Madness: end
     //
     // Wrath of Ragnaros does the same with DoResetThreat every 27 to 33.5 seconds, and Classic Era
     // logs show what follows: he swings at whoever is in melee reach with any threat, which in one
@@ -4387,6 +4490,45 @@ bool IsUrgentDispelAura(uint32 spellId)
     // Volley takes the whole raid down 750 every five seconds somebody nearly always is.
     return spellId == SPELL_TWISTED_REFLECTION;
 }
+
+// ZG Edge of Madness: begin
+uint32 GetUrgentDispelCasterAura(uint32 spellId)
+{
+    // Rooted under Avatar, his victim cannot step away, and he covers the seven yards to reach it in
+    // under four seconds. The Horde's only dispel for it is a priest's.
+    return spellId == SPELL_GRILEK_ROOTS ? uint32(SPELL_GRILEK_AVATAR) : 0;
+}
+
+float GetPulseThreatCap(uint32 mapId, uint32 creatureEntry)
+{
+    // Without this the raid stops for Avatar's fifteen seconds of every twenty six: the main tank's
+    // threat is nothing, so the headroom under it is nothing. Era raids keep shooting at 1,250 to
+    // 3,900 a second through it. Two thousand is about what a caster does in that time without a run
+    // of criticals, and what a tank who cannot taunt him passes in about four seconds.
+    return mapId == MAP_ZUL_GURUB && creatureEntry == NPC_GRILEK ? GRILEK_AVATAR_THREAT_CAP : 0.0f;
+}
+
+bool IsSplitKillAdd(uint32 mapId, uint32 creatureEntry)
+{
+    // Nightmare Illusion: about 460 health and 6,300 a swing, three of them every twenty to twenty
+    // five seconds, twenty yards out from him. The group focus would kill them one after another.
+    return mapId == MAP_ZUL_GURUB && creatureEntry == NPC_NIGHTMARE_ILLUSION;
+}
+
+bool HasSplitKillAdds(uint32 mapId)
+{
+    return mapId == MAP_ZUL_GURUB;
+}
+
+std::vector<uint32> const& GetVanishingBosses(uint32 mapId)
+{
+    // boss_renataki.cpp: EnterVanish 28 to 32 seconds in, gone for twenty, then teleported behind a
+    // random attacker with Ambush and swinging at them from a threat list of zeroes.
+    static std::vector<uint32> const zulGurub = { NPC_RENATAKI };
+    static std::vector<uint32> const none;
+    return mapId == MAP_ZUL_GURUB ? zulGurub : none;
+}
+// ZG Edge of Madness: end
 
 bool IsNeverDispelAura(uint32 casterEntry, uint32 spellId)
 {

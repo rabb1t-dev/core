@@ -6558,6 +6558,17 @@ bool PartyBotAI::IsWaitingForTankAfterWipe(Unit const* pTarget) const
         !pTarget->IsInCombat() || IsAssignedTankFor(pTarget))
         return false;
 
+    // ZG Edge of Madness: begin
+    // Under Avatar no tank can stand on Gri'lek, so there is nobody to wait for yet. The twelve
+    // seconds below are for the pickup afterwards.
+    if (IsPulsing(pTarget))
+    {
+        m_wipeHoldGuid = ObjectGuid();
+        m_wipeHoldSinceMs = 0;
+        return false;
+    }
+    // ZG Edge of Madness: end
+
     ThreatManager& threat = const_cast<Unit*>(pTarget)->GetThreatManager();
     Unit* pVictim = pTarget->GetVictim();
     Player const* pHolder = pVictim ? pVictim->ToPlayer() : nullptr;
@@ -6656,6 +6667,14 @@ bool PartyBotAI::IsOverThreatCeiling(Unit const* pTarget) const
 
     if (OnyxiaRangedIgnoresThreat(pTarget))
         return false;
+
+    // ZG Edge of Madness: begin
+    if (IsSplitKillAdd(pTarget->GetMapId(), pTarget->GetEntry()))
+        return false;
+    if (IsPulsing(pTarget))
+        if (float const cap = GetPulseThreatCap(pTarget->GetMapId(), pTarget->GetEntry()))
+            return const_cast<Unit*>(pTarget)->GetThreatManager().getThreat(me) >= cap;
+    // ZG Edge of Madness: end
 
     // Leave the opening to whoever is tanking it. The ratio below cannot govern the first
     // seconds of a fight, because it is a share of the tank's threat and the tank has almost
@@ -6836,6 +6855,16 @@ SpellEntry const* PartyBotAI::PickRankForThreat(Unit const* pTarget, SpellEntry 
     // turns on lives through that, and the raid does not live through the slow kill.
     if (IsSheepKillTarget(pTarget))
         return pSpellEntry;
+
+    // ZG Edge of Madness: begin
+    // A Nightmare Illusion's threat list has nobody on it worth measuring against, and any rank of
+    // anything kills it. Gri'lek under Avatar has the same empty list and a cap instead.
+    if (IsSplitKillAdd(pTarget->GetMapId(), pTarget->GetEntry()))
+        return pSpellEntry;
+    if (IsPulsing(pTarget))
+        if (float const cap = GetPulseThreatCap(pTarget->GetMapId(), pTarget->GetEntry()))
+            return const_cast<Unit*>(pTarget)->GetThreatManager().getThreat(me) < cap ? pSpellEntry : nullptr;
+    // ZG Edge of Madness: end
 
     // An interrupt aimed at a cast in progress is worth the threat. A healer leads the threat on
     // anything its heals have touched, so throttling here left Earth Shock refused on every one of
@@ -9850,8 +9879,187 @@ Unit* PartyBotAI::SelectSelfDefenceAttacker() const
     return nullptr;
 }
 
+// ZG Edge of Madness: begin
+// This bot's share of Hazza'rah's Nightmare Illusions.
+//
+// Three at a time, each dead to any hit and each killing whoever it reaches. Focused, thirteen
+// damage dealers kill the first one thirteen times over while the third arrives; so they are dealt
+// out in guid order, and a bot already on one stays on it. Melee take one only when it is beside
+// them: it is walking towards the raid at five yards a second, and the casters reach it first.
+Unit* PartyBotAI::SelectSplitKillAdd() const
+{
+    if ((m_role != ROLE_MELEE_DPS && m_role != ROLE_RANGE_DPS) || !HasSplitKillAdds(me->GetMapId()) ||
+        !me->IsInCombat() || IsInDuel())
+        return nullptr;
+
+    uint32 const nowMs = WorldTimer::getMSTime();
+    if (m_splitAddScanMs && WorldTimer::getMSTimeDiff(m_splitAddScanMs, nowMs) < 250)
+    {
+        Unit* pHeld = m_splitAddGuid.IsEmpty() ? nullptr : me->GetMap()->GetUnit(m_splitAddGuid);
+        return pHeld && pHeld->IsAlive() && IsValidHostileTarget(pHeld) ? pHeld : nullptr;
+    }
+    m_splitAddScanMs = nowMs ? nowMs : 1;
+    m_splitAddGuid.Clear();
+
+    float const reach = m_role == ROLE_MELEE_DPS ? 12.0f : 36.0f;
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(me, reach, enemies);
+
+    std::vector<Unit*> adds;
+    for (Unit* pEnemy : enemies)
+    {
+        if (!pEnemy || !pEnemy->IsAlive() || !pEnemy->IsCreature() ||
+            !IsSplitKillAdd(me->GetMapId(), pEnemy->GetEntry()) || !IsValidHostileTarget(pEnemy) ||
+            !me->IsWithinLOSInMap(pEnemy))
+            continue;
+        adds.push_back(pEnemy);
+    }
+    if (adds.empty())
+        return nullptr;
+
+    Unit* pPick = nullptr;
+    for (Unit* pAdd : adds)
+        if (pAdd == me->GetVictim())
+            pPick = pAdd;
+
+    if (!pPick)
+    {
+        std::sort(adds.begin(), adds.end(), [](Unit const* a, Unit const* b)
+        {
+            return a->GetObjectGuid() < b->GetObjectGuid();
+        });
+
+        uint32 rank = 0;
+        if (Group* pGroup = me->GetGroup())
+        {
+            for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+            {
+                Player const* pMember = itr->getSource();
+                if (pMember && pMember != me && pMember->IsAlive() && pMember->IsInMap(me) &&
+                    GetEffectiveRole(pMember) == m_role && pMember->GetGUIDLow() < me->GetGUIDLow())
+                    ++rank;
+            }
+        }
+        pPick = adds[rank % adds.size()];
+    }
+
+    m_splitAddGuid = pPick->GetObjectGuid();
+    NoteTactic("splitadd", pPick);
+    return pPick;
+}
+
+Creature* PartyBotAI::FindVanishedBoss() const
+{
+    std::vector<uint32> const& entries = GetVanishingBosses(me->GetMapId());
+    if (entries.empty() || !me->IsInWorld())
+        return nullptr;
+
+    uint32 const nowMs = WorldTimer::getMSTime();
+    if (!m_vanishScanMs || WorldTimer::getMSTimeDiff(m_vanishScanMs, nowMs) >= 250)
+    {
+        m_vanishScanMs = nowMs ? nowMs : 1;
+        m_vanishedBossGuid.Clear();
+        for (uint32 entry : entries)
+            if (Creature* pFound = me->FindNearestCreature(entry, 100.0f, true))
+                if (pFound->IsInCombat() && pFound->GetVisibility() == VISIBILITY_OFF)
+                    m_vanishedBossGuid = pFound->GetObjectGuid();
+    }
+
+    Creature* pBoss = m_vanishedBossGuid.IsEmpty() ? nullptr : me->GetMap()->GetCreature(m_vanishedBossGuid);
+    return pBoss && pBoss->IsAlive() && pBoss->GetVisibility() == VISIBILITY_OFF ? pBoss : nullptr;
+}
+
+void PartyBotAI::RefreshVanishPin()
+{
+    if (!me->IsAlive() || !me->IsInCombat() || !FindVanishedBoss())
+        return;
+
+    // Something else is on the group: the ordinary rules, as for a boss that is not here.
+    if (Unit const* pVictim = me->GetVictim())
+        if (IsValidHostileTarget(pVictim))
+            return;
+
+    m_encounterPinned = true;
+}
+
+// Everybody onto the main tank while Renataki is gone.
+//
+// He comes back behind a random attacker with an Ambush for about two thousand and a swing for
+// fifteen hundred every second and a half after it, from a threat list of zeroes. A cloth wearer
+// twenty five yards from the tank is dead in the time the tank takes to cross them; one standing on
+// the tank is a Taunt away. He is gone for twenty seconds, he can be hit by nothing in that time,
+// and his Gouge cannot land from a vanish, so standing close costs nothing until he is back, when
+// the standoff takes the casters out again.
+bool PartyBotAI::GatherWhileBossVanished()
+{
+    if (!m_encounterPinned || !me->IsAlive() || !me->IsInCombat())
+        return false;
+
+    Creature* pBoss = FindVanishedBoss();
+    if (!pBoss || (me->GetVictim() && IsValidHostileTarget(me->GetVictim())))
+        return false;
+
+    if (me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL) || me->HasUnitState(UNIT_STATE_ROOT))
+        return false;
+
+    MovementGeneratorType const moving = me->GetMotionMaster()->GetCurrentMovementGeneratorType();
+    Player* pTank = FormationActingTank();
+    if (!pTank || pTank == me)
+    {
+        // The one they are walking to stands still.
+        if (moving == CHASE_MOTION_TYPE || moving == FOLLOW_MOTION_TYPE)
+        {
+            me->GetMotionMaster()->Clear(false, true);
+            me->GetMotionMaster()->MoveIdle();
+            me->StopMoving();
+        }
+        return false;
+    }
+
+    static float const PB_VANISH_GATHER_KEEP = 5.0f;
+    static float const PB_VANISH_GATHER_MAX = 80.0f;
+    float const distance = me->GetDistance(pTank, SizeFactor::None);
+    if (distance > PB_VANISH_GATHER_MAX)
+        return false;
+
+    uint32 const now = WorldTimer::getMSTime();
+    if (moving == POINT_MOTION_TYPE && m_vanishWalkMs && WorldTimer::getMSTimeDiff(m_vanishWalkMs, now) < 4000)
+        return true;
+    if (distance <= PB_VANISH_GATHER_KEEP)
+    {
+        m_vanishWalkMs = 0;
+        return false;
+    }
+    // One attempt a second when there is no way through.
+    if (m_vanishWalkMs && WorldTimer::getMSTimeDiff(m_vanishWalkMs, now) < 1000)
+        return false;
+    m_vanishWalkMs = now ? now : 1;
+
+    float const angle = std::fmod(float(me->GetGUIDLow()) * 2.39996f, 2.0f * M_PI_F);
+    float const ring = 1.5f + float(me->GetGUIDLow() % 3);
+    float x = pTank->GetPositionX() + cos(angle) * ring;
+    float y = pTank->GetPositionY() + sin(angle) * ring;
+    float z = pTank->GetPositionZ();
+    me->UpdateAllowedPositionZ(x, y, z);
+    if (PathWouldAggroUnengaged(x, y, z) || !CanWalkTo(x, y, z, distance * 1.8f + 6.0f))
+        return false;
+
+    NoteTactic("vanishgather", pBoss);
+    me->InterruptNonMeleeSpells(false);
+    TagMove(__func__)->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+    return true;
+}
+// ZG Edge of Madness: end
+
 bool PartyBotAI::IsLeftToDamageDealers(Unit const* pEnemy) const
 {
+    // ZG Edge of Madness: begin
+    // An illusion on the main tank is a hit Hazza'rah's tank can take; the tank leaving Hazza'rah
+    // for one is not.
+    if (pEnemy && pEnemy->IsCreature() && IsSplitKillAdd(pEnemy->GetMapId(), pEnemy->GetEntry()))
+        return true;
+    // ZG Edge of Madness: end
+
     if (!m_tactics || !m_tactics->interceptSparesTank || !pEnemy)
         return false;
 
@@ -14267,6 +14475,7 @@ Unit* PartyBotAI::FindPulsingBoss(float& radius, bool* pIsRing) const
     Unit* pBest = nullptr;
     float bestDistance = 0.0f;
     bool bestIsRing = false;
+    bool bestNoLinger = false; // ZG Edge of Madness
     for (Unit* pEnemy : enemies)
     {
         if (!pEnemy || !pEnemy->IsAlive() || !pEnemy->IsCreature())
@@ -14307,6 +14516,17 @@ Unit* PartyBotAI::FindPulsingBoss(float& radius, bool* pIsRing) const
         }
     }
 
+    // ZG Edge of Madness: begin
+    // Avatar ends with its aura, and he runs at full speed at whoever he was after. A tank waiting
+    // out Geddon's two seconds would be two seconds late to him.
+    if (pBest && !bestIsRing)
+        for (DungeonPulseAura const& pulse : pulses)
+            if (pulse.noLinger && pBest->HasAura(pulse.spellId))
+                bestNoLinger = true;
+    if (bestNoLinger)
+        m_pulseSeenMs = 0;
+    else
+    // ZG Edge of Madness: end
     if (pBest && !bestIsRing)
     {
         m_pulseSeenGuid = pBest->GetObjectGuid();
@@ -15828,7 +16048,11 @@ bool PartyBotAI::StayOutOfFrontalCone()
     if (toBack)
         exits.push_back({ facing + float(M_PI),
                           pBreather == me->GetVictim() ? PB_FRONTAL_CONE_MELEE_EXIT : distance });
-    else
+    // ZG Edge of Madness: begin
+    // Not past a cone longer than a spell: Wushoolay's Forked Lightning is a hundred yards, and a
+    // caster that steps back out of forty of them has left the fight and is still in front of him.
+    else if (coneRange < 40.0f)
+    // ZG Edge of Madness: end
         exits.push_back({ bearing, std::max(distance, clear) });
     exits.push_back({ facing + (leftSide ? quarterOut : -quarterOut), distance });
     exits.push_back({ facing + (leftSide ? -quarterOut : quarterOut), distance });
@@ -19860,6 +20084,12 @@ void PartyBotAI::UpdateAI(uint32 const diff)
         if (Unit* pOwn = SelectSelfDefenceAttacker())
             pDesired = pOwn;
 
+        // ZG Edge of Madness: begin
+        if (focusFires)
+            if (Unit* pShare = SelectSplitKillAdd())
+                pDesired = pShare;
+        // ZG Edge of Madness: end
+
         // In the Lyceum stack the target is whatever has reached the stack, not the group focus.
         // A target outside it is let go rather than held, because holding it is what made the
         // melee walk out to it.
@@ -20181,6 +20411,9 @@ void PartyBotAI::UpdateAI(uint32 const diff)
     RefreshOnyxiaDamageHold();
     // After it, because it clears the pin this sets. See PartyBotOnyxia.cpp.
     RefreshFormationPin();
+    // ZG Edge of Madness: begin
+    RefreshVanishPin();
+    // ZG Edge of Madness: end
     // Walking to a deposit, a forge or an anvil: the follow would drag the bot straight back.
     if (m_profBusy && !me->IsInCombat() && me->IsAlive())
         m_encounterPinned = true;
@@ -20804,6 +21037,9 @@ void PartyBotAI::UpdateInCombatAI()
     PB_BAIL_IF(CarryBombAway(), "bombcarry");
     PB_BAIL_IF(SpreadFromMarkedAlly(), "spread");
     PB_BAIL_IF(EscapeBossPulse(), "pulse");
+    // ZG Edge of Madness: begin
+    PB_BAIL_IF(GatherWhileBossVanished(), "vanishgather");
+    // ZG Edge of Madness: end
     PB_BAIL_IF(SeekDecurse(), "seekdecurse");
     PB_BAIL_IF(StepOutOfGroundHazard(), "groundhazard");
     PB_BAIL_IF(StepClearOfDyingBurst(), "deathburst");
