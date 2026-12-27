@@ -18651,6 +18651,23 @@ RollVote PartyBotAI::DecideLootRoll(Roll const* pRoll) const
                          mine ? "needs" : "passes on", pProto->Name1, pProto->ItemId);
             return mine ? ROLL_NEED : ROLL_PASS;
         }
+        // The Eye of Divinity, Majordomo's cache. A priest-only quest item, so the class-item rule
+        // below would have every priest need it -- including one already holding the staff it makes.
+        // Astra and Hylix were given Benediction for their two Eyes on 2026-12-27, with the quest
+        // skipped, and from then on held no Eye for that rule to see. Need only without the staff
+        // (either form of it) and without an Eye already.
+        case 18646:
+        {
+            bool const mine = me->GetClass() == CLASS_PRIEST &&
+                              me->GetItemCount(18646, true) == 0 &&
+                              me->GetItemCount(18608, true) == 0 &&     // Benediction
+                              me->GetItemCount(18609, true) == 0;       // Anathema
+            if (IsCombatLogged())
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] roll bot='%s' %s '%s' (%u): "
+                         "Benediction part, only for a priest without the staff", me->GetName(),
+                         mine ? "needs" : "passes on", pProto->Name1, pProto->ItemId);
+            return mine ? ROLL_NEED : ROLL_PASS;
+        }
         default:
             break;
     }
@@ -23153,6 +23170,22 @@ void PartyBotAI::UpdateInCombatAI_Mage()
 
 void PartyBotAI::UpdateOutOfCombatAI_Priest()
 {
+    // Benediction without the quest. A priest holding both The Eye of Divinity (Majordomo's cache)
+    // and The Eye of Shadow (Lord Kazzak, the Blasted Lands dreadlords) gets the staff the moment it
+    // is out of combat, the two Eyes taken in exchange. The quest itself -- an altar in Silithus and
+    // a fight there -- buys nothing a bot could do differently, so the user chose to skip it on
+    // 2026-12-27. The Eye of Divinity leaves a general bag slot, so the staff always has room.
+    if (me->GetItemCount(18646, false) > 0 && me->GetItemCount(18665, false) > 0)
+    {
+        me->DestroyItemCount(18646, 1, true);   // The Eye of Divinity
+        me->DestroyItemCount(18665, 1, true);   // The Eye of Shadow
+        bool const ok = AddItemToInventory(18608, 1);   // Benediction
+        if (ok)
+            m_equipCheckPending = true;
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] benediction bot='%s' traded both Eyes for "
+                 "Benediction: %s", me->GetName(), ok ? "stored" : "FAILED to store");
+    }
+
     if (TryCastPartyBuff(m_spells.priest.pPowerWordFortitude, m_spells.priest.pPrayerofFortitude))
     {
         m_isBuffing = true;
