@@ -25729,6 +25729,14 @@ bool PartyBotAI::IsWandHeldBackByMana() const
     if (!HasManaWorthCastingWith())
         return false;
 
+    // Azuregos: begin
+    // Not while his Reflection is up. WandIntoReflection starts the wand on a full mana bar, and this
+    // would cancel it a tick later, before a shot could leave.
+    if (Unit const* pVictim = me->GetVictim())
+        if (pVictim->GetTotalAuraModifier(SPELL_AURA_REFLECT_SPELLS) >= 100)
+            return false;
+    // Azuregos: end
+
     // Not armed yet, so nothing has been decided and the refusal stands.
     if (!m_wandHoldSince)
         return true;
@@ -25747,6 +25755,37 @@ bool PartyBotAI::IsWandHeldBackByMana() const
     return WorldTimer::getMSTimeDiff(m_wandHoldSince, WorldTimer::getMSTime()) < PB_WAND_HOLD_MAX_MS;
 }
 
+// Azuregos: begin
+// His Frost Breath stuns the main tank for five seconds, and only the main tank ever taunts. An
+// Arcane Vacuum inside that stun sends him to the caster on top of his list with nobody to take him
+// back. One other tank covers it: the lowest guid that is alive and not stunned.
+bool PartyBotAI::CoversStunnedMainTank(Unit const* pVictim) const
+{
+    Creature const* pBoss = pVictim ? pVictim->ToCreature() : nullptr;
+    if (m_role != ROLE_TANK || !pBoss || !MeasuresThreatAgainstHolder(me->GetMapId(), pBoss->GetEntry()))
+        return false;
+
+    Player const* pMain = GetGroupMainTank();
+    if (!pMain || pMain == me || !pMain->HasUnitState(UNIT_STATE_STUNNED))
+        return false;
+
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return false;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player const* pMember = itr->getSource();
+        if (pMember && pMember != me && pMember->IsAlive() && pMember->IsInMap(me) &&
+            GetEffectiveRole(pMember) == ROLE_TANK && !pMember->HasUnitState(UNIT_STATE_STUNNED) &&
+            pMember->GetGUIDLow() < me->GetGUIDLow())
+            return false;
+    }
+
+    NoteTactic("covertaunt", pBoss);
+    return true;
+}
+// Azuregos: end
+
 bool PartyBotAI::ShouldTauntTarget(Unit const* pVictim) const
 {
     // Somebody else's target. The rule below already refuses to taunt off another tank, and
@@ -25754,8 +25793,10 @@ bool PartyBotAI::ShouldTauntTarget(Unit const* pVictim) const
     // taunt the main tank's mob the moment a caster took it, so a single slip was answered by
     // four taunts and the mob finished on whichever off-tank taunted last. The tank that is
     // supposed to be holding it is the only one that should be reaching for a taunt.
-    if (!IsAssignedTankFor(pVictim))
+    // Azuregos: begin
+    if (!IsAssignedTankFor(pVictim) && !CoversStunnedMainTank(pVictim))
         return false;
+    // Azuregos: end
 
     Unit const* pHolder = pVictim->GetVictim();
     if (!pHolder || pHolder == me)

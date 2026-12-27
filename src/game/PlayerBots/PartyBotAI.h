@@ -309,6 +309,7 @@ public:
     // Azuregos: begin
     void StopCastIntoReflection();
     Creature* FindNoCombatResurrectionBoss() const;
+    bool CoversStunnedMainTank(Unit const* pVictim) const;
     // Azuregos: end
     time_t m_lastPackCoverLog = 0;
     ObjectGuid m_packCoverArmed;
