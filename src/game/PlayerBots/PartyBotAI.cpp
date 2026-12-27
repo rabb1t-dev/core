@@ -18509,16 +18509,40 @@ RollVote PartyBotAI::DecideLootRoll(Roll const* pRoll) const
         // a bot holding The Eye of Divinity, bank included, and neither the Shadow nor the staff.
         // Amberseal Keeper (Lord Kazzak): a staff of intellect, mana per five and spell damage. The
         // mages and warlocks score it as an upgrade on the damage, but the house rule is that it is
-        // a healer's staff. Every healer bot that can wield it and does not own one needs, the dice
-        // choose between them, and every other bot passes.
+        // a healer's staff, and a druid's first: any druid in this roll that can wield it and does
+        // not own one needs, and nobody else does. With no such druid, every healer bot that can
+        // wield it and does not own one needs and the dice choose. Everyone else passes.
         case 17113:     // Amberseal Keeper
         {
-            bool const mine = m_role == ROLE_HEALER && me->CanUseItem(pProto) == EQUIP_ERR_OK &&
-                              me->GetItemCount(17113, true) == 0;
+            auto const eligible = [pProto](Player const* pWho)
+            {
+                return pWho->CanUseItem(pProto) == EQUIP_ERR_OK && pWho->GetItemCount(17113, true) == 0;
+            };
+
+            Player const* pDruid = nullptr;
+            if (Group* pGroup = me->GetGroup())
+            {
+                for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+                {
+                    Player* pMember = itr->getSource();
+                    if (pMember && pMember->GetClass() == CLASS_DRUID &&
+                        pRoll->playerVote.find(pMember->GetObjectGuid()) != pRoll->playerVote.end() &&
+                        eligible(pMember))
+                    {
+                        pDruid = pMember;
+                        break;
+                    }
+                }
+            }
+
+            bool const mine = eligible(me) &&
+                              (pDruid ? me->GetClass() == CLASS_DRUID : m_role == ROLE_HEALER);
             if (IsCombatLogged())
                 sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] roll bot='%s' %s '%s' (%u): "
-                         "healers only (role=%s)", me->GetName(), mine ? "needs" : "passes on",
-                         pProto->Name1, pProto->ItemId, GetRoleName(m_role));
+                         "%s (role=%s)", me->GetName(), mine ? "needs" : "passes on",
+                         pProto->Name1, pProto->ItemId,
+                         pDruid ? "a druid's first" : "healers only, no druid wants it",
+                         GetRoleName(m_role));
             return mine ? ROLL_NEED : ROLL_PASS;
         }
         case 18665:     // The Eye of Shadow
