@@ -836,7 +836,29 @@ DungeonTactics EasternKingdomsTactics()
 void AddZGJeklik(DungeonTactics& /*tactics*/) {}        // High Priestess Jeklik
 void AddZGVenoxis(DungeonTactics& /*tactics*/) {}       // High Priest Venoxis
 void AddZGMarli(DungeonTactics& /*tactics*/) {}         // High Priestess Mar'li
-void AddZGMandokir(DungeonTactics& /*tactics*/) {}      // Bloodlord Mandokir and Ohgan
+// Bloodlord Mandokir and Ohgan. docs/encounters/zg-mandokir.md has the reasoning; what is not in
+// this function is in the lookups further down that name these entries.
+enum MandokirData : uint32
+{
+    NPC_MANDOKIR                = 11382,
+    NPC_OHGAN                   = 14988,
+
+    SPELL_MANDOKIR_WHIRLWIND    = 13736,    // two second aura; 15589 hits eight yards as it ends
+    SPELL_MANDOKIR_GAZE         = 24314,    // two second cast, six second aura
+    SPELL_OHGAN_SUNDER          = 24317,    // -1,000 armour a stack, twenty seconds
+};
+// Five stacks is about fifty seconds on one tank and most of a warrior's armour gone.
+uint32 const OHGAN_SUNDER_SWAP_STACKS = 5;
+
+void AddZGMandokir(DungeonTactics& tactics)
+{
+    // Tremor for Intimidating Shout (19134), an eight second fear on everyone within eight yards of
+    // whoever he has just charged.
+    tactics.creatures.push_back(TotemTactic(NPC_MANDOKIR, 0, true));
+    // Ohgan is an off-tank's until Mandokir is dead: killing him first enrages Mandokir for ninety
+    // seconds (+50% damage, +65% attack speed).
+    tactics.ignoreEntries.push_back(NPC_OHGAN);
+}
 void AddZGEdgeOfMadness(DungeonTactics& /*tactics*/) {} // Gri'lek, Hazza'rah, Renataki, Wushoolay
 void AddZGGahzranka(DungeonTactics& /*tactics*/) {}     // Gahz'ranka
 void AddZGThekal(DungeonTactics& /*tactics*/) {}        // High Priest Thekal, Zealot Lor'Khan, Zealot Zath
@@ -3568,6 +3590,10 @@ bool IsKilledTogetherPack(uint32 mapId, uint32 creatureEntry)
 
 DungeonAddHold GetAddHoldStyle(uint32 mapId, uint32 creatureEntry)
 {
+    // ZG Mandokir: begin
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_OHGAN)
+        return DT_ADD_HOLD_AWAY;
+    // ZG Mandokir: end
     if (mapId != MAP_MOLTEN_CORE)
         return DT_ADD_HOLD_NONE;
     // Ragnaros's Sons of Flame too: each one opens on a random raid member and burns 150 mana every
@@ -3619,6 +3645,10 @@ uint32 GetAddHoldBoss(uint32 mapId, uint32 creatureEntry)
         return NPC_GOLEMAGG;
     if (mapId == MAP_MOLTEN_CORE && (creatureEntry == NPC_FLAMEWAKER_HEALER || creatureEntry == NPC_FLAMEWAKER_ELITE))
         return NPC_MAJORDOMO_EXECUTUS;
+    // ZG Mandokir: begin
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_OHGAN)
+        return NPC_MANDOKIR;
+    // ZG Mandokir: end
     return 0;
 }
 
@@ -3653,6 +3683,17 @@ bool GetAddHoldAwayBand(uint32 mapId, uint32 creatureEntry, float& clear, float&
     // Twenty to twenty eight from Majordomo, his adds piled within about thirteen of his centre,
     // so a Blast Wave reaches its own holder and not the pile. The room is walkable at
     // twenty six in every direction (.harness path, 2026-12-22).
+    // ZG Mandokir: begin
+    // Ohgan, held outside Mandokir's Whirlwind (eight yards) and inside the casters: Mandokir
+    // charges the farthest player from eight to forty yards off, and that must not be the tank
+    // Ohgan is on.
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_OHGAN)
+    {
+        clear = 14.0f;
+        keepWithin = 22.0f;
+        return true;
+    }
+    // ZG Mandokir: end
     // Majordomo's Elites used to be held in a band twenty to twenty eight yards off him; they now
     // have fixed spots (GetAddHoldSpot), because he moves and the band went with him.
     return false;
@@ -3781,6 +3822,14 @@ std::vector<DungeonPulseAura> const& GetBossPulseAuras(uint32 mapId)
         { SPELL_GEDDON_ARMAGEDDON, 20.0f },
     };
     static std::vector<DungeonPulseAura> const none;
+    // ZG Mandokir: begin
+    static std::vector<DungeonPulseAura> const zulGurub =
+    {
+        { SPELL_MANDOKIR_WHIRLWIND, 8.0f, true },
+    };
+    if (mapId == MAP_ZUL_GURUB)
+        return zulGurub;
+    // ZG Mandokir: end
     return mapId == MAP_MOLTEN_CORE ? moltenCore : none;
 }
 
@@ -4356,6 +4405,31 @@ uint32 DungeonTactics::GetBurnGateFor(uint32 summonEntry, float& belowPercent) c
 
     return 0;
 }
+
+// ZG Mandokir: begin
+DungeonWatchSpell const* GetWatchSpell(uint32 mapId)
+{
+    // boss_mandokir.cpp compares the watched player's threat on him with what it was as the aura
+    // landed, and kills on any rise or on a step of more than two yards. Damage over time, heals
+    // over time and Bloodrage all raise it with nobody pressing anything.
+    static DungeonWatchSpell const mandokir = { NPC_MANDOKIR, SPELL_MANDOKIR_GAZE };
+    return mapId == MAP_ZUL_GURUB ? &mandokir : nullptr;
+}
+
+bool IsKilledAfterBoss(uint32 mapId, uint32 creatureEntry)
+{
+    return mapId == MAP_ZUL_GURUB && creatureEntry == NPC_OHGAN;
+}
+
+bool GetHolderSwapAura(uint32 mapId, uint32 creatureEntry, uint32& spellId, uint32& stacks)
+{
+    if (mapId != MAP_ZUL_GURUB || creatureEntry != NPC_OHGAN)
+        return false;
+    spellId = SPELL_OHGAN_SUNDER;
+    stacks = OHGAN_SUNDER_SWAP_STACKS;
+    return true;
+}
+// ZG Mandokir: end
 
 bool IsMinionKillHealer(uint32 creatureEntry)
 {

@@ -678,12 +678,13 @@ static bool IsRingBoss(Unit const* pUnit)
 }
 
 // Whether this unit is carrying one of its instance's self-centred pulse auras right now.
-static bool IsPulsing(Unit const* pUnit)
+static bool IsPulsing(Unit const* pUnit, Unit const* pFor)
 {
     if (!pUnit || !pUnit->IsAlive())
         return false;
     for (DungeonPulseAura const& pulse : GetBossPulseAuras(pUnit->GetMapId()))
-        if (pUnit->HasAura(pulse.spellId))
+        if (pUnit->HasAura(pulse.spellId) &&
+            !(pulse.singleHit && pUnit->GetVictim() == pFor)) // ZG Mandokir: the tank stays in it
             return true;
     return false;
 }
@@ -2340,6 +2341,36 @@ Creature* PartyBotAI::GetPackHoldAssignment() const
         assigned[pHolder] = *nearest;
         unheld.erase(nearest);
     }
+
+    // ZG Mandokir: begin
+    // A holder worn down by the add's own stacking debuff hands it to a tank with nothing to hold
+    // and none of the debuff left, who taunts it (UpdatePackHold). Read off the auras, so every bot
+    // makes the same swap on the same tick, and it cannot swap back until the first tank's stacks
+    // have run out.
+    for (auto itr = assigned.begin(); itr != assigned.end(); ++itr)
+    {
+        uint32 swapSpell = 0, swapStacks = 0;
+        Creature* pWorn = itr->second;
+        if (!GetHolderSwapAura(me->GetMapId(), pWorn->GetEntry(), swapSpell, swapStacks))
+            continue;
+        SpellAuraHolder const* pStacks = itr->first->GetSpellAuraHolder(swapSpell);
+        if (!pStacks || pStacks->GetStackAmount() < swapStacks)
+            continue;
+        DungeonWatchSpell const* pWatch = GetWatchSpell(me->GetMapId());
+        auto const relief = std::find_if(holders.begin(), holders.end(), [&](Player* pHolder)
+        {
+            return isTank(pHolder) && !assigned.count(pHolder) && !pHolder->HasAura(swapSpell) &&
+                   (!pWatch || !pHolder->HasAura(pWatch->spellId));
+        });
+        if (relief == holders.end())
+            continue;
+        if (*relief == me)
+            NoteTactic("sunderswap", pWorn);
+        assigned.erase(itr);
+        assigned[*relief] = pWorn;
+        break;
+    }
+    // ZG Mandokir: end
 
     auto const mine = assigned.find(me);
     if (mine == assigned.end())
@@ -7054,6 +7085,11 @@ bool PartyBotAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* pSpell
     if (!CombatBotBaseAI::CanTryToCastSpell(pTarget, pSpellEntry))
         return false;
 
+    // ZG Mandokir: begin
+    if (TicksIntoWatch(pTarget, pSpellEntry))
+        return RefuseCast(pSpellEntry, "gazedot");
+    // ZG Mandokir: end
+
     // Walking out of a breath. DoCastSpell stops a moving caster for anything with a cast time,
     // which would stand it in the cone, and moving cancels a channel.
     if (m_frontalConeInstantsOnly &&
@@ -9829,6 +9865,14 @@ bool PartyBotAI::IsIgnoredByParty(Unit const* pEnemy) const
     // SelectSelfDefenceAttacker instead.
     bool const ignored = m_tactics->IsIgnoredByParty(pCreature->GetEntry());
     bool const selfDefence = m_tactics->IsSelfDefenceOnly(pCreature->GetEntry());
+    // ZG Mandokir: begin
+    // Left alone only while its boss lives.
+    if (ignored && IsKilledAfterBoss(pCreature->GetMapId(), pCreature->GetEntry()) && !FindWatchBoss())
+    {
+        NoteTactic("bossdeadkill", pCreature);
+        return false;
+    }
+    // ZG Mandokir: end
     if (ignored || selfDefence)
         NoteTactic(ignored ? "ignored" : "selfdefenceonly", pCreature);
     return ignored || selfDefence;
@@ -14267,6 +14311,7 @@ Unit* PartyBotAI::FindPulsingBoss(float& radius, bool* pIsRing) const
     Unit* pBest = nullptr;
     float bestDistance = 0.0f;
     bool bestIsRing = false;
+    bool bestLingers = true; // ZG Mandokir
     for (Unit* pEnemy : enemies)
     {
         if (!pEnemy || !pEnemy->IsAlive() || !pEnemy->IsCreature())
@@ -14295,6 +14340,10 @@ Unit* PartyBotAI::FindPulsingBoss(float& radius, bool* pIsRing) const
         {
             if (!pEnemy->HasAura(pulse.spellId))
                 continue;
+            // ZG Mandokir: begin
+            if (pulse.singleHit && pEnemy->GetVictim() == me)
+                continue;
+            // ZG Mandokir: end
 
             float const distance = me->GetDistance(pEnemy, SizeFactor::None);
             if (!pBest || distance < bestDistance)
@@ -14303,11 +14352,12 @@ Unit* PartyBotAI::FindPulsingBoss(float& radius, bool* pIsRing) const
                 bestDistance = distance;
                 radius = pulse.radius;
                 bestIsRing = false;
+                bestLingers = !pulse.singleHit; // ZG Mandokir
             }
         }
     }
 
-    if (pBest && !bestIsRing)
+    if (pBest && !bestIsRing && bestLingers) // ZG Mandokir: bestLingers
     {
         m_pulseSeenGuid = pBest->GetObjectGuid();
         m_pulseSeenMs = nowMs ? nowMs : 1;
@@ -14918,11 +14968,186 @@ bool PartyBotAI::SeekDecurse()
     return true;
 }
 
+// ZG Mandokir: begin
+Creature* PartyBotAI::FindWatchBoss() const
+{
+    static float const PB_WATCH_SCAN = 120.0f;
+    DungeonWatchSpell const* pWatch = GetWatchSpell(me->GetMapId());
+    if (!pWatch)
+        return nullptr;
+
+    if (!m_watchBossGuid.IsEmpty())
+    {
+        Creature* pKnown = me->GetMap()->GetCreature(m_watchBossGuid);
+        if (pKnown && pKnown->IsAlive())
+            return pKnown;
+    }
+
+    uint32 const now = WorldTimer::getMSTime();
+    if (m_watchBossSearchMs && WorldTimer::getMSTimeDiff(m_watchBossSearchMs, now) < 1000)
+        return nullptr;
+    m_watchBossSearchMs = now ? now : 1;
+
+    Creature* pFound = me->FindNearestCreature(pWatch->creatureEntry, PB_WATCH_SCAN, true);
+    m_watchBossGuid = pFound ? pFound->GetObjectGuid() : ObjectGuid();
+    return pFound;
+}
+
+bool PartyBotAI::TicksIntoWatch(Unit const* pTarget, SpellEntry const* pSpellEntry) const
+{
+    if (!pTarget || !pSpellEntry || pSpellEntry->IsChanneledSpell())
+        return false;
+    DungeonWatchSpell const* pWatch = GetWatchSpell(me->GetMapId());
+    if (!pWatch)
+        return false;
+
+    // Damage over time on him. A channel is excepted, because a watched bot breaks it off.
+    if (pTarget->GetEntry() == pWatch->creatureEntry && pTarget->IsCreature())
+        return pSpellEntry->HasAura(SPELL_AURA_PERIODIC_DAMAGE) ||
+               pSpellEntry->HasAura(SPELL_AURA_PERIODIC_LEECH) ||
+               pSpellEntry->HasAura(SPELL_AURA_PERIODIC_DAMAGE_PERCENT);
+
+    // A heal over time on a real player, who will not cancel it when its caster is named. Bots do
+    // (HoldWhileWatched), so theirs are allowed.
+    if (pSpellEntry->HasAura(SPELL_AURA_PERIODIC_HEAL) && pTarget->IsPlayer())
+    {
+        Player const* pPlayer = pTarget->ToPlayer();
+        if (pPlayer && !pPlayer->IsBot())
+        {
+            Creature const* pBoss = FindWatchBoss();
+            return pBoss && pBoss->IsInCombat();
+        }
+    }
+    return false;
+}
+
+// Threatening Gaze. Mandokir takes two seconds to cast it, at a random player who is not top of his
+// threat list, and when its six second aura ends he kills that player if their threat on him has
+// risen at all since it landed or they have moved more than two yards (CheckWatchedPlayer in
+// boss_mandokir.cpp). So the bot he names stops from the first tick of the cast, which also gives a
+// bolt already in the air the two seconds to arrive before he takes the measure, and starts again
+// the tick the aura is gone: he has judged it by then.
+bool PartyBotAI::HoldWhileWatched()
+{
+    DungeonWatchSpell const* pWatch = GetWatchSpell(me->GetMapId());
+    if (!pWatch || (!me->IsInCombat() && !me->HasAura(pWatch->spellId)))
+    {
+        m_watchedMs = 0;
+        return false;
+    }
+
+    Creature* pBoss = FindWatchBoss();
+    if (!pBoss)
+    {
+        m_watchedMs = 0;
+        return false;
+    }
+
+    ObjectGuid named;
+    if (Spell const* pCast = pBoss->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+        if (pCast->m_spellInfo->Id == pWatch->spellId)
+            named = pCast->m_targets.getUnitTargetGuid();
+    if (named.IsEmpty())
+    {
+        if (Group* pGroup = me->GetGroup())
+            for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+            {
+                Player const* pMember = itr->getSource();
+                if (pMember && pMember->IsInMap(me) && pMember->HasAura(pWatch->spellId))
+                {
+                    named = pMember->GetObjectGuid();
+                    break;
+                }
+            }
+    }
+
+    // What ticks threat for the named player with nobody pressing anything, cancelled by whoever
+    // carries it, as a player would right-click it away: heals over time, and a warrior's Bloodrage.
+    if (!named.IsEmpty())
+    {
+        std::vector<uint32> cancel;
+        for (auto const& entry : me->GetSpellAuraHolderMap())
+        {
+            SpellAuraHolder const* pHolder = entry.second;
+            if (!pHolder || pHolder->GetCasterGuid() != named)
+                continue;
+            SpellEntry const* pProto = pHolder->GetSpellProto();
+            if (!pProto || !pProto->IsManuallyCancelableAura() || pProto->IsChanneledSpell())
+                continue;
+            bool ticks = pProto->HasAura(SPELL_AURA_PERIODIC_HEAL);
+            for (uint32 i = 0; i < MAX_EFFECT_INDEX && !ticks; ++i)
+                ticks = pProto->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_ENERGIZE &&
+                        pProto->EffectMiscValue[i] != POWER_MANA;
+            if (ticks)
+                cancel.push_back(entry.first);
+        }
+        for (uint32 spellId : cancel)
+        {
+            NoteTactic("gazehotcancel", pBoss);
+            me->RemoveAurasByCasterSpell(spellId, named, AURA_REMOVE_BY_CANCEL);
+        }
+    }
+
+    uint32 const now = WorldTimer::getMSTime();
+    bool const hasAura = me->HasAura(pWatch->spellId);
+    if (named != me->GetObjectGuid())
+    {
+        // Between the cast ending and the aura being seen, for a cast this bot was named by.
+        if (!m_watchedMs || m_watchAuraSeen || WorldTimer::getMSTimeDiff(m_watchedMs, now) > 500)
+        {
+            m_watchedMs = 0;
+            m_watchAuraSeen = false;
+            m_watchFeinted = false;
+            return false;
+        }
+    }
+    else
+    {
+        m_watchedMs = now ? now : 1;
+        if (hasAura)
+            m_watchAuraSeen = true;
+        NoteTactic("gazehold", pBoss);
+    }
+
+    me->InterruptNonMeleeSpells(false);
+    if (me->GetCurrentSpell(CURRENT_MELEE_SPELL))
+        me->InterruptSpell(CURRENT_MELEE_SPELL);
+    if (me->GetVictim())
+        me->AttackStop(true);
+    if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
+    {
+        me->GetMotionMaster()->Clear(false, true);
+        me->GetMotionMaster()->MoveIdle();
+    }
+    if (!me->IsStopped())
+        me->StopMoving();
+
+    // The one thing worth doing: a rogue's Deadly Poison cannot be called back, and Feint takes off
+    // more than its ticks put on. Aimed at him, not at the rogue: its threat effect lands on its
+    // target.
+    if (hasAura && !m_watchFeinted && me->GetClass() == CLASS_ROGUE && m_spells.rogue.pFeint)
+    {
+        bool poisoned = false;
+        for (auto const& entry : pBoss->GetSpellAuraHolderMap())
+            if (entry.second && entry.second->GetCasterGuid() == me->GetObjectGuid() &&
+                entry.second->GetSpellProto()->HasAura(SPELL_AURA_PERIODIC_DAMAGE))
+                poisoned = true;
+        if (poisoned && CanTryToCastSpell(pBoss, m_spells.rogue.pFeint) &&
+            DoCastSpell(pBoss, m_spells.rogue.pFeint) == SPELL_CAST_OK)
+        {
+            m_watchFeinted = true;
+            NoteTactic("gazefeint", pBoss);
+        }
+    }
+    return true;
+}
+// ZG Mandokir: end
+
 bool PartyBotAI::IsPulsingOrLingering(Unit const* pUnit) const
 {
     if (!pUnit)
         return false;
-    if (IsPulsing(pUnit))
+    if (IsPulsing(pUnit, me)) // ZG Mandokir: me
         return true;
     float radius = 0.0f;
     bool isRing = false;
@@ -19432,6 +19657,15 @@ void PartyBotAI::UpdateAI(uint32 const diff)
         if (!pOrdered || !pOrdered->IsAlive() || pOrdered->IsInCombat())
             me->SetAttackOrders(ObjectGuid());
     }
+
+    // ZG Mandokir: begin
+    // Ahead of everything that could move, swing or cast.
+    if (HoldWhileWatched())
+    {
+        LogIdleBail("watched");
+        return;
+    }
+    // ZG Mandokir: end
 
     // Ahead of the auto shot branch below, which returns on every tick that a ranged attack is
     // running. The puller fires one, so leaving this until later would strand it shooting from the
@@ -26604,6 +26838,21 @@ void PartyBotAI::UpdateOutOfCombatAI_Rogue()
     // could not answer whether the rogues were fighting with poisoned weapons or bare ones - and
     // poisons are a real share of a rogue's damage. One line each way settles it: which poison
     // went on which hand, or that the bot has none to put on.
+    // ZG Mandokir: begin
+    // Deadly Poison ticks threat through a Threatening Gaze, so where there is one the main hand
+    // takes the off hand's Instant Poison, and the usual one below if the bags hold none.
+    if (GetWatchSpell(me->GetMapId()) && m_spells.rogue.pOffHandPoison &&
+        CanTryToCastSpell(me, m_spells.rogue.pOffHandPoison) &&
+        CastWeaponBuff(m_spells.rogue.pOffHandPoison, EQUIPMENT_SLOT_MAINHAND) == SPELL_CAST_OK)
+    {
+        if (IsCombatLogged())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[BotCombat] poison bot='%s' applied '%s' to the main hand",
+                     me->GetName(), m_spells.rogue.pOffHandPoison->SpellName[0].c_str());
+        return;
+    }
+    // ZG Mandokir: end
+
     if (m_spells.rogue.pMainHandPoison &&
         CanTryToCastSpell(me, m_spells.rogue.pMainHandPoison))
     {

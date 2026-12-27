@@ -425,6 +425,20 @@ public:
     // Out of a boss's self-centred pulse (Geddon's Inferno and Armageddon) and kept out until it
     // ends. True while walking or waiting outside it.
     bool EscapeBossPulse();
+    // ZG Mandokir: begin
+    // The living boss of the map's watch spell (GetWatchSpell), searched for at most once a second.
+    Creature* FindWatchBoss() const;
+    // Named by it, this bot does nothing at all until the aura ends; true while that lasts. Every
+    // bot also drops the heals over time the named player has on it, whose ticks are his threat.
+    bool HoldWhileWatched();
+    // A spell that would go on ticking threat for its caster into a later watch.
+    bool TicksIntoWatch(Unit const* pTarget, SpellEntry const* pSpellEntry) const;
+    mutable ObjectGuid m_watchBossGuid;
+    mutable uint32 m_watchBossSearchMs = 0;
+    uint32 m_watchedMs = 0;
+    bool m_watchAuraSeen = false;
+    bool m_watchFeinted = false;
+    // ZG Mandokir: end
     Unit* FindPulsingBoss(float& radius, bool* pIsRing = nullptr) const;
     bool IsPulsingOrLingering(Unit const* pUnit) const;
     // Ranged and healers spread round a ring boss rather than standing in one clump.
