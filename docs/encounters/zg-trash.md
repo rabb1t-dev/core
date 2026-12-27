@@ -1,6 +1,7 @@
 # Zul'Gurub trash (map 309)
 
-Status: server audited, strategy written; logic in progress. Not built, not pulled.
+Status: logic written. Both changed sources pass a local clang syntax check; not built on the Pi, not
+reviewed, not pulled.
 
 Covers every hostile non-boss creature spawned on map 309. The bosses, and the adds that belong to
 their fights, have their own `zg-<boss>.md`.
@@ -144,3 +145,151 @@ the skill asks: these are ordinary raids by their length (30-45 minutes of trash
 ones.
 
 Period write-ups were not searched for trash. Every verdict above rests on the server data and Era.
+
+## Server defects and decisions
+
+Nothing here blocks the clear. None has been changed.
+
+| Defect | Evidence | User decision | Commit |
+|---|---|---|---|
+| Voodoo Slave calls its two Corrupted Infernals with an instant (23426) | Era casts Inferno 24670, and raids interrupt it | open | |
+| Hakkari Witch Doctor has no Shrink (24054), and casts Hex every 20-40 s | Era: Shrink seen and interrupted; Hex every 2.5-6 s, in fights with several doctors | open | |
+| Hakkari Priest heals only itself, below 50% | Era: Heal begun at up to about 80% of its own health, so on its pack | open | |
+| Hakkari Priest: Psychic Scream every 20-27 s, Anti-Magic Shield every 16-18 s | Era: 29-36 s (only 4 gaps) and 21-31 s | open | |
+| Son of Hakkar: Knockdown every 4-10 s | Era: 11-14 s | open | |
+
+The Berserker, Bat Rider and Witch Doctor have both a C++ script and EventAI rows with a spell list.
+The script runs and the rows are ignored. For the Berserker's enrage and the Rider's Concoction the
+script agrees with Era better than the rows do, so there is no reason to switch them.
+
+## Strategy
+
+From what Era raids did in the fights above, not from a written guide:
+
+- One pack at a time, fought back where the raid stands. A Berserker is pulled alone: when he is
+  engaged his script calls the whole raid into combat, so nobody drinks through him.
+- Healers of a pack first, then Blood Drinkers. The Drinker is the largest killer in the sample,
+  and each player inside twenty yards both takes 300 and gives it 234 health.
+- Riders burned down as fast as possible. In all five logged casts the raid killed the Rider inside
+  the three second cast. A twenty man bot raid will not do that reliably, so ours walks out.
+- Curse of Blood decursed: with it every physical hit on that player is 500 harder.
+- Fear, Drain Life, Heal, Flamestrike, Rain of Fire and Shadow Bolt interrupted.
+- The spider cave emptied before Mar'li is pulled.
+- Bridges, not the canals. The 71 crocolisks and frenzies are worth nothing.
+
+## Threats to the raid
+
+| Threat | Who it hits | Cost if ignored | What a player does | What our bots do | Plan |
+|---|---|---|---|---|---|
+| Unstable Concoction | everyone within 10 yd of a Bat Rider under 40% | ~5,000 each, a caster's whole health | walk out, or kill him inside 3 s | nothing | **new**: `GetBurstCasts`, `EscapeBossPulse` |
+| Blood Drinker melee and Leech | its victim; everyone within 20 yd | 46 of 154 Era deaths | a tank each, kill early, ranged out at 21 | tanks followed the focus | **new**: `GetAddHoldStyle`, standoff 21, kill order 3rd |
+| Berserker threat wipe | whoever hits him first after a Knock Away or Roar | his swings (damage x14) on a mage | stop, let a tank take him back | kept casting | **new**: `HoldsForTankAfterThreatWipe`, `offTankSecondOnThreat` |
+| Intimidating Roar, Psychic Scream | melee within 8 yd | 6-8 s with no tank | Tremor, stand off | ranged usually out already | **new**: Tremor for the tank's party, standoff 12 on the Berserker |
+| Soulflayer Fear | its tank, every 7-8 s | 4 mobs loose | interrupt it | `GetInterruptPriority` ranks fear in the top tier | existing, plus Tremor |
+| Pack on one tank | main tank | dies under 4-10 elites | a tank each | generic collecting | **new**: `DT_ADD_HOLD_TANKS` |
+| Curse of Blood, Veil of Shadow | everyone within 15 yd; the tank | +500 a swing; -75% healing | decurse | `IsWorthDispelling` accepts both auras; mages and druids | existing |
+| Rain of Fire, Volley | an 8 yd patch | 500 per 2 s; 300 per 1 s | step out | not on the hazard list | **new**: `groundHazardSpellIds` |
+| Hex, Wyvern Sting, Drain Life, Tranquilizing Poison, Infected Bite | one player | 5-12 s, or a slow drain | dispel, cleanse | `IsWorthDispelling` accepts each | existing |
+| Heal, Cleanse Nova, Blood Funnel | the pack's length | longer fight | interrupt Heal; kill the priest first | interrupts existing | kill order 1st and 2nd |
+| Mad Servant pack | everyone | Fireball, Flamestrike, then two Voidwalkers each | banish, one at a time | warlocks banish held demons | existing, via the hold style |
+| Bat, Cub and Skitterer swarms | casters | many small mobs | area damage | area spells refused on a mob no tank holds | **new**: `IsFreeAreaDamageTarget` |
+| Venom Spit, Axe Flurry, Whirling Trip on melee, Knock Away on melee, Snap Kick, Ravage, Web Spin, Shield Slam | one or a few | 300-1,300 a hit, short stuns | heal | healed | accepted |
+| Spirit Burst (Witch Doctor's ghost) | those within 10 yd of it | ~600 once | walk away | nothing | accepted: seven doctors in the instance |
+| Jinxed Voodoo Pile, Will of Hakkar 24178 | the player who opens it, or one within 5 yd | mind control | do not open alone | bots do not open them | guide |
+
+## Budgets
+
+For 20: Nox and 19 bots. Suggested: Grav, Vexa, Patch, Ragnar; Astra, Hylix, Jasmine, Mogrim, Parwal,
+Token; Torch, Slick, Smoke; Thorn, Plox, Orbit, Pong, Grime, Moxy. Four tanks, six healers (two
+shamans, one in the main tank's party for Tremor), three damage melee, three mages for curses and
+sheep plus Nox, two warlocks for Banish.
+
+- **Damage.** Kazzak died at about 6,500 a second with 39, so about 3,250 for 20 is assumed. Not
+  measured in 20 man. A Berserker is 15 s of it, more in practice because every threat wipe pauses the
+  damage. A Jin'do pack of ten is 153,000, about 47 s. A Rider's last 40% is 12,600, about 4 s
+  against a 3 s cast: **he will usually go off**, so the walk out is what matters.
+- **Healing.** Not closed by calculation. Healers ran dry in about 70 s on Kazzak. Trash fights
+  should be shorter than that with a drink after each, except four pulls that may not be: the
+  ten-mob packs in Jin'do's hollow, the 12 Bats with 5 Riders on the plateau, four Blood Drinkers
+  with two Priests on Mandokir's plaza, and the linked twelve on top of Hakkar's altar.
+- **Tanks.** Four holders for packs of up to ten. The hold gives one mob to each, the rest are
+  sheeped, banished, or loose. This is the weakest number here. `ccmark` on two humanoids before a
+  big pull is the cheap way to improve it.
+- **Resistances.** Mixed fire, shadow and nature. Nothing worth a set.
+
+## Bot logic
+
+`AddZGTrash` in `DungeonTactics.cpp`, and five functions it relies on. All blocks outside the stub are
+marked `// ZG trash: begin` and `end`.
+
+- `focusFirst`: Hakkari Priest, Blood Priest, Blood Drinker, Voodoo Slave, Witch Doctor, Shadowcaster,
+  Withered Mistress, Atal'ai Mistress, Soulflayer, Shadow Hunter, Headhunter, Mad Servant, Mad
+  Voidwalker, Raptor, Axe Thrower, Champion, Adder, Serpent, Bat Rider, Panther, Tiger, Son of Hakkar,
+  Venombrood, Broodwidow. Appended after every boss's entries, so a boss's order always wins. All
+  are elites, so `IsPassiveSupportCreature` never sends a bot at an unpulled one.
+- Creature entries: Blood Drinker standoff 21; Berserker standoff 12, Tremor for the tank's party,
+  second tank on threat; Headhunter standoff 12; Hakkari Priest and Soulflayer Tremor for the tank's
+  party. The first entry for a creature wins, and the trash is appended last.
+- `groundHazardSpellIds`: 22908 and 24669. **Not** 24320 or 24321: Hakkar's fight needs that poison.
+- `GetAddHoldStyle`: `DT_ADD_HOLD_TANKS` for the elite trash. Log line `tactic packhold`.
+- `IsFreeAreaDamageTarget`: Bats, Cubs, Skitterers.
+- `HoldsForTankAfterThreatWipe`: the Berserker.
+- `GetBurstCasts` (new): spells that burst round their caster when the cast ends. In `PartyBotAI.cpp`,
+  `GetBurstCastRadius` tests for one in progress, and `IsPulsing`, `FindPulsingBoss` and
+  `CollectGroundHazards` treat it as they treat Baron Geddon's Inferno: everyone walks to 15 yards,
+  the tank included, melee wait there, pets come back, and a walk out of one Rider avoids the next.
+  Log lines `tactic pulse` and `tactic pulsewait`.
+
+## Timeline walk
+
+From the code; bots decide every 250 ms.
+
+**Bat Rider and three Bats.** 0 s: pulled back; the Rider shouts. Main tank on the kill target, an
+off-tank on the Rider if he is not it. Casters' area spells go out on the Bats without waiting for a
+hold. ~5 s: Bats dead, focus on the Rider. ~11 s: he passes 40%, stops and starts the cast. Within
+0.25 s every bot inside 14 yards starts a walk to 15; from melee that is about 11 yards, 1.6 s at run
+speed, and it is past the 10 yard blast after about 1 s. Casters at 20 keep casting. 14 s: he bursts
+on nobody and dies. A bot that is stunned or rooted then takes the hit: the Rider has neither, but
+his neighbours may.
+
+**Berserker.** 0 s: whole raid in combat. 5 s: Thunderclap on melee. 10 s: Knock Away throws the
+melee back and empties his threat list. Damage and swings stop until a tank has threat on him again,
+at most 12 s; the first swing gives it. 15 s: Roar roots his victim and fears those within 8 yards;
+Tremor clears it at its next pulse; threat is empty again, and the second tank is the one to take
+him if it was outside the 8 yards. 20 s: Knock Away again. Below 50% he enrages. At 3,250 a second he
+would be dead at 15 s, so expect 25-30 s and two Knock Aways.
+
+**Four Blood Drinkers and two Priests.** 0 s: pulled; four tanks have four, and mages sheep others.
+Focus on a Priest. 1 s: its Anti-Magic Shield for 8 s, during which spells do nothing to it. 5-10 s:
+Leech from each Drinker on those within 20 yards, about 8 players at 300. 8 s: Psychic Scream on the
+melee. ~14 s and ~21 s: Priests dead, Drinkers next, one each 6 s, dead at about 45 s. The pull most
+likely to kill someone.
+
+**Jin'do pack of ten.** Voodoo Slaves first, their Shadow Bolt interrupted, Rain of Fire stepped out
+of. Curses of Blood from four Mistresses faster than four mages and a druid clear them all; the
+tanks' matter. Ends near 50 s.
+
+**Soulflayer and two Sons.** Soulflayer first. Fear on its tank from 7 s, every 7-8 s, interrupted or
+cleared by Tremor. Sons die on top of the melee and poison them: harmless enough, and wanted for
+Hakkar.
+
+## Review
+
+Independent review not done: the coordinator runs it for the whole instance.
+
+## Residual risks
+
+| Risk | What would show it in the first pull's data |
+|---|---|
+| More elites than holders in the four big pulls | deaths of healers with no `packhold` line for the killer |
+| The hold and a boss's own add rule disagree for a shared creature (spiders at Mar'li, Riders and Bats at Jeklik) | `packhold` lines during a boss fight |
+| Casters backing off to 21 yards walk into the next pack | a second pack in the `fights` row, `standoff` lines before it |
+| Concoction still catches melee | hits of 24024 in `ev`; no `tactic pulse` before them |
+| Damage crawls on a Berserker because threat restarts every 10 s | a fight over 40 s with `threat` refusals |
+| The priest is the focus while its Anti-Magic Shield is up, wasting 8 s of spells | immune results on 11830 |
+| Tanks drag one pack into another by call for help | more than one creature group in a fight |
+
+## Pulls
+
+| Date | Result | Length | Deaths | Root cause or what worked | Change made |
+|---|---|---|---|---|---|
