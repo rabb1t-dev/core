@@ -7200,6 +7200,15 @@ bool PartyBotAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* pSpell
                 if (swarm && IsSwarmFodder(pEnemy))
                     continue;
 
+                // ZG Arlokk: begin
+                // Vanished, she is still in this list, still has a victim and has no threat on
+                // anybody, so she reads as a boss about to be pulled off its tank and forbids every
+                // area spell near her, for the forty seconds there is nothing to hit but Prowlers.
+                if (pEnemy->IsCreature() && pEnemy->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE) &&
+                    IsThreatCutBoss(me->GetMapId(), pEnemy->GetEntry()))
+                    continue;
+                // ZG Arlokk: end
+
                 // Trash the instance says to burn down with area damage whoever it is on.
                 if (pEnemy->IsCreature() && IsFreeAreaDamageTarget(me->GetMapId(), pEnemy->GetEntry()))
                     continue;
@@ -21157,7 +21166,11 @@ void PartyBotAI::UpdateInCombatAI()
             // does not buy a second ability, it only spends the attempt and logs the refusal. The
             // ability is cast on the following tick instead, which is what was already happening
             // underneath the failures.
-            if (pVictim && ShouldTauntTarget(pVictim))
+            // ZG Arlokk: begin
+            // While she is vanished a tank hits Prowlers, and a taunt spent on one is not there
+            // when she comes back on a random player.
+            if (pVictim && !IsStreamedAddUnit(pVictim) && ShouldTauntTarget(pVictim))
+            // ZG Arlokk: end
             {
                 for (const auto& pSpellEntry : m_spellListTaunt)
                 {
