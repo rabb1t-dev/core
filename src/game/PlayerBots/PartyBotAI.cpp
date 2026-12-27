@@ -19951,6 +19951,9 @@ void PartyBotAI::UpdateAI(uint32 const diff)
     // Before the rotation, and outside the in-combat branch, because a pet is the one thing a bot
     // owns that keeps working while the bot itself is busy casting.
     UpdatePetCombat();
+    // The shaman's twin of the pet rule in UpdatePetCombat: nothing a creature like Kazzak can kill
+    // left standing within his reach.
+    RecallTotemsNearMinionKillHealer();
 
     // A live hostile target is the question, not whether this bot has personally been hit yet.
     //

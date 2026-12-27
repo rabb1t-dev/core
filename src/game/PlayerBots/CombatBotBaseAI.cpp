@@ -9862,24 +9862,35 @@ bool CombatBotBaseAI::PickUpStrandedTotems()
     return pickedUp;
 }
 
+bool CombatBotBaseAI::RecallTotemsNearMinionKillHealer()
+{
+    // The totems already down are taken back: recalled by their shaman they are not his kills.
+    // Lord Kazzak's first Volley kills every totem within a hundred yards and is 70,000 healing for
+    // each. Run every tick from the update loop as well as from SummonShamanTotems, because a
+    // restoration shaman busy healing may not reach the totem step before the first Volley.
+    if (me->GetClass() != CLASS_SHAMAN)
+        return false;
+    Creature* pHealer = FindMinionKillHealerNear();
+    if (!pHealer)
+        return false;
+
+    bool anyDown = false;
+    for (uint8 slot = 0; slot < MAX_TOTEM_SLOT; ++slot)
+        if (!me->GetTotemGuid(TotemSlot(slot)).IsEmpty())
+            anyDown = true;
+    if (anyDown)
+    {
+        me->UnsummonAllTotems();
+        NoteTactic("nototems", pHealer);
+    }
+    return true;
+}
+
 bool CombatBotBaseAI::SummonShamanTotems(bool utilityOnly)
 {
-    // Nothing at all next to a creature that every dead totem heals, and the ones already down
-    // taken back: recalled by their shaman they are not his kills. Lord Kazzak's first Volley kills
-    // every totem within a hundred yards and is 70,000 healing for each.
-    if (Creature* pHealer = FindMinionKillHealerNear())
-    {
-        bool anyDown = false;
-        for (uint8 slot = 0; slot < MAX_TOTEM_SLOT; ++slot)
-            if (!me->GetTotemGuid(TotemSlot(slot)).IsEmpty())
-                anyDown = true;
-        if (anyDown)
-        {
-            me->UnsummonAllTotems();
-            NoteTactic("nototems", pHealer);
-        }
+    // Nothing at all next to a creature that every dead totem heals.
+    if (RecallTotemsNearMinionKillHealer())
         return false;
-    }
 
     // Nothing optional with the bar this low.
     //

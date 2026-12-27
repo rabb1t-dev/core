@@ -376,6 +376,9 @@ public:
     // A creature within reach whose every kill of a pet or totem heals it (IsMinionKillHealer), or
     // null. Answered from a one second cache: the search walks a hundred yards of grid.
     Creature* FindMinionKillHealerNear() const;
+    // A shaman next to such a creature takes back every totem it has down. True when it is near
+    // one, whether or not there was anything to take back.
+    bool RecallTotemsNearMinionKillHealer();
     // A creature close by whose fight wants a resistance buff of this school (GetResistBuffSchool),
     // or null.
     Creature* FindResistBuffWantNear(uint8 school) const;
