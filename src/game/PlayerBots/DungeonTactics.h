@@ -612,7 +612,26 @@ std::vector<DungeonPulseAura> const& GetBossPulseAuras(uint32 mapId);
 bool IsRunOutAura(uint32 mapId, uint32 spellId);
 // A boss whose own area spell goes off round it on a timer for the whole fight, with no aura to
 // see it by: ranged and healers keep outside the radius (centre to centre), melee and tanks do not.
-struct DungeonBossRing { uint32 creatureEntry; float radius; };
+// ZG Gahz'ranka: begin
+// Everything after the radius is for a boss fought on ground that does not reach all the way round
+// him, and is zero for one fought in an open room, which behaves as it did before these existed.
+struct DungeonBossRing
+{
+    uint32 creatureEntry;
+    float radius;
+    // Bots walk out of the ring to dry ground only, and are not spread round the whole of it.
+    bool dryGround;
+    // How far up or down from itself a bot looks for that ground. Zero is the usual five yards.
+    float maxClimb;
+    // Where he is held, how far off it he may drift before his tank takes him back, and the spot
+    // the tank walks to so that he follows. A radius of zero leaves the tank alone.
+    float homeRadius;
+    float homeX, homeY;
+    float leadX, leadY, leadZ;
+    // The bearing from him, in radians, that the ranged and healers stand on.
+    float raidAngle;
+};
+// ZG Gahz'ranka: end
 std::vector<DungeonBossRing> const& GetBossRings(uint32 mapId);
 // A boss that wipes its own threat list mid-fight. Nobody but a tank adds threat to it until a
 // tank holds it again.

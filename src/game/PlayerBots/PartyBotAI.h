@@ -430,6 +430,14 @@ public:
     // Ranged and healers spread round a ring boss rather than standing in one clump.
     bool SpreadOnRing(Unit const* pBoss, float clear);
     uint32 m_ringSpreadMs = 0;
+    // ZG Gahz'ranka: begin
+    // The tank of a ring boss with a home takes him back to it when a threat reset has moved him,
+    // and stands on the raid's side of him so the healers reach it from outside the ring. True on
+    // a tick spent walking there.
+    bool LeadRingBossHome();
+    uint32 m_ringLeadMs = 0;
+    bool m_ringLeadWalking = false;
+    // ZG Gahz'ranka: end
     // This bot's slot on a ring round a boss, shared by the pre-pull stage and the in-fight spread
     // so the two agree: every ranged member and healer in the group, by guid, evenly round the
     // circle from due east. False when this bot is not one of them.

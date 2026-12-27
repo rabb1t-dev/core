@@ -838,7 +838,34 @@ void AddZGVenoxis(DungeonTactics& /*tactics*/) {}       // High Priest Venoxis
 void AddZGMarli(DungeonTactics& /*tactics*/) {}         // High Priestess Mar'li
 void AddZGMandokir(DungeonTactics& /*tactics*/) {}      // Bloodlord Mandokir and Ohgan
 void AddZGEdgeOfMadness(DungeonTactics& /*tactics*/) {} // Gri'lek, Hazza'rah, Renataki, Wushoolay
-void AddZGGahzranka(DungeonTactics& /*tactics*/) {}     // Gahz'ranka
+// ZG Gahz'ranka: begin
+// Gahz'ranka (boss_gahzranka.cpp). See docs/encounters/zg-gahzranka.md.
+//
+// Slam (24326) is a full swing of his plus 250 on this server, some 2,800 before armour, on
+// everyone within thirty yards of his centre, every twelve to twenty seconds. The ring in
+// GetBossRings keeps ranged and healers outside it; this is the chase distance that agrees with it.
+// His combat reach is fifteen, so a thirty yard spell reaches him from forty six and a half, and
+// seventeen net of both reaches is thirty three and a half from his centre.
+enum ZGGahzrankaIds
+{
+    NPC_GAHZRANKA               = 15114,
+    SPELL_GAHZRANKA_FROST_BREATH = 16099,
+};
+constexpr float GAHZRANKA_SLAM_RADIUS = 30.0f;
+constexpr float GAHZRANKA_STANDOFF = 17.0f;
+
+void AddZGGahzranka(DungeonTactics& tactics)
+{
+    DungeonCreatureTactic gahzranka = {};
+    gahzranka.creatureEntry = NPC_GAHZRANKA;
+    gahzranka.rangedStandoff = GAHZRANKA_STANDOFF;
+    gahzranka.healerStandoff = GAHZRANKA_STANDOFF;
+    // Every Massive Geyser zeroes his threat list. Whoever is first on it afterwards should be a
+    // tank, and with two of them building threat it nearly always is.
+    gahzranka.offTankSecondOnThreat = true;
+    tactics.creatures.push_back(gahzranka);
+}
+// ZG Gahz'ranka: end
 void AddZGThekal(DungeonTactics& /*tactics*/) {}        // High Priest Thekal, Zealot Lor'Khan, Zealot Zath
 void AddZGArlokk(DungeonTactics& /*tactics*/) {}        // High Priestess Arlokk
 void AddZGJindo(DungeonTactics& /*tactics*/) {}         // Jin'do the Hexxer
@@ -3795,6 +3822,19 @@ std::vector<DungeonBossRing> const& GetBossRings(uint32 mapId)
         { NPC_SHAZZRAH, 30.0f },
     };
     static std::vector<DungeonBossRing> const none;
+    // ZG Gahz'ranka: begin
+    // Slam (24326), radius index 10, measured from his centre. He is fought where he comes ashore:
+    // a beach forty yards by forty five, water on two sides and a cliff on the third, whose only
+    // dry ground more than thirty yards from him is the ramp on its north side, up to twelve yards
+    // higher. Heights and water read from the server's map files.
+    static std::vector<DungeonBossRing> const zulGurub =
+    {
+        { NPC_GAHZRANKA, GAHZRANKA_SLAM_RADIUS, true, 14.0f, 11.0f, -11689.0f, -1777.0f,
+          -11696.0f, -1782.0f, 12.6f, 0.61f },
+    };
+    if (mapId == MAP_ZUL_GURUB)
+        return zulGurub;
+    // ZG Gahz'ranka: end
     return mapId == MAP_MOLTEN_CORE ? moltenCore : none;
 }
 
@@ -3825,6 +3865,11 @@ bool HoldsForTankAfterThreatWipe(uint32 mapId, uint32 creatureEntry)
     // logs show what follows: he swings at whoever is in melee reach with any threat, which in one
     // kill was a rogue taking 2859 a second after the Wrath. Nobody but the tank touches him until
     // the tank has him back.
+    // ZG Gahz'ranka: begin
+    // DoResetThreat as each Massive Geyser starts, every sixteen to twenty four seconds.
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_GAHZRANKA)
+        return true;
+    // ZG Gahz'ranka: end
     return mapId == MAP_MOLTEN_CORE &&
           (creatureEntry == NPC_SHAZZRAH || creatureEntry == NPC_RAGNAROS);
 }
@@ -4394,6 +4439,11 @@ bool IsNeverDispelAura(uint32 casterEntry, uint32 spellId)
     // every such debuff takes it -- on every melee, every seven to twelve seconds, for the whole
     // fight. That is Garr's Magma Shackles again, the priests' mana spent on a slow, and a Dispel
     // Magic cast at the tank may take it instead of a Twisted Reflection next to it.
+    // ZG Gahz'ranka: begin
+    // Frost Breath leaves a ten second slow on a tank who is standing still.
+    if (casterEntry == NPC_GAHZRANKA && spellId == SPELL_GAHZRANKA_FROST_BREATH)
+        return true;
+    // ZG Gahz'ranka: end
     return casterEntry == NPC_LORD_KAZZAK && spellId == SPELL_KAZZAK_THUNDERCLAP;
 }
 
