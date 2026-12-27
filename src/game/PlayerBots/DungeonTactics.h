@@ -623,6 +623,10 @@ struct DungeonPulseAura
 {
     uint32 spellId;
     float radius;
+    // ZG Edge of Madness: begin
+    // The danger ends with the aura, so nobody waits out the linger that Geddon's last pulse needs.
+    bool noLinger;
+    // ZG Edge of Madness: end
 };
 std::vector<DungeonPulseAura> const& GetBossPulseAuras(uint32 mapId);
 // ZG trash: begin
@@ -692,6 +696,23 @@ bool MeasuresThreatAgainstHolder(uint32 mapId, uint32 creatureEntry);
 // Azuregos: creatures near which nobody is brought back to life while they are fighting, because
 // whoever has died to them is stunned for the rest of the fight.
 std::vector<uint32> const& GetNoCombatResurrectionEntries(uint32 mapId);
+
+// ZG Edge of Madness: begin
+// While a boss that wiped its threat carries its pulse aura no tank can stand on it, so there is no
+// tank threat for anybody to stay under. Damage dealers go on up to this much threat each, which is
+// what the tank then has to climb over. 0 for every other boss. Gri'lek's Avatar.
+float GetPulseThreatCap(uint32 mapId, uint32 creatureEntry);
+// Summons that die to one hit and kill in one: the damage dealers divide them up and each takes its
+// share ahead of the group's target. Hazza'rah's Nightmare Illusions.
+bool IsSplitKillAdd(uint32 mapId, uint32 creatureEntry);
+bool HasSplitKillAdds(uint32 mapId);
+// Bosses that vanish mid-fight and come back on a random player with their threat wiped. The raid
+// waits on the main tank while one is gone. Renataki.
+std::vector<uint32> const& GetVanishingBosses(uint32 mapId);
+// For a dispellable debuff that is urgent only while the boss that cast it carries another aura:
+// that aura, or 0. Gri'lek's Entangling Roots are a nuisance on a tank and a death under Avatar.
+uint32 GetUrgentDispelCasterAura(uint32 spellId);
+// ZG Edge of Madness: end
 
 // A boss that never moves, fought from a fixed plan: where each bot stands, by role, measured on
 // the floor of the room. Ragnaros is the case. He is rooted in his pool, knocks everyone within
