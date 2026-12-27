@@ -54,7 +54,7 @@ Server values from the script and the newest `spell_template` row at or below bu
 | Poison cloud on a Son's death | 24320, persistent area 8 yd | **3 s** | Aura keeps being refreshed for **9-10 s** after each Son dies | **Server differs, harder** |
 | Corrupted Blood | 24328 | 875-1,125 shadow, then 200 per tick for 10 s, everybody within 10 yd of a random target. Not dispellable. First 15 s, then every 14-16 s | First 16.1-20.9 s, then every 16-27 s, mean 18.6. Hits 4.4-10 people | Damage matches. **Repeat is about 20% faster, harder** |
 | Cause Insanity | 24327, charm 10 s, +100% melee haste | On his victim. First 17 s, then every 20-25 s. Threat is zeroed for the charm, then given back | First 20.8-22.5 s, then about every 21 s. 10 s | Matches but for the first cast, 4 s early |
-| Taunt | `immunity_flags` 14: taunt, stat and cast-speed effects | Immune | Every Taunt and Growl on him in the logs is "immune" (4 of 4 in the fight that tried, and the one area taunt) | Matches |
+| Taunt | `immunity_flags` 14: taunt, stat and cast-speed effects | Immune | Immune: four Taunts and a Growl, all in one fight. The other two raids did not try | Matches |
 | Melee | 2.0 s swing | Not measured here | 624-920 a hit, 385-550 damage per second on the tank, 3,017 largest | Not compared |
 | Berserk | 27680 at 600 s | +500% damage, +150% speed | Never reached | Not checked |
 
