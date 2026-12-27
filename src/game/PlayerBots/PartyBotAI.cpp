@@ -199,6 +199,26 @@ static constexpr float PB_THREAT_RANK_SHARE = 0.5f;
 static constexpr float PB_ONYXIA_PULL_RATIO_MELEE = 0.75f;
 static constexpr float PB_ONYXIA_PULL_RATIO_RANGED = 0.90f;
 static constexpr uint32 PB_ONYXIA_ENTRY = 10184;
+
+// ZG Mar'li: begin
+static constexpr uint32 PB_MARLI_ENTRY = 14510;
+static constexpr uint32 PB_MARLI_SPAWN = 15041;
+static constexpr uint32 PB_MARLI_WEBS = 24110;
+// boss_marli.cpp: Webs five seconds into the first spider form, then ten to twenty after a Charge,
+// and that timer stands still while she is a troll.
+static constexpr uint32 PB_MARLI_FIRST_WEBS_MS = 5000;
+static constexpr uint32 PB_MARLI_NEXT_WEBS_MS = 10000;
+// Four yards to fourteen at running speed is a second and a half, and one for the tick.
+static constexpr uint32 PB_MARLI_STEP_OUT_MS = 2500;
+// Webs reach ten yards from her centre; Charge takes a target eight to twenty five yards off.
+static constexpr float PB_MARLI_STANDBY_DISTANCE = 14.0f;
+static constexpr float PB_MARLI_STANDBY_MIN = 12.5f;
+static constexpr float PB_MARLI_STANDBY_MAX = 17.0f;
+// What a ranged bot may build while the next standby tank is still webbed and has nothing.
+static constexpr float PB_MARLI_STANDBY_FLOOR = 600.0f;
+// Under this she has just wiped her threat list.
+static constexpr float PB_MARLI_WIPED_THREAT = 500.0f;
+// ZG Mar'li: end
 static constexpr uint32 PB_ONYXIA_WHELP = 11262;
 static constexpr uint32 PB_ONYXIA_HOVER = 17131;
 // spell_cone +120 for Flame Breath, 45 yards; Tail Sweep (15847) is spell_cone -120, the rear
@@ -3115,6 +3135,11 @@ bool PartyBotAI::CoverPackBoss()
             break;
         }
     }
+    // ZG Mar'li: begin
+    // Any of the tanks may be the one holding her; UpdateInCombatAI's second-tank rule covers her.
+    if (pBoss && pBoss->GetEntry() == PB_MARLI_ENTRY)
+        return false;
+    // ZG Mar'li: end
     if (!pBoss || !pBoss->IsInCombat() || !IsAttackableHostileTarget(pBoss))
     {
         m_packCoverArmed.Clear();
@@ -6677,6 +6702,16 @@ bool PartyBotAI::IsOverThreatCeiling(Unit const* pTarget) const
     if (IsWaitingForTankAfterWipe(pTarget))
         return true;
 
+    // ZG Mar'li: begin
+    // A Spawn is burned, not tanked: against the sliver of threat a shout gives the main tank on
+    // it, every caster would be capped at nothing.
+    if (pTarget->GetEntry() == PB_MARLI_SPAWN)
+        return false;
+    float marliCap = 0.0f;
+    if (GetMarliThreatCap(pTarget, marliCap))
+        return const_cast<Unit*>(pTarget)->GetThreatManager().getThreat(me) >= marliCap;
+    // ZG Mar'li: end
+
     // Read-only, but neither the threat lookup nor the container beneath it is marked const.
     ThreatManager& threat = const_cast<Unit*>(pTarget)->GetThreatManager();
 
@@ -6788,6 +6823,15 @@ float PartyBotAI::GetThreatHeadroom(Unit const* pTarget) const
     Creature const* pCreature = pTarget->ToCreature();
     if (!pCreature || !pCreature->IsInCombat())
         return 0.0f;
+
+    // ZG Mar'li: begin
+    float marliCap = 0.0f;
+    if (GetMarliThreatCap(pTarget, marliCap))
+    {
+        float const left = marliCap - const_cast<Unit*>(pTarget)->GetThreatManager().getThreat(me);
+        return left > 0.0f ? left * PB_THREAT_RANK_SHARE : 0.0f;
+    }
+    // ZG Mar'li: end
 
     // Already the one being measured against. Whatever is added here is threat the tank has to
     // climb over to take the target back, so the answer is none of it.
@@ -10929,6 +10973,29 @@ static uint32 ScoreSpellForInterrupt(SpellEntry const* pSpellEntry, Unit const* 
         float const share = float(healed) / float(pCaster->GetMaxHealth());
         return share >= PB_INTERRUPT_BIG_HEAL_SHARE ? PB_INTERRUPT_HEAL : PB_INTERRUPT_MINOR_HEAL;
     }
+
+    // ZG Mar'li: begin
+    // A drain is a heal when enough of it comes back. Her Drain Life (24300) takes 500 a second
+    // from the tank and returns twenty five times that: 87,500 over the channel, a quarter of her
+    // health. It has no heal effect, so it scored nothing and every kick stood idle. A drain that
+    // returns less than a big heal falls through and is ranked as it always was.
+    if (pCaster && pCaster->GetMaxHealth())
+    {
+        float drained = 0.0f;
+        for (uint32 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        {
+            if (pSpellEntry->Effect[i] != SPELL_EFFECT_APPLY_AURA ||
+                pSpellEntry->EffectApplyAuraName[i] != SPELL_AURA_PERIODIC_LEECH ||
+                !pSpellEntry->EffectAmplitude[i] || pSpellEntry->GetDuration() <= 0)
+                continue;
+            float const ticks = float(pSpellEntry->GetDuration()) / float(pSpellEntry->EffectAmplitude[i]);
+            drained += float(pSpellEntry->CalculateSimpleValue(SpellEffectIndex(i))) *
+                       pSpellEntry->EffectMultipleValue[i] * ticks;
+        }
+        if (drained / float(pCaster->GetMaxHealth()) >= PB_INTERRUPT_BIG_HEAL_SHARE)
+            return PB_INTERRUPT_HEAL;
+    }
+    // ZG Mar'li: end
 
     // A cut to the healing the group receives, ranked with a heal for the same arithmetic from the
     // other side. Blackhand Dreadweaver's Veil of Shadow (7068) is minus seventy five percent
@@ -16135,6 +16202,13 @@ bool PartyBotAI::IsBossTankFor(Unit* pBoss) const
             GetEffectiveRole(pMember) != ROLE_TANK || SpreadRadiusCarriedBy(pMember) > 0.0f)
             continue;
 
+        // ZG Mar'li: begin
+        // Rooted for eight seconds and off her threat list. With the list just wiped every tank is
+        // level on zero, and the tie would otherwise go to one that cannot walk to her.
+        if (pMember->HasAura(PB_MARLI_WEBS) && !me->HasAura(PB_MARLI_WEBS))
+            continue;
+        // ZG Mar'li: end
+
         float const theirs = threat.getThreat(pMember);
         if (theirs > mine || (theirs == mine && pMember->GetGUIDLow() < me->GetGUIDLow()))
             return false;
@@ -16142,6 +16216,235 @@ bool PartyBotAI::IsBossTankFor(Unit* pBoss) const
 
     return true;
 }
+
+// ZG Mar'li: begin
+// Whether she is in spider form, from the 35 percent boss_marli.cpp puts on her base damage for it.
+// Neither the transform aura (24084) nor the display answers: the script never removes the first
+// and sets the second back by hand, so after one cycle they can disagree with the phase.
+static bool IsMarliSpider(Creature const* pBoss)
+{
+    float dmgMin = 0.0f;
+    float dmgMax = 0.0f;
+    pBoss->GetDefaultDamageRange(dmgMin, dmgMax);
+    return pBoss->GetWeaponDamageRange(BASE_ATTACK, MINDAMAGE) > dmgMin * 1.2f;
+}
+
+bool PartyBotAI::StandsOutForMarli(Unit const* pVictim) const
+{
+    return m_marliStandOut && pVictim && pVictim->GetEntry() == PB_MARLI_ENTRY && pVictim->IsInCombat();
+}
+
+bool PartyBotAI::GetMarliThreatCap(Unit const* pTarget, float& cap) const
+{
+    Creature const* pBoss = pTarget ? pTarget->ToCreature() : nullptr;
+    Group* pGroup = me->GetGroup();
+    if (!pBoss || pBoss->GetEntry() != PB_MARLI_ENTRY || !pGroup)
+        return false;
+
+    ThreatManager& threat = const_cast<Unit*>(pTarget)->GetThreatManager();
+    float holder = 0.0f;
+    float standby = 0.0f;
+    float best = 0.0f;
+    bool haveSecond = false;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || !pMember->IsAlive() || !pMember->IsInMap(me) ||
+            GetEffectiveRole(pMember) != ROLE_TANK)
+            continue;
+
+        float const theirs = threat.getThreat(pMember);
+        best = std::max(best, theirs);
+        if (pMember == pBoss->GetVictim())
+        {
+            holder = theirs;
+            continue;
+        }
+        haveSecond = true;
+        if (!pMember->HasAura(PB_MARLI_WEBS))
+            standby = std::max(standby, theirs);
+    }
+
+    // Whichever tank has her is the reference, not the main tank by name: she changes tank with
+    // every Charge and there is no reason to hand her back.
+    if (holder <= 0.0f)
+        holder = best;
+    if (holder <= 0.0f)
+        return false;
+
+    bool const melee = m_role == ROLE_MELEE_DPS || m_role == ROLE_TANK;
+    cap = holder * (GetThreatPullRatio(pTarget) - (melee ? PB_THREAT_HEADROOM_MELEE : PB_THREAT_HEADROOM_RANGED));
+
+    // The Webs clear the melee off her list, so in spider form the bots outside them stay under
+    // the tank that is to be Charged. Whoever leads there takes a 2,250 swing and a Charge.
+    if (haveSecond && !melee && IsMarliSpider(pBoss))
+        cap = std::min(cap, std::max(PB_MARLI_STANDBY_FLOOR, standby * (1.0f - PB_THREAT_HEADROOM_RANGED)));
+    return true;
+}
+
+void PartyBotAI::TrackMarliWebs(Creature const* pBoss)
+{
+    uint32 const now = WorldTimer::getMSTime();
+    if (m_marliGuid != pBoss->GetObjectGuid() || pBoss->GetCombatTime(false) < 5)
+    {
+        m_marliGuid = pBoss->GetObjectGuid();
+        m_marliTickMs = 0;
+        m_marliWebsClockMs = 0;
+        m_marliWalkMs = 0;
+        m_marliWebbedOnce = false;
+        m_marliHomeSet = false;
+    }
+
+    if (!IsMarliSpider(pBoss))
+    {
+        m_marliTickMs = 0;
+        return;
+    }
+
+    if (!m_marliHomeSet)
+    {
+        m_marliHomeSet = true;
+        m_marliHomeX = pBoss->GetPositionX();
+        m_marliHomeY = pBoss->GetPositionY();
+    }
+
+    if (m_marliTickMs)
+        m_marliWebsClockMs += WorldTimer::getMSTimeDiff(m_marliTickMs, now);
+    m_marliTickMs = now ? now : 1;
+
+    // Fresh ones only: they last eight seconds, and her timer restarts a second after they land.
+    if (Group* pGroup = me->GetGroup())
+    {
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player* pMember = itr->getSource();
+            SpellAuraHolder* pWebs = pMember && pMember->IsInMap(me) ? pMember->GetSpellAuraHolder(PB_MARLI_WEBS) : nullptr;
+            if (pWebs && pWebs->GetAuraDuration() > 6500)
+            {
+                m_marliWebsClockMs = 0;
+                m_marliWebbedOnce = true;
+                break;
+            }
+        }
+    }
+}
+
+bool PartyBotAI::UpdateMarliStandby()
+{
+    m_marliStandOut = false;
+    if (m_role != ROLE_TANK || me->GetMapId() != MAP_ZUL_GURUB || !me->IsInCombat() || IsInDuel())
+        return false;
+
+    Creature* pBoss = me->FindNearestCreature(PB_MARLI_ENTRY, 60.0f, true);
+    if (!pBoss || !pBoss->IsInCombat())
+        return false;
+
+    TrackMarliWebs(pBoss);
+    if (!IsMarliSpider(pBoss))
+        return false;
+
+    // On this tank, straight after a wipe. Taunt on a creature already attacking the taunter adds no
+    // threat, but its aura still holds her here for three seconds, which is long enough to build a
+    // lead over the first heal.
+    if (pBoss->GetVictim() == me)
+    {
+        if (pBoss->GetThreatManager().getThreat(me) < PB_MARLI_WIPED_THREAT)
+        {
+            for (auto const& pTaunt : m_spellListTaunt)
+            {
+                if (AreaTauntWouldStealFromTank(pTaunt) || !CanTryToCastSpell(pBoss, pTaunt))
+                    continue;
+                if (DoCastSpell(pBoss, pTaunt) == SPELL_CAST_OK)
+                {
+                    NoteTactic("webtaunt", pBoss);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // Loose on somebody who is not a tank: the second-tank rule goes and gets her.
+    Player const* pHolder = pBoss->GetVictim() ? pBoss->GetVictim()->ToPlayer() : nullptr;
+    if (!pHolder || GetEffectiveRole(pHolder) != ROLE_TANK || me->HasAura(PB_MARLI_WEBS))
+        return false;
+
+    // In melee building threat until the Webs could come, then out of their reach.
+    uint32 const due = m_marliWebbedOnce ? PB_MARLI_NEXT_WEBS_MS : PB_MARLI_FIRST_WEBS_MS;
+    if (m_marliWebsClockMs + PB_MARLI_STEP_OUT_MS < due)
+        return false;
+
+    if (me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL) || me->HasUnitState(UNIT_STATE_ROOT) ||
+        IsMovementPinned())
+        return false;
+
+    m_marliStandOut = true;
+    if (me->GetVictim() != pBoss)
+    {
+        me->AttackStop(true);
+        me->Attack(pBoss, false);
+    }
+
+    uint32 const now = WorldTimer::getMSTime();
+    MotionMaster* pMotion = me->GetMotionMaster();
+    if (m_marliWalkMs && WorldTimer::getMSTimeDiff(m_marliWalkMs, now) < 2500 && me->IsMoving() &&
+        pMotion->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+        return true;
+    m_marliWalkMs = 0;
+
+    float const distance = me->GetDistance(pBoss, SizeFactor::None);
+    if (distance >= PB_MARLI_STANDBY_MIN && distance <= PB_MARLI_STANDBY_MAX)
+    {
+        NoteTactic("webstandby", pBoss);
+        if (pMotion->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE)
+            pMotion->MoveIdle();
+        if (!me->IsStopped())
+            me->StopMoving();
+        // The only threat a warrior can make from here.
+        if (GetRangedAttackSpellId() && !me->IsNonMeleeSpellCasted(false))
+            FirePullAttack(pBoss);
+        return true;
+    }
+
+    // Nearest first, leaning towards where she turned the first time, because the Charge brings the
+    // fight to wherever this tank is standing.
+    struct Candidate { float x, y, z, score; };
+    std::vector<Candidate> candidates;
+    static uint32 const PB_MARLI_BEARINGS = 24;
+    for (uint32 i = 0; i < PB_MARLI_BEARINGS; ++i)
+    {
+        float const angle = 2.0f * M_PI_F * float(i) / float(PB_MARLI_BEARINGS);
+        float x = pBoss->GetPositionX() + cos(angle) * PB_MARLI_STANDBY_DISTANCE;
+        float y = pBoss->GetPositionY() + sin(angle) * PB_MARLI_STANDBY_DISTANCE;
+        float z = me->GetPositionZ();
+        me->UpdateAllowedPositionZ(x, y, z);
+        if (fabs(z - me->GetPositionZ()) > 5.0f)
+            continue;
+        float const homeX = x - m_marliHomeX;
+        float const homeY = y - m_marliHomeY;
+        candidates.push_back({ x, y, z, me->GetDistance(x, y, z, SizeFactor::None) +
+                                        0.7f * sqrt(homeX * homeX + homeY * homeY) });
+    }
+    std::sort(candidates.begin(), candidates.end(),
+              [](Candidate const& a, Candidate const& b) { return a.score < b.score; });
+
+    for (Candidate const& spot : candidates)
+    {
+        float const travel = me->GetDistance(spot.x, spot.y, spot.z, SizeFactor::None);
+        if (PathWouldAggroUnengaged(spot.x, spot.y, spot.z) ||
+           !CanWalkTo(spot.x, spot.y, spot.z, travel * 1.8f + 6.0f))
+            continue;
+
+        TagMove(__func__)->MovePoint(0, spot.x, spot.y, spot.z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+        m_marliWalkMs = now ? now : 1;
+        return true;
+    }
+
+    // Nowhere to stand: fight in melee rather than idle.
+    m_marliStandOut = false;
+    return false;
+}
+// ZG Mar'li: end
 
 // Whether an attack order for something else should leave this tank where it is.
 //
@@ -19814,6 +20117,15 @@ void PartyBotAI::UpdateAI(uint32 const diff)
         if (focusFires)
             pDesired = SelectGroupFocusTarget();
 
+        // ZG Mar'li: begin
+        // Spawns run at random players, most of them thirty yards out. The casters are already in
+        // reach of one there; melee on her stay on her unless it comes to them.
+        if (pDesired && m_role == ROLE_MELEE_DPS && pVictim && pVictim->IsAlive() &&
+            pVictim->GetEntry() == PB_MARLI_ENTRY && pDesired->GetEntry() == PB_MARLI_SPAWN &&
+            me->GetDistance(pDesired) > 10.0f)
+            pDesired = pVictim;
+        // ZG Mar'li: end
+
         // Except for a caster the focus is immune to. Every spell it has is refused on the target,
         // and it stands there wanding at nothing: Scholomance's Risen Aberrations take only
         // physical and holy, and a warlock spent over three minutes of one evening's fights with
@@ -20131,6 +20443,7 @@ void PartyBotAI::UpdateAI(uint32 const diff)
                                      pHeld->GetHealthPercent() <= holdFloor;
 
             if (!heldAtFloor && m_openerBoss.IsEmpty() &&
+                !StandsOutForMarli(pVictim) && // ZG Mar'li
                 !me->HasUnitState(UNIT_STATE_MELEE_ATTACKING) &&
                (GetRole() == ROLE_MELEE_DPS || m_role == ROLE_TANK) &&
                 IsValidHostileTarget(pVictim) &&
@@ -20153,6 +20466,12 @@ void PartyBotAI::UpdateAI(uint32 const diff)
                 if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE)
                     me->GetMotionMaster()->MoveIdle();
             }
+            // ZG Mar'li: begin
+            else if (StandsOutForMarli(pVictim))
+            {
+                // Outside her Webs on purpose. UpdateMarliStandby places this tank.
+            }
+            // ZG Mar'li: end
             else if (!m_openerBoss.IsEmpty())
             {
                 // The opener places this bot until its part is done. Chased from here, the
@@ -20871,6 +21190,10 @@ void PartyBotAI::UpdateInCombatAI()
     PB_BAIL_IF(UpdateHealGuard(), "healguard");
 
     // Below the interrupt, which is half of the off-tank's job and spends the same tick.
+    // ZG Mar'li: begin
+    PB_BAIL_IF(UpdateMarliStandby(), "webstandby");
+    // ZG Mar'li: end
+
     PB_BAIL_IF(ShieldBanishKeeper(), "banishshield");
     PB_BAIL_IF(HealAssignedHolder(), "holderheal");
     PB_BAIL_IF(UpdateOffTankHold(), "offtank");
