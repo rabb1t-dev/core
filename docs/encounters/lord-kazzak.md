@@ -1,6 +1,6 @@
 # Lord Kazzak (Blasted Lands, world boss)
 
-Status: server audited; Mark of Kazzak targeting corrected. Strategy next.
+Status: strategy and budgets done; bot logic next.
 
 ## Identity
 
@@ -52,18 +52,63 @@ Sources:
 
 ## Strategy
 
-To be written (Phase 2).
+**Vanilla (2005-2006),** from the two period guides and the wiki: a full forty, because the
+three-minute enrage is the fight. The tank holds him briefly and then everyone unloads. Priests
+(and on the Alliance, paladins) remove Twisted Reflection the moment it lands, "from all melee".
+Mages and druids decurse the Mark; casters keep a mana buffer (1,000-1,500) so a Mark has seconds
+to be removed before it detonates. No deaths after the opening seconds, and nothing small that he
+can kill: no pets, no grounding totem. There is no positioning beyond keeping out of his front.
+
+**Era raids** cannot be read: WarcraftLogs indexes no world bosses (see Mechanics). Era raids have
+world buffs and better gear, so the vanilla account, written by raids of our gear level, is the
+better guide anyway.
+
+**What this server adds to that.** Every shaman totem dies to a single Volley and counts as a
+kill, so for us "no grounding totem" becomes **no totems at all**. Thunderclap is a magic debuff
+on every melee every 7-12 s, and to a bot every dispellable debuff from a world boss is worth a
+cast: left alone, the priests would spend the fight dispelling Thunderclap (the Garr failure).
 
 ## Threats to the raid
 
-To be written (Phase 2). Known gaps in today's bot code:
-
-- **Totems and pets:** no mechanism keeps shamans from dropping totems or makes hunters and warlocks dismiss pets. Each one killed is 70,000 healing.
-- **Dispels:** `IsWorthDispelling` returns true for any dispellable debuff a world boss casts, so Mark (curse: mages, druid) and Twisted Reflection (magic: priests) are both accepted. Healers dispel ahead of non-emergency heals (`PartyBotAI.cpp`, the "dispelfirst" branch). Reach is 30 yards from the dispeller, and one dispeller will not repeat on the same ally within 8 s.
+| Threat | Who it hits | Cost if ignored | What a player does | What our bots do today | Plan |
+|---|---|---|---|---|---|
+| Capture Soul via totems and pets | Every totem in 100 yd dies to one Volley; pets die in a few | 70,000 per death. Five shamans' totems on the first Volley is 700,000+, two of his health bars | Drops no totems, fights with pets dismissed | Shamans drop totems every fight (`CombatBotBaseAI::SummonShamanTotems`); hunters and warlocks keep pets out (`SummonPetIfNeeded`) | New creature field: near him, shamans unsummon and drop nothing, hunters and warlocks dismiss and do not resummon |
+| Capture Soul via player deaths | Anyone | 70,000 and a body | Stays alive | Normal healing | Budget below |
+| Twisted Reflection | Random player, tank included | 25,000 per hit the carrier takes: every Volley (4-6 s) on anyone, every swing (2 s) and Void Bolt on the tank | Priest dispels at once | Accepted by `IsWorthDispelling` (world-boss rule). Healers dispel ahead of heals only while nobody is under 45% (`PartyBotAI.cpp`, "dispelfirst"); under that, after the heal. 30 yd reach | Dispel it ahead of every heal, emergency included |
+| Thunderclap | Everyone within 10 yd (melee, tank) every 7-12 s | A slow and -35% attack speed on melee. Dispelling it is the cost: a priest GCD and ~300 mana per melee per 10 s | Ignores it | Accepted by the world-boss rule, so priests dispel it, and Dispel Magic may take it instead of a Twisted Reflection on the same body | Never dispel it from him |
+| Mark of Kazzak | Random player with mana (after the migration) | 4,000 to every ally within 15 yd once the carrier's mana is gone | Mage or druid decurses at once | Accepted by the world-boss rule. Non-healers dispel near the top of their tick, ahead of the rotation; 11 mages and a druid | Nothing new. Watch the decurse latency in the first pull |
+| Shadow Bolt Volley | Everyone in 100 yd every 4-6 s | ~28,000 raid damage per Volley | Heals through it; shadow protection | Healing. Priests never cast Shadow Protection (`PartyBotAI.cpp`, "No Shadow Protection here, deliberately", which names a per-encounter tactics field as the way to bring it back) | New creature field: priests buff Shadow Protection (Prayer if known) before the pull |
+| Void Bolt plus melee | Tank | 3,500-4,500 shadow every 9-12 s, cannot be interrupted, on top of ~2,300 swings that can crush: a 6,000+ second is possible against Grav's ~6,000 unbuffed health | Tank cooldowns, healers on the tank | Tank healing | Shadow Protection helps; residual risk |
+| Cleave | Up to 10 in front of him | 1,000-2,000 each | Stands behind | Melee usually come in behind, nothing enforces it | `frontalConeRange` |
+| Enrage at 180 s | Everyone | A wipe in seconds | Kills him first | Damage | Budget below |
+| Pull | The demon camps (elite Dreadlords, Felguards, Manahounds, Doomguard Commanders, level 60-62) around his south loop | Extra elites in a fight with a timer | Pulls him away from them | Nothing | Pull at waypoint 20 (-12260.2, -2442.2), where he stands for 120 s: the nearest demon is 109 yd away. Never on the south half of the loop, which passes within 8 yd of a Dreadlord |
 
 ## Budgets
 
-To be written (Phase 2).
+**Damage.** 366,410 health. Our raid did 7,404 per second to Ragnaros while moving around lava, so
+about 50 s here, and 60 s with a margin for Twisted Reflection leaks. The enrage is at 180 s.
+**Every leaked Twisted Reflection hit adds ~3.4 s**, every totem or pet death ~9.5 s, every player
+death ~9.5 s plus that player's damage. The timer is safe unless the heals pile up; the totem
+problem alone would break it.
+
+**Healing**, over 60 s.
+- Incoming: ~11 Volleys x 40 x ~750 x 0.94 (level resistance) = ~310,000; the tank's melee
+  (~30 swings, ~1,000 after armour and avoidance) ~20,000 and Void Bolts (6 x 4,000) ~24,000.
+  Total ~354,000, ~5,900 per second.
+- The raid's own health absorbs some: 40 x ~5,000 = ~200,000; ending at 30 percent leaves
+  ~213,000 to heal, ~3,550 per second effective. On Ragnaros the healers delivered 2,841 per second
+  effective (422 overheal) without being at capacity.
+- Mana: at ~2.5 effective healing per mana, ~85,000. Eleven healers carry ~77,000 plus one
+  Demonic Rune each (~11,000) and potions. **It closes, with a margin of about a quarter.** No Mana
+  Tide Totem: it is a totem.
+- Shadow Protection (+60 shadow, ~14 percent average mitigation at level 63) takes ~43,000 off
+  the Volley total, about 17,000 mana. That is the margin made comfortable, and why the buff is
+  in the plan.
+
+**Threat.** Nothing resets or drops threat. The main tank is the reference for everyone; no adds.
+
+**Resistances.** ~88 percent of the incoming damage is shadow. No bot carries shadow resistance
+gear, and there is none to collect before the pull; Shadow Protection is the lever.
 
 ## Bot logic
 
