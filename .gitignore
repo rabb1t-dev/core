@@ -121,8 +121,9 @@ Progression.h
 
 __pycache__/
 
-# Editor and tooling state, not project code.
-.claude/
+# Editor and tooling state, not project code. Project skills are shared, the rest is not.
+.claude/*
+!.claude/skills/
 .obsidian/
 docs/.wclogskey
 
