@@ -2302,6 +2302,17 @@ Creature* PartyBotAI::GetPackHoldAssignment() const
             break;
         if (assigned.count(pHolder))
             continue;
+        // ZG Thekal: begin
+        // Not to a holder that cannot act. Zath blinds the tank he is on for ten seconds and gouges
+        // it for four, and turns to whoever is next: the add then stayed with its blinded holder on
+        // paper and in cloth in fact. Another tank, or a warrior carrying a shield, takes it.
+        if (holdStyle == DT_ADD_HOLD_SPREAD && IsKilledTogetherPack(me->GetMapId(), hounds.front()->GetEntry()) &&
+            pHolder->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL))
+        {
+            NoteTactic("holderlost", unheld.front());
+            continue;
+        }
+        // ZG Thekal: end
         // In a pack that dies first, the holders in rank order (tanks, then shields) take the adds
         // the group kills last, which are the ones they hold longest: Majordomo's Elites, which
         // hit hardest and cannot be controlled, to Vexa, while a damage warrior in stance holds a
@@ -3535,7 +3546,11 @@ bool PartyBotAI::BanishPackAdds()
         // while their tanks hold them.
         if (pAdd && pAdd->IsAlive() && pAdd->IsInCombat() &&
             GetAddHoldStyle(me->GetMapId(), pAdd->GetEntry()) == DT_ADD_HOLD_SPREAD &&
-            !GetKillFirstAddBoss(me->GetMapId(), pAdd->GetEntry()))
+            !GetKillFirstAddBoss(me->GetMapId(), pAdd->GetEntry()) &&
+            // ZG Thekal: begin
+            // Nor one Banish cannot be cast on: his zealots are humanoid, his guardians beasts.
+            (pAdd->GetCreatureType() == CREATURE_TYPE_ELEMENTAL || pAdd->GetCreatureType() == CREATURE_TYPE_DEMON))
+            // ZG Thekal: end
             adds.push_back(pAdd);
     }
     if (adds.empty())
@@ -3787,7 +3802,11 @@ bool PartyBotAI::StartPackOpener(Group* pGroup, Creature* pBoss, Player* pLeader
     // adds die first, Sulfuron's priests, is pulled with the plain attack order instead; the
     // holds are worked out in combat (GetPackHoldAssignment).
     if (GetKillFirstAddBoss(pBoss->GetMapId(), adds.front()->GetEntry()) == pBoss->GetEntry() ||
-        GetAddHoldStyle(pBoss->GetMapId(), adds.front()->GetEntry()) == DT_ADD_HOLD_AWAY)
+        GetAddHoldStyle(pBoss->GetMapId(), adds.front()->GetEntry()) == DT_ADD_HOLD_AWAY ||
+        // ZG Thekal: begin
+        // Nor for Thekal's zealots, which nothing banishes: the plain attack order or a pull.
+        IsKilledTogetherPack(pBoss->GetMapId(), pBoss->GetEntry()))
+        // ZG Thekal: end
         return false;
 
     Player* pMainTank = bots.front()->GetGroupMainTank();
@@ -7908,6 +7927,9 @@ Unit* PartyBotAI::SelectGroupFocusTarget() const
     // not a valid target at all, so it never appears here.
     {
         Unit* pPackBest = nullptr;
+        // ZG Thekal: begin
+        Unit* pBeforePack = nullptr;
+        // ZG Thekal: end
         for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
         {
             Player* pMember = itr->getSource();
@@ -7915,6 +7937,12 @@ Unit* PartyBotAI::SelectGroupFocusTarget() const
                 continue;
             for (const auto pAttacker : pMember->GetAttackers())
             {
+                // ZG Thekal: begin
+                if (pAttacker->IsCreature() && IsKilledBeforePack(me->GetMapId(), pAttacker->GetEntry()) &&
+                    IsValidHostileTarget(pAttacker) && me->IsWithinDist(pAttacker, 50.0f) &&
+                    (!pBeforePack || pAttacker->GetObjectGuid() < pBeforePack->GetObjectGuid()))
+                    pBeforePack = pAttacker;
+                // ZG Thekal: end
                 if (!pAttacker->IsCreature() || !IsKilledTogetherPack(me->GetMapId(), pAttacker->GetEntry()) ||
                     !IsValidHostileTarget(pAttacker) || !me->IsWithinDist(pAttacker, 50.0f))
                     continue;
@@ -7922,6 +7950,26 @@ Unit* PartyBotAI::SelectGroupFocusTarget() const
                     pPackBest = pAttacker;
             }
         }
+
+        // ZG Thekal: begin
+        // The pack's own adds first, one at a time. The rule below looks at nothing but the pack, so
+        // without this the two tigers at Thekal's feet, and the two he summons as a tiger himself,
+        // would be left on the raid for the whole of each phase. About 9,000 health and less each.
+        if (pPackBest && pBeforePack)
+        {
+            Unit* pHeldAdd = held.target ? me->GetMap()->GetUnit(held.target) : nullptr;
+            if (pHeldAdd && pHeldAdd->IsAlive() && pHeldAdd->IsCreature() &&
+                IsKilledBeforePack(me->GetMapId(), pHeldAdd->GetEntry()) && IsValidHostileTarget(pHeldAdd) &&
+                IsEngagedWithGroup(pHeldAdd) && me->IsWithinDist(pHeldAdd, 50.0f))
+                return pHeldAdd;
+
+            NoteTactic("beforepack", pBeforePack);
+            held.target = pBeforePack->GetObjectGuid();
+            held.since = time(nullptr);
+            held.tier = PB_FOCUS_NONE;
+            return pBeforePack;
+        }
+        // ZG Thekal: end
 
         if (pPackBest)
         {

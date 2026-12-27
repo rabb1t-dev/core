@@ -555,6 +555,12 @@ bool IsFreeAreaDamageTarget(uint32 mapId, uint32 creatureEntry);
 // hundred yards is still fighting (mob_core_hound in molten_core.cpp).
 bool IsKilledTogetherPack(uint32 mapId, uint32 creatureEntry);
 
+// ZG Thekal: begin
+// Creatures that die ahead of a killed-together pack while it is fighting beside them, and are
+// ordinary creatures anywhere else: the tigers beside Thekal and the ones he summons.
+bool IsKilledBeforePack(uint32 mapId, uint32 creatureEntry);
+// ZG Thekal: end
+
 // Adds that every warrior takes one of, a holder per add, so threat is concentrated instead of
 // spread across the pack. PILE walks each to the main tank (Core Hounds, which the area damage is
 // meant to hit together). SPREAD is a boss's adds (Garr's Firesworn): only tanks hold them, never
