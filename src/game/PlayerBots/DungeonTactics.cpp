@@ -351,6 +351,29 @@ enum MoltenCoreSpells
     SPELL_SHAZZRAH_CURSE        = 19713,
 };
 
+// Lord Kazzak, the Blasted Lands world boss. Everything below is read off creature_spells 123970
+// and 123971 and creature_ai_events 1239701-1239703; he has no C++ script. See
+// docs/encounters/lord-kazzak.md.
+enum LordKazzakData
+{
+    NPC_LORD_KAZZAK             = 12397,
+    // Magic, 45 seconds, on a random target, tank included: every hit its carrier takes casts
+    // 21064 on whoever dealt it, 25,000 healing (UnitAuraProcHandler.cpp). Every Volley on anyone,
+    // every swing on the tank.
+    SPELL_TWISTED_REFLECTION    = 21063,
+    // His Thunderclap: a ten yard slow and -35% attack speed on the melee every 7-12 seconds, and
+    // dispel type magic.
+    SPELL_KAZZAK_THUNDERCLAP    = 8078,
+};
+
+// Shadow Bolt Volley (21341) is radius index 12, a hundred yards. Pets and totems inside that die
+// to it, and each death is a Capture Soul. Ten more for whoever walks in from the edge.
+constexpr float KAZZAK_MINION_KILL_RANGE = 110.0f;
+
+// Cleave (16044) chains to ten targets in front of him. Twelve yards net of his size, as for
+// Kirtonos, keeps everyone but his victim behind his shoulders.
+constexpr float KAZZAK_CLEAVE_CONE_RANGE = 12.0f;
+
 // The raids whose only entry so far is the totems their fights want. See GetTotemTactics.
 enum RaidTotemCreatures
 {
@@ -775,6 +798,9 @@ constexpr float SCHOLO_UNHOLY_AURA_STANDOFF = STRAT_UNHOLY_AURA_STANDOFF;
 // Kirtonos's Wing Flap (12882) is a ten yard cone knockback down his facing (implicit target 24,
 // radius index 13) and his Swoop (18144) a five yard cone stun. Two yards for his size.
 constexpr float SCHOLO_KIRTONOS_CONE_RANGE = 12.0f;
+
+DungeonTactics MakeTotemOnlyTactics(uint32 mapId, char const* name,
+                                    std::vector<DungeonCreatureTactic> creatures);
 
 DungeonTactics const g_dungeonTactics[] =
 {
@@ -3194,6 +3220,16 @@ DungeonTactics const g_dungeonTactics[] =
         // A fear on a whelp walks it into the eggs. They are killed, not controlled.
         /* neverControlEntries */ { NPC_ONYXIAN_WHELP },
     },
+
+    // The open world of the Eastern Kingdoms, for its world boss and nothing else. Every field but
+    // the creature list is empty, so the rest of the continent behaves as it did with no entry:
+    // the code that reads m_tactics finds nothing to apply anywhere but next to Kazzak. His other
+    // rules -- no pets or totems, the dispels, Shadow Protection -- are keyed on his entry and
+    // spells, not on this entry; see IsMinionKillHealer and the functions after it.
+    MakeTotemOnlyTactics(MAP_EASTERN_KINGDOMS, "Eastern Kingdoms",
+    {
+        ConeTactic(NPC_LORD_KAZZAK, KAZZAK_CLEAVE_CONE_RANGE),
+    }),
 };
 
 // Raids with nothing written down for them yet but the resistances their fights call for. Every
@@ -4236,4 +4272,60 @@ uint32 DungeonTactics::GetBurnGateFor(uint32 summonEntry, float& belowPercent) c
     }
 
     return 0;
+}
+
+bool IsMinionKillHealer(uint32 creatureEntry)
+{
+    // Capture Soul (21054): creature_ai_events 1239702 fires on every kill whose victim passes
+    // condition 12397, CONDITION_IS_PLAYER with value 1 -- a player or anything a player owns.
+    // A totem has 15 to 1,342 health at level 60 and his Volley is 638 to 862 over a hundred yards,
+    // so the first Volley kills every totem the shamans have down, and each one is 70,000 of his
+    // 366,410 health back. Pets go a few Volleys later. The 2005 guides' "no pets, no grounding
+    // totem" is, on this server, no totems of any kind.
+    return creatureEntry == NPC_LORD_KAZZAK;
+}
+
+float GetMinionKillHealerRange()
+{
+    return KAZZAK_MINION_KILL_RANGE;
+}
+
+std::vector<uint32> const& GetMinionKillHealerEntries()
+{
+    static std::vector<uint32> const entries = { NPC_LORD_KAZZAK };
+    return entries;
+}
+
+bool IsUrgentDispelAura(uint32 spellId)
+{
+    // Twisted Reflection is worth more off its carrier than any heal is on anybody: on the tank
+    // it is 25,000 healing a swing, and every Volley it sits through on anyone else is 25,000 more.
+    // The ordinary dispel waits for nobody to be under the emergency line, and in a fight where a
+    // Volley takes the whole raid down 750 every five seconds somebody nearly always is.
+    return spellId == SPELL_TWISTED_REFLECTION;
+}
+
+bool IsNeverDispelAura(uint32 casterEntry, uint32 spellId)
+{
+    // Kazzak's Thunderclap is dispellable and comes from a world boss, so the rule that accepts
+    // every such debuff takes it -- on every melee, every seven to twelve seconds, for the whole
+    // fight. That is Garr's Magma Shackles again, the priests' mana spent on a slow, and a Dispel
+    // Magic cast at the tank may take it instead of a Twisted Reflection next to it.
+    return casterEntry == NPC_LORD_KAZZAK && spellId == SPELL_KAZZAK_THUNDERCLAP;
+}
+
+uint8 GetResistBuffSchool(uint32 creatureEntry)
+{
+    // Shadow Bolt Volley, Void Bolt and the Mark's explosion are shadow: about nine tenths of the
+    // damage the raid takes from him. Shadow Protection's sixty points are about fourteen percent
+    // off each of those at level 63, some 43,000 of healing over a minute's fight.
+    if (creatureEntry == NPC_LORD_KAZZAK)
+        return SPELL_SCHOOL_SHADOW;
+    return SPELL_SCHOOL_NORMAL;
+}
+
+std::vector<uint32> const& GetResistBuffEntries()
+{
+    static std::vector<uint32> const entries = { NPC_LORD_KAZZAK };
+    return entries;
 }

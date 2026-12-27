@@ -4148,10 +4148,17 @@ bool CombatBotBaseAI::IsWorthDispelling(Unit const* pTarget, SpellEntry const* p
         // slow, and none of those three kinds was here. Lucifron's Curse went out sixty nine times
         // over forty eight raid members in one kill with not one bot decurse against it, because
         // the curse was judged not worth a cast.
+        //
+        // Except what the tactics name as never worth it, which a boss also puts out: Kazzak's
+        // Thunderclap is a slow on every melee every ten seconds, dispel type magic.
         if (Unit const* pCaster = pTarget->GetMap() ? pTarget->GetMap()->GetUnit(pHolder->GetCasterGuid()) : nullptr)
             if (Creature const* pCreature = pCaster->ToCreature())
+            {
+                if (IsNeverDispelAura(pCreature->GetEntry(), pProto->Id))
+                    continue;
                 if (pCreature->IsWorldBoss() || pCreature->GetCreatureInfo()->rank == CREATURE_ELITE_WORLDBOSS)
                     return true;
+            }
 
         for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
         {
@@ -4224,6 +4231,67 @@ static uint32 DispelPriority(CombatBotRoles role)
     }
 }
 
+bool CombatBotBaseAI::CarriesUrgentDispel(Unit const* pTarget, SpellEntry const* pSpellEntry) const
+{
+    uint32 dispelMask = 0;
+    for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        if (pSpellEntry->Effect[i] == SPELL_EFFECT_DISPEL)
+            dispelMask |= Spells::GetDispellMask(DispelType(pSpellEntry->EffectMiscValue[i]));
+    if (!dispelMask)
+        return false;
+
+    for (auto const& aura : pTarget->GetSpellAuraHolderMap())
+    {
+        SpellAuraHolder const* pHolder = aura.second;
+        if (!pHolder || pHolder->IsPositive())
+            continue;
+        SpellEntry const* pProto = pHolder->GetSpellProto();
+        if (pProto && ((1 << pProto->Dispel) & dispelMask) && IsUrgentDispelAura(pProto->Id))
+            return true;
+    }
+    return false;
+}
+
+Creature* CombatBotBaseAI::FindMinionKillHealerNear() const
+{
+    uint32 const nowMs = WorldTimer::getMSTime();
+    if (m_minionKillHealerCheckMs && WorldTimer::getMSTimeDiff(m_minionKillHealerCheckMs, nowMs) < 1000)
+    {
+        if (m_minionKillHealerGuid.IsEmpty() || !me->IsInWorld())
+            return nullptr;
+        Creature* pCached = me->GetMap()->GetCreature(m_minionKillHealerGuid);
+        return (pCached && pCached->IsAlive() &&
+                me->IsWithinDist(pCached, GetMinionKillHealerRange())) ? pCached : nullptr;
+    }
+
+    m_minionKillHealerCheckMs = nowMs ? nowMs : 1;
+    m_minionKillHealerGuid.Clear();
+    if (!me->IsInWorld())
+        return nullptr;
+
+    for (uint32 entry : GetMinionKillHealerEntries())
+        if (Creature* pFound = me->FindNearestCreature(entry, GetMinionKillHealerRange(), true))
+        {
+            m_minionKillHealerGuid = pFound->GetObjectGuid();
+            return pFound;
+        }
+    return nullptr;
+}
+
+Creature* CombatBotBaseAI::FindResistBuffWantNear(uint8 school) const
+{
+    // Further than the minion range: the raid waits for the pull outside his aggro radius, and the
+    // buff goes on there, before anyone is in combat.
+    static constexpr float CB_RESIST_BUFF_WANT_RANGE = 150.0f;
+    if (!me->IsInWorld())
+        return nullptr;
+    for (uint32 entry : GetResistBuffEntries())
+        if (GetResistBuffSchool(entry) == school)
+            if (Creature* pFound = me->FindNearestCreature(entry, CB_RESIST_BUFF_WANT_RANGE, true))
+                return pFound;
+    return nullptr;
+}
+
 Player* CombatBotBaseAI::SelectDispelTarget(SpellEntry const* pSpellEntry) const
 {
     Group* pGroup = me->GetGroup();
@@ -4256,10 +4324,17 @@ Player* CombatBotBaseAI::SelectDispelTarget(SpellEntry const* pSpellEntry) const
                     me->IsWithinLOSInMap(pMember) &&
                     me->IsWithinDist(pMember, 30.0f))
                 {
+                    // A debuff that heals the boss for every second it stays goes first, and
+                    // past the repeat window below: Twisted Reflection lands every fifteen
+                    // seconds on whoever, and the same member twice inside eight is possible.
+                    bool const urgent = CarriesUrgentDispel(pMember, pSpellEntry);
+                    if (m_dispelUrgentOnly && !urgent)
+                        continue;
+
                     // Out of combat there is nothing better to do with the mana and it will be
                     // back before it is needed, so anything removable goes. In combat the debuff
                     // has to earn the cast.
-                    if (me->IsInCombat() && !IsWorthDispelling(pMember, pSpellEntry))
+                    if (!urgent && me->IsInCombat() && !IsWorthDispelling(pMember, pSpellEntry))
                         continue;
 
                     // One dispel per ally per window. Thirty of one capture's fifty two dispels
@@ -4267,14 +4342,14 @@ Player* CombatBotBaseAI::SelectDispelTarget(SpellEntry const* pSpellEntry) const
                     // keeping up - it is a healer being farmed by something that recasts faster
                     // than it can clear.
                     auto const last = m_lastDispel.find(pMember->GetObjectGuid());
-                    if (last != m_lastDispel.end() &&
+                    if (!urgent && last != m_lastDispel.end() &&
                         (now - last->second) < CB_DISPEL_REPEAT_SECONDS)
                         continue;
 
                     if (s_dispelClaims.count(pMember->GetObjectGuid()))
                         continue;
 
-                    uint32 const priority =
+                    uint32 const priority = urgent ? 0 :
                         (pUrgency && pMember->GetDistance(pUrgency, SizeFactor::None) < urgencyRadius)
                         ? 0 : DispelPriority(GetEffectiveRole(pMember)) + 1;
                     if (!pBest || priority < bestPriority)
@@ -4616,6 +4691,10 @@ Player* CombatBotBaseAI::SelectBlessingTarget(SpellEntry const*& pSelectedSpellE
 
 void CombatBotBaseAI::SummonPetIfNeeded()
 {
+    // Not next to a creature that every dead pet heals. UpdatePetCombat dismisses the one out.
+    if (FindMinionKillHealerNear())
+        return;
+
     // A cast that did not leave a living pet is still true a tick later. Call Pet in particular
     // plays its whistle in SpellGo and only then reports the failure, so the retry is the noise.
     static constexpr time_t CB_PET_SUMMON_RETRY_SEC = 5;
@@ -9785,6 +9864,23 @@ bool CombatBotBaseAI::PickUpStrandedTotems()
 
 bool CombatBotBaseAI::SummonShamanTotems(bool utilityOnly)
 {
+    // Nothing at all next to a creature that every dead totem heals, and the ones already down
+    // taken back: recalled by their shaman they are not his kills. Lord Kazzak's first Volley kills
+    // every totem within a hundred yards and is 70,000 healing for each.
+    if (Creature* pHealer = FindMinionKillHealerNear())
+    {
+        bool anyDown = false;
+        for (uint8 slot = 0; slot < MAX_TOTEM_SLOT; ++slot)
+            if (!me->GetTotemGuid(TotemSlot(slot)).IsEmpty())
+                anyDown = true;
+        if (anyDown)
+        {
+            me->UnsummonAllTotems();
+            NoteTactic("nototems", pHealer);
+        }
+        return false;
+    }
+
     // Nothing optional with the bar this low.
     //
     // A totem is a trickle of value to whoever is standing near it; a heal is somebody staying

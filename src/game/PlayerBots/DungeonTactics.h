@@ -676,6 +676,29 @@ std::vector<DungeonResistGearWant> const& GetResistGearWants();
 // The approach-anyway exemptions in the movement checks apply only to these.
 bool IsPassiveSupportCreature(Creature const* pCreature);
 
+// A creature that is healed by every unit a player owns that it kills -- a pet, a totem -- so that
+// near it shamans put no totems down and recall the ones they have, and hunters and warlocks
+// dismiss their pets and leave them dismissed. Lord Kazzak's Capture Soul is the case.
+bool IsMinionKillHealer(uint32 creatureEntry);
+// How far from such a creature a pet or totem is in reach of what kills it.
+float GetMinionKillHealerRange();
+// Every such creature, to be searched for by entry.
+std::vector<uint32> const& GetMinionKillHealerEntries();
+
+// A debuff a healer removes ahead of every heal, the emergency ones included, because each second
+// it stays is the boss healing. Kazzak's Twisted Reflection.
+bool IsUrgentDispelAura(uint32 spellId);
+// A dispellable debuff from this creature that is never worth a dispel in a fight, though the rule
+// that takes every dispellable debuff a world boss casts would otherwise take it.
+bool IsNeverDispelAura(uint32 casterEntry, uint32 spellId);
+
+// The school a priest's resistance buff is put on the group for before fighting this creature, or
+// SPELL_SCHOOL_NORMAL for none: the per-encounter field the "No Shadow Protection here" note in
+// PartyBotAI asks for, as a lookup.
+uint8 GetResistBuffSchool(uint32 creatureEntry);
+// Every creature with a resistance buff want, to be searched for by entry.
+std::vector<uint32> const& GetResistBuffEntries();
+
 // The armed traps around a point, as spheres a route must stay out of.
 //
 // Here rather than in the bot AI because three places plan routes and all three need it: the

@@ -859,6 +859,8 @@ public:
 
     bool CheckForDispelTargets();
     // Dispel Magic or Purge on a member a creature has charmed. See SelectDominatedMember.
+    // CheckForDispelTargets for the debuffs IsUrgentDispelAura names and nothing else.
+    bool DispelUrgentDebuff();
     bool FreeDominatedMember();
     void UpdateInCombatAI() final;
     void UpdateOutOfCombatAI() final;

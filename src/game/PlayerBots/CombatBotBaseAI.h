@@ -371,6 +371,14 @@ public:
     Player* SelectDominatedMember(SpellEntry const* pSpellEntry) const;
     static bool IsFreeablyDominatedPlayer(Unit const* pUnit);
     bool IsWorthDispelling(Unit const* pTarget, SpellEntry const* pSpellEntry) const;
+    // Whether this member carries a debuff IsUrgentDispelAura names that this dispel removes.
+    bool CarriesUrgentDispel(Unit const* pTarget, SpellEntry const* pSpellEntry) const;
+    // A creature within reach whose every kill of a pet or totem heals it (IsMinionKillHealer), or
+    // null. Answered from a one second cache: the search walks a hundred yards of grid.
+    Creature* FindMinionKillHealerNear() const;
+    // A creature close by whose fight wants a resistance buff of this school (GetResistBuffSchool),
+    // or null.
+    Creature* FindResistBuffWantNear(uint8 school) const;
     bool IsValidBuffTarget(Unit const* pTarget, SpellEntry const* pSpellEntry) const;
     bool IsValidHealTarget(Unit const* pTarget, float healthPercent = 100.0f) const;
     float GetMaxHealSpellRange() const;
@@ -1242,6 +1250,10 @@ public:
     // When each ally was last dispelled by this bot. Bounded by party size, and written from a
     // const selector, hence mutable.
     mutable std::map<ObjectGuid, time_t> m_lastDispel;
+    // Set around a CheckForDispelTargets call that is to consider only urgent debuffs.
+    bool m_dispelUrgentOnly = false;
+    mutable uint32 m_minionKillHealerCheckMs = 0;
+    mutable ObjectGuid m_minionKillHealerGuid;
     // Told to hold a spot and wait for the fight to arrive, rather than closing on it. Lives here
     // rather than with the rest of the party bot's pull state so that BeginChasing, which every
     // class rotation reaches for and which is defined on this class, can decline. A battleground bot

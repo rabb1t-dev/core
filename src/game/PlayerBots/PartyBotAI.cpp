@@ -1510,6 +1510,23 @@ void PartyBotAI::UpdatePetCombat()
 
     Pet* pPet = me->GetPet();
 
+    // No pet next to a creature that every dead pet heals, and none summoned until it is gone or
+    // out of reach: Lord Kazzak's Volley reaches a hundred yards and each pet it kills is 70,000.
+    // Dismissed the way the pet bar dismisses -- a hunter's kept for Call Pet, a demon let go --
+    // so that neither is his kill.
+    if (Creature* pHealer = FindMinionKillHealerNear())
+    {
+        if (pPet)
+        {
+            if (pPet->GetPetType() == HUNTER_PET)
+                me->RemovePet(PET_SAVE_AS_CURRENT);
+            else
+                pPet->Unsummon(PET_SAVE_NOT_IN_SLOT, me);
+            NoteTactic("nopet", pHealer);
+        }
+        return;
+    }
+
     // An instance with a creature for the voidwalker to hold wants that demon and no other; the
     // ordinary summon picks one at random.
     static uint32 const PB_SPELL_SUMMON_VOIDWALKER = 697;
@@ -20848,6 +20865,12 @@ void PartyBotAI::UpdateInCombatAI()
     // member short and an enemy extra, and the healer is usually the one it is hitting.
     PB_BAIL_IF(FreeDominatedMember(), "freecharm");
 
+    // A debuff that heals the boss for as long as it stays outranks every heal, the emergency ones
+    // included, which the healer's ordinary dispel below does not. Kazzak's Twisted Reflection is
+    // 25,000 a swing on the tank, and his Volley keeps somebody under the emergency line nearly
+    // all fight, so the dispel that waits for nobody to be there would rarely go out at all.
+    PB_BAIL_IF(m_role == ROLE_HEALER && DispelUrgentDebuff(), "dispelurgent");
+
     // Behind the interrupt, which is the better answer to the same cast, and ahead of everything
     // that would rather stand still. See TakeCoverFromCast.
     PB_BAIL_IF(TakeCoverFromCast(), "takecover");
@@ -20993,7 +21016,7 @@ bool PartyBotAI::CheckForDispelTargets()
             return tryDispel(m_spells.priest.pDispelMagic) ||
                    tryDispel(m_spells.priest.pAbolishDisease ? m_spells.priest.pAbolishDisease
                                                              : m_spells.priest.pCureDisease) ||
-                   tryDispelPet(m_spells.priest.pDispelMagic);
+                   (!m_dispelUrgentOnly && tryDispelPet(m_spells.priest.pDispelMagic));
         case CLASS_DRUID:
             return tryDispel(m_spells.druid.pAbolishPoison ? m_spells.druid.pAbolishPoison
                                                            : m_spells.druid.pCurePoison) ||
@@ -21003,6 +21026,14 @@ bool PartyBotAI::CheckForDispelTargets()
     }
 
     return false;
+}
+
+bool PartyBotAI::DispelUrgentDebuff()
+{
+    m_dispelUrgentOnly = true;
+    bool const cast = CheckForDispelTargets();
+    m_dispelUrgentOnly = false;
+    return cast;
 }
 
 bool PartyBotAI::FreeDominatedMember()
@@ -21361,7 +21392,7 @@ void PartyBotAI::UpdateInCombatAI_Shaman()
     // are up, which is Mana Spring back wherever anyone in reach still uses mana.
     uint32 partyManaUsers = 0;
     float const partyMana = m_spells.shaman.pManaTideTotem ? GetPartyManaPercent(&partyManaUsers) : 100.0f;
-    if (m_spells.shaman.pManaTideTotem &&
+    if (m_spells.shaman.pManaTideTotem && !FindMinionKillHealerNear() &&
        (me->GetPowerPercent(POWER_MANA) < PB_SHAMAN_MANA_TIDE_SELF ||
         (partyManaUsers >= 2 && partyMana < PB_SHAMAN_MANA_TIDE_PARTY)) &&
         CanTryToCastSpell(me, m_spells.shaman.pManaTideTotem))
@@ -22854,7 +22885,21 @@ void PartyBotAI::UpdateOutOfCombatAI_Priest()
         return;
     }
 
-    // No Shadow Protection here, deliberately.
+    // Shadow Protection for a fight the tactics name as shadow, and only there: Lord Kazzak's
+    // Volley, Void Bolt and Mark explosion are about nine tenths of what the raid takes from him.
+    // Laid while the raid waits for the pull, Prayer of Shadow Protection where the priest has it.
+    if (Creature* pShadowBoss = FindResistBuffWantNear(SPELL_SCHOOL_SHADOW))
+    {
+        if (TryCastPartyBuff(m_spells.priest.pShadowProtection, m_spells.priest.pPrayerofShadowProtection))
+        {
+            NoteTactic("shadowprot", pShadowBoss);
+            m_isBuffing = true;
+            me->ClearTarget();
+            return;
+        }
+    }
+
+    // Otherwise no Shadow Protection here, deliberately.
     //
     // It is a situational buff wearing a maintenance buff's clothes. Fortitude and Divine Spirit
     // raise stats that help in every fight, so a priest keeps them up as a matter of course.
