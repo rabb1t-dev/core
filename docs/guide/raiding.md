@@ -427,6 +427,47 @@ The Head of Onyxia drops as usual. With the house rule
 reward choice and Rallying Cry of the Dragonslayer. Hunter bots need the Mature Black Dragon Sinew,
 which only a hunter can loot.
 
+## World bosses
+
+### Lord Kazzak
+
+Kazzak stands in the Tainted Scar, the crater in the south-east of the Blasted Lands. He respawns 3 to 7
+days after a kill. He has 366,000 health and **enrages three minutes after the pull**: from then on
+his Shadow Bolt Volley comes every second and the raid dies, so the fight is a race. The full
+research is in [docs/encounters/lord-kazzak.md](../encounters/lord-kazzak.md).
+
+**Before the pull**
+
+- Bring the whole forty. Everyone in a hundred yards of him takes his Volley every four to six
+  seconds, about 750 shadow each.
+- He patrols a loop. Its south half runs within a few yards of elite demon camps (Dreadlords,
+  Felguards, Manahounds, Doomguard Commanders). Pull him where he stops for two minutes, about 35
+  yards south of the spot he spawns on (-12260, -2442). The nearest demon is more than a hundred
+  yards from there. Wait with the raid about 55 yards south-west of it, around (-12295, -2400)
+  (`.go xyz -12295 -2400`), which is out of his 20 yard aggro radius wherever he is on the loop.
+  That spot has not been walked yet: if it is uneven or in water, move along the same line.
+- Have everyone at full mana. `.raidguild status ready` says when they are.
+- Within 110 yards of him the bots stand down their pets and totems themselves: shamans recall
+  their totems and drop none, hunters and warlocks dismiss their pets. Every pet or totem he kills
+  heals him 70,000. **Do not bring a pet or a totem yourself.**
+- The priests put Shadow Protection on the raid while it waits there.
+
+**The pull.** Target him and type `.partybot pull Grav`, with your main tank's name, once he has
+stopped at the north end.
+
+**What the bots do**
+
+- Healers dispel **Twisted Reflection** before any heal. Each hit its carrier takes heals him
+  25,000, and on the tank that is every swing.
+- Mages and the druid decurse **Mark of Kazzak**. It drains a caster's mana and, once the mana is
+  gone, blows up for 4,000 on everyone within 15 yards.
+- Nobody dispels his Thunderclap. It is only a slow, and dispelling it is mana the healers need.
+- Everyone but the main tank stays behind him, out of his Cleave.
+
+**What to watch.** Anyone who dies heals him 70,000 too. If he is still above a third at two
+minutes, the enrage is close: pull the raid out of a hundred yards before 3:00 rather than lose
+everyone.
+
 ## Wipes and recovery
 
 ### Calling it
