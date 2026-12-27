@@ -6861,7 +6861,7 @@ SpellEntry const* PartyBotAI::PickRankForThreat(Unit const* pTarget, SpellEntry 
     // anything kills it. Gri'lek under Avatar has the same empty list and a cap instead.
     if (IsSplitKillAdd(pTarget->GetMapId(), pTarget->GetEntry()))
         return pSpellEntry;
-    if (IsPulsing(pTarget))
+    if (IsPulsing(pTarget) && !IsAssignedTankFor(pTarget))
         if (float const cap = GetPulseThreatCap(pTarget->GetMapId(), pTarget->GetEntry()))
             return const_cast<Unit*>(pTarget)->GetThreatManager().getThreat(me) < cap ? pSpellEntry : nullptr;
     // ZG Edge of Madness: end
