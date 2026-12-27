@@ -6834,7 +6834,7 @@ bool PartyBotAI::IsWaitingForTankAfterWipe(Unit const* pTarget) const
     // ZG Edge of Madness: begin
     // Under Avatar no tank can stand on Gri'lek, so there is nobody to wait for yet. The twelve
     // seconds below are for the pickup afterwards.
-    if (IsPulsing(pTarget))
+    if (IsPulsing(pTarget, me))
     {
         m_wipeHoldGuid = ObjectGuid();
         m_wipeHoldSinceMs = 0;
@@ -6957,7 +6957,7 @@ bool PartyBotAI::IsOverThreatCeiling(Unit const* pTarget) const
     // ZG Edge of Madness: begin
     if (IsSplitKillAdd(pTarget->GetMapId(), pTarget->GetEntry()))
         return false;
-    if (IsPulsing(pTarget))
+    if (IsPulsing(pTarget, me))
         if (float const cap = GetPulseThreatCap(pTarget->GetMapId(), pTarget->GetEntry()))
             return const_cast<Unit*>(pTarget)->GetThreatManager().getThreat(me) >= cap;
     // ZG Edge of Madness: end
@@ -7211,7 +7211,7 @@ SpellEntry const* PartyBotAI::PickRankForThreat(Unit const* pTarget, SpellEntry 
     // anything kills it. Gri'lek under Avatar has the same empty list and a cap instead.
     if (IsSplitKillAdd(pTarget->GetMapId(), pTarget->GetEntry()))
         return pSpellEntry;
-    if (IsPulsing(pTarget) && !IsAssignedTankFor(pTarget))
+    if (IsPulsing(pTarget, me) && !IsAssignedTankFor(pTarget))
         if (float const cap = GetPulseThreatCap(pTarget->GetMapId(), pTarget->GetEntry()))
             return const_cast<Unit*>(pTarget)->GetThreatManager().getThreat(me) < cap ? pSpellEntry : nullptr;
     // ZG Edge of Madness: end
@@ -29553,15 +29553,17 @@ void PartyBotAI::UpdateInCombatAI_Rogue()
         }
 
         // Feint sheds threat, and the one time a rogue needs that is when it is about to pull a mob
-        // off the tank. Cast on the rogue itself, gated on actually being over the threat ceiling
-        // so it is not wasted every global; the PickRankForThreat exemption keeps the ceiling from
+        // off the tank. Cast at the mob: its one effect is a negative threat entry on whatever it is
+        // aimed at (Spell::EffectThreat), and this used to aim it at the rogue, who has no threat
+        // list, so three and a half thousand Feints shed nothing. Gated on actually being over the
+        // threat ceiling so it is not wasted every global; the PickRankForThreat exemption keeps the ceiling from
         // refusing the very spell that answers it.
         if (m_spells.rogue.pFeint &&
            !me->HasAuraType(SPELL_AURA_MOD_STEALTH) &&
             IsOverThreatCeiling(pVictim) &&
-            CanTryToCastSpell(me, m_spells.rogue.pFeint))
+            CanTryToCastSpell(pVictim, m_spells.rogue.pFeint))
         {
-            if (DoCastSpell(me, m_spells.rogue.pFeint) == SPELL_CAST_OK)
+            if (DoCastSpell(pVictim, m_spells.rogue.pFeint) == SPELL_CAST_OK)
                 return;
         }
 
