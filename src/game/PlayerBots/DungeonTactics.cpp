@@ -970,7 +970,6 @@ void AddZGVenoxis(DungeonTactics& tactics)
     tactics.groundHazardSpellIds.push_back(SPELL_ZG_VENOXIS_POISON_CLOUD);
 }
 
-void AddZGMandokir(DungeonTactics& /*tactics*/) {}      // Bloodlord Mandokir and Ohgan
 
 // ZG Thekal: begin
 // High Priest Thekal, Zealot Lor'Khan, Zealot Zath. docs/encounters/zg-thekal.md.
@@ -1313,6 +1312,29 @@ void AddZGHakkar(DungeonTactics& tactics)
     tactics.creatures.push_back(hakkar);
 }
 // ZG Hakkar: end
+// Bloodlord Mandokir and Ohgan. docs/encounters/zg-mandokir.md has the reasoning; what is not in
+// this function is in the lookups further down that name these entries.
+enum MandokirData : uint32
+{
+    NPC_MANDOKIR                = 11382,
+    NPC_OHGAN                   = 14988,
+
+    SPELL_MANDOKIR_WHIRLWIND    = 13736,    // two second aura; 15589 hits eight yards as it ends
+    SPELL_MANDOKIR_GAZE         = 24314,    // two second cast, six second aura
+    SPELL_OHGAN_SUNDER          = 24317,    // -1,000 armour a stack, twenty seconds
+};
+// Five stacks is about fifty seconds on one tank and most of a warrior's armour gone.
+uint32 const OHGAN_SUNDER_SWAP_STACKS = 5;
+
+void AddZGMandokir(DungeonTactics& tactics)
+{
+    // Tremor for Intimidating Shout (19134), an eight second fear on everyone within eight yards of
+    // whoever he has just charged.
+    tactics.creatures.push_back(TotemTactic(NPC_MANDOKIR, 0, true));
+    // Ohgan is an off-tank's until Mandokir is dead: killing him first enrages Mandokir for ninety
+    // seconds (+50% damage, +65% attack speed).
+    tactics.ignoreEntries.push_back(NPC_OHGAN);
+}
 
 DungeonTactics ZulGurubTactics()
 {
@@ -4194,6 +4216,10 @@ DungeonAddHold GetAddHoldStyle(uint32 mapId, uint32 creatureEntry)
     if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_ZG_RAZZASHI_COBRA)
         return DT_ADD_HOLD_SPREAD;
     // ZG Venoxis: end
+    // ZG Mandokir: begin
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_OHGAN)
+        return DT_ADD_HOLD_AWAY;
+    // ZG Mandokir: end
     if (mapId != MAP_MOLTEN_CORE)
         return DT_ADD_HOLD_NONE;
     // Ragnaros's Sons of Flame too: each one opens on a random raid member and burns 150 mana every
@@ -4254,6 +4280,10 @@ uint32 GetAddHoldBoss(uint32 mapId, uint32 creatureEntry)
         return NPC_GOLEMAGG;
     if (mapId == MAP_MOLTEN_CORE && (creatureEntry == NPC_FLAMEWAKER_HEALER || creatureEntry == NPC_FLAMEWAKER_ELITE))
         return NPC_MAJORDOMO_EXECUTUS;
+    // ZG Mandokir: begin
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_OHGAN)
+        return NPC_MANDOKIR;
+    // ZG Mandokir: end
     return 0;
 }
 
@@ -4299,6 +4329,17 @@ bool GetAddHoldAwayBand(uint32 mapId, uint32 creatureEntry, float& clear, float&
     // Twenty to twenty eight from Majordomo, his adds piled within about thirteen of his centre,
     // so a Blast Wave reaches its own holder and not the pile. The room is walkable at
     // twenty six in every direction (.harness path, 2026-12-22).
+    // ZG Mandokir: begin
+    // Ohgan, held outside Mandokir's Whirlwind (eight yards) and inside the casters: Mandokir
+    // charges the farthest player from eight to forty yards off, and that must not be the tank
+    // Ohgan is on.
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_OHGAN)
+    {
+        clear = 14.0f;
+        keepWithin = 22.0f;
+        return true;
+    }
+    // ZG Mandokir: end
     // Majordomo's Elites used to be held in a band twenty to twenty eight yards off him; they now
     // have fixed spots (GetAddHoldSpot), because he moves and the band went with him.
     return false;
@@ -4438,16 +4479,17 @@ std::vector<DungeonPulseAura> const& GetBossPulseAuras(uint32 mapId)
         { SPELL_GEDDON_INFERNO,    20.0f },
         { SPELL_GEDDON_ARMAGEDDON, 20.0f },
     };
-    // ZG Edge of Madness: begin
-    // Gri'lek's Avatar hurts nobody by itself, but he does 17,000 a swing under it. He walks at two
-    // yards a second, so whoever he is after steps out of the circle again each time he closes.
+    // Zul'Gurub, one row per boss. Every ZG pulse aura belongs in this one table.
     static std::vector<DungeonPulseAura> const zulGurub =
     {
-        { SPELL_GRILEK_AVATAR, GRILEK_AVATAR_RADIUS, true },
+        // Gri'lek's Avatar hurts nobody by itself, but he does 17,000 a swing under it. He walks at
+        // two yards a second, so whoever he is after steps out of the circle again each time he closes.
+        { SPELL_GRILEK_AVATAR, GRILEK_AVATAR_RADIUS, /* noLinger */ true, /* singleHit */ false },
+        // Mandokir's Whirlwind: one hit as it ends, which his victim stays and takes.
+        { SPELL_MANDOKIR_WHIRLWIND, 8.0f, /* noLinger */ false, /* singleHit */ true },
     };
     if (mapId == MAP_ZUL_GURUB)
         return zulGurub;
-    // ZG Edge of Madness: end
     static std::vector<DungeonPulseAura> const none;
     return mapId == MAP_MOLTEN_CORE ? moltenCore : none;
 }
@@ -4494,27 +4536,14 @@ std::vector<DungeonBossRing> const& GetBossRings(uint32 mapId)
         // twelve yards higher. Heights and water read from the server's map files.
         { NPC_GAHZRANKA, GAHZRANKA_SLAM_RADIUS, 0.0f, 0.0f, true, 14.0f, 11.0f, -11689.0f, -1777.0f,
           -11696.0f, -1782.0f, 12.6f, 0.61f },
-    };
-    if (mapId == MAP_ZUL_GURUB)
-        return zulGurub;
-    // ZG Mar'li: begin
-    static std::vector<DungeonBossRing> const zulGurub =
-    {
+        // Poison Bolt Volley, in both her forms. See MARLI_RING_RADIUS.
         { NPC_MARLI, MARLI_RING_RADIUS },
+        // Until half health: the snake casts neither Holy Nova nor Holy Wrath, and he is moved every
+        // few seconds then, so a ring round him would only keep the casters walking.
+        { NPC_ZG_VENOXIS, ZG_VENOXIS_RING, 0.0f, 50.0f },
     };
     if (mapId == MAP_ZUL_GURUB)
         return zulGurub;
-    // ZG Mar'li: end
-    // ZG Venoxis: begin
-    // Until half health: the snake casts neither Holy Nova nor Holy Wrath, and he is moved every
-    // few seconds then, so a ring round him would only keep the casters walking.
-    static std::vector<DungeonBossRing> const zulGurub =
-    {
-        { NPC_ZG_VENOXIS, ZG_VENOXIS_RING, 50.0f },
-    };
-    if (mapId == MAP_ZUL_GURUB)
-        return zulGurub;
-    // ZG Venoxis: end
     static std::vector<DungeonBossRing> const none;
     if (mapId == MAP_KALIMDOR)
         return kalimdor;
@@ -5199,6 +5228,31 @@ uint32 DungeonTactics::GetBurnGateFor(uint32 summonEntry, float& belowPercent) c
 
     return 0;
 }
+
+// ZG Mandokir: begin
+DungeonWatchSpell const* GetWatchSpell(uint32 mapId)
+{
+    // boss_mandokir.cpp compares the watched player's threat on him with what it was as the aura
+    // landed, and kills on any rise or on a step of more than two yards. Damage over time, heals
+    // over time and Bloodrage all raise it with nobody pressing anything.
+    static DungeonWatchSpell const mandokir = { NPC_MANDOKIR, SPELL_MANDOKIR_GAZE };
+    return mapId == MAP_ZUL_GURUB ? &mandokir : nullptr;
+}
+
+bool IsKilledAfterBoss(uint32 mapId, uint32 creatureEntry)
+{
+    return mapId == MAP_ZUL_GURUB && creatureEntry == NPC_OHGAN;
+}
+
+bool GetHolderSwapAura(uint32 mapId, uint32 creatureEntry, uint32& spellId, uint32& stacks)
+{
+    if (mapId != MAP_ZUL_GURUB || creatureEntry != NPC_OHGAN)
+        return false;
+    spellId = SPELL_OHGAN_SUNDER;
+    stacks = OHGAN_SUNDER_SWAP_STACKS;
+    return true;
+}
+// ZG Mandokir: end
 
 bool IsMinionKillHealer(uint32 creatureEntry)
 {

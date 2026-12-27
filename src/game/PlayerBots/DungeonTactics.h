@@ -652,8 +652,13 @@ struct DungeonPulseAura
     float radius;
     // ZG Edge of Madness: begin
     // The danger ends with the aura, so nobody waits out the linger that Geddon's last pulse needs.
-    bool noLinger;
+    bool noLinger = false;
     // ZG Edge of Madness: end
+    // ZG Mandokir: begin
+    // One hit as the aura ends rather than a tick for as long as it lasts: whoever the boss is
+    // attacking stays and takes it, and nobody waits outside once the aura is gone.
+    bool singleHit = false;
+    // ZG Mandokir: end
 };
 std::vector<DungeonPulseAura> const& GetBossPulseAuras(uint32 mapId);
 // ZG trash: begin
@@ -820,6 +825,23 @@ bool IsMinionKillHealer(uint32 creatureEntry);
 float GetMinionKillHealerRange();
 // Every such creature, to be searched for by entry.
 std::vector<uint32> const& GetMinionKillHealerEntries();
+
+// ZG Mandokir: begin
+// A spell that kills the player it names for doing anything at all before its aura ends: that bot
+// stops, and nobody leaves a damage over time spell on the boss, whose ticks count as doing
+// something. Bloodlord Mandokir's Threatening Gaze. Null on a map with none.
+struct DungeonWatchSpell
+{
+    uint32 creatureEntry;
+    uint32 spellId;
+};
+DungeonWatchSpell const* GetWatchSpell(uint32 mapId);
+// An AWAY add the group leaves alone while its boss lives and kills afterwards (Ohgan).
+bool IsKilledAfterBoss(uint32 mapId, uint32 creatureEntry);
+// The stacking debuff an add puts on its holder, and the stacks at which a rested tank takes the
+// add over (Ohgan's Sunder Armor). False for none.
+bool GetHolderSwapAura(uint32 mapId, uint32 creatureEntry, uint32& spellId, uint32& stacks);
+// ZG Mandokir: end
 
 // A debuff a healer removes ahead of every heal, the emergency ones included, because each second
 // it stays is the boss healing. Kazzak's Twisted Reflection.
