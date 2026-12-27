@@ -4252,6 +4252,35 @@ bool CombatBotBaseAI::CarriesUrgentDispel(Unit const* pTarget, SpellEntry const*
     return false;
 }
 
+// ZG Hakkar: begin
+static constexpr uint32 CB_MAP_ZUL_GURUB = 309;
+static constexpr uint32 CB_NPC_HAKKAR = 14834;
+static constexpr uint32 CB_SPELL_POISONOUS_BLOOD = 24321;
+
+Creature* CombatBotBaseAI::FindFightingHakkar() const
+{
+    if (!me->IsInWorld() || me->GetMapId() != CB_MAP_ZUL_GURUB)
+        return nullptr;
+
+    uint32 const nowMs = WorldTimer::getMSTime();
+    if (m_hakkarCheckMs && WorldTimer::getMSTimeDiff(m_hakkarCheckMs, nowMs) < 500)
+    {
+        if (m_hakkarGuid.IsEmpty())
+            return nullptr;
+        Creature* pCached = me->GetMap()->GetCreature(m_hakkarGuid);
+        return (pCached && pCached->IsAlive() && pCached->IsInCombat()) ? pCached : nullptr;
+    }
+
+    m_hakkarCheckMs = nowMs ? nowMs : 1;
+    m_hakkarGuid.Clear();
+    Creature* pBoss = me->FindNearestCreature(CB_NPC_HAKKAR, 150.0f, true);
+    if (!pBoss || !pBoss->IsInCombat())
+        return nullptr;
+    m_hakkarGuid = pBoss->GetObjectGuid();
+    return pBoss;
+}
+// ZG Hakkar: end
+
 Creature* CombatBotBaseAI::FindMinionKillHealerNear() const
 {
     uint32 const nowMs = WorldTimer::getMSTime();
@@ -4330,6 +4359,24 @@ Player* CombatBotBaseAI::SelectDispelTarget(SpellEntry const* pSpellEntry) const
                     bool const urgent = CarriesUrgentDispel(pMember, pSpellEntry);
                     if (m_dispelUrgentOnly && !urgent)
                         continue;
+
+                    // ZG Hakkar: begin
+                    // Poisonous Blood is what turns Blood Siphon round: eight seconds of 200 damage
+                    // to Hakkar from whoever carries it, of 1,000 healing to him from whoever does
+                    // not. No poison cure takes its target from a carrier, whatever else is on it,
+                    // because the cure picks which poison it removes.
+                    if (pMember->HasAura(CB_SPELL_POISONOUS_BLOOD) && FindFightingHakkar())
+                    {
+                        bool curesPoison = false;
+                        for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                            if (pSpellEntry->Effect[i] == SPELL_EFFECT_DISPEL &&
+                               (Spells::GetDispellMask(DispelType(pSpellEntry->EffectMiscValue[i])) &
+                                (1 << DISPEL_POISON)))
+                                curesPoison = true;
+                        if (curesPoison)
+                            continue;
+                    }
+                    // ZG Hakkar: end
 
                     // Out of combat there is nothing better to do with the mana and it will be
                     // back before it is needed, so anything removable goes. In combat the debuff
@@ -4691,6 +4738,12 @@ Player* CombatBotBaseAI::SelectBlessingTarget(SpellEntry const*& pSelectedSpellE
 
 void CombatBotBaseAI::SummonPetIfNeeded()
 {
+    // ZG Hakkar: begin
+    // UpdatePetCombat dismisses the pet for the fight.
+    if (FindFightingHakkar())
+        return;
+    // ZG Hakkar: end
+
     // Not next to a creature that every dead pet heals. UpdatePetCombat dismisses the one out.
     if (FindMinionKillHealerNear())
         return;
@@ -8954,6 +9007,18 @@ CombatBotBaseAI::TotemAudience CombatBotBaseAI::SurveyTotemAudience() const
             diseased |= pProto->Dispel == DISPEL_DISEASE;
             slept |= pProto->Mechanic == MECHANIC_SLEEP;
         }
+
+        // ZG Hakkar: begin
+        // The poison is wanted there, and a Tremor Totem skips a charmed tank as an enemy, so
+        // neither is a reason to swap a totem in.
+        if (FindFightingHakkar())
+        {
+            poisoned = false;
+            if (pMember->HasAuraType(SPELL_AURA_MOD_CHARM) && !pMember->HasAuraType(SPELL_AURA_MOD_FEAR) &&
+                audience.tremorable > 0)
+                audience.tremorable--;
+        }
+        // ZG Hakkar: end
 
         audience.poisoned += poisoned ? 1 : 0;
         audience.diseased += diseased ? 1 : 0;

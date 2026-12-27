@@ -1120,6 +1120,63 @@ static std::unordered_map<uint64, uint32> g_recentGroupInterrupts;
 static std::recursive_mutex s_sharedStateLock;
 typedef std::lock_guard<std::recursive_mutex> SharedStateGuard;
 
+// ZG Hakkar: begin
+// See UpdateHakkarPlan.
+static constexpr uint32 PB_NPC_HAKKAR = 14834;
+static constexpr uint32 PB_NPC_SON_OF_HAKKAR = 11357;
+static constexpr uint32 PB_SPELL_BLOOD_SIPHON = 24324;
+static constexpr uint32 PB_SPELL_POISONOUS_BLOOD = 24321;
+static constexpr uint32 PB_SPELL_CORRUPTED_BLOOD = 24328;
+static constexpr uint32 PB_HAKKAR_SIPHON_PERIOD_MS = 90000;
+// The fetch: up to 130 yards each way at a run, so it starts a minute ahead.
+static constexpr int32 PB_HAKKAR_PULL_FROM_MS = 62000;
+static constexpr int32 PB_HAKKAR_PULL_UNTIL_MS = 18000;
+static constexpr uint32 PB_HAKKAR_PULL_TIMEOUT_MS = 45000;
+// The gather: after a fresh Corrupted Blood from half a minute out, and without one in the last
+// fourteen seconds, which is four of walking, four of killing and a margin.
+static constexpr int32 PB_HAKKAR_GATHER_FROM_MS = 30000;
+static constexpr int32 PB_HAKKAR_GATHER_FORCED_MS = 14000;
+static constexpr uint32 PB_HAKKAR_GATHER_MAX_MS = 6000;
+// The cloud lasts three seconds.
+static constexpr uint32 PB_HAKKAR_CLOUD_STAY_MS = 3500;
+// Inside the cloud's eight yards with a little to spare; everybody aims well inside that.
+static constexpr float PB_HAKKAR_IN_CLOUD = 7.0f;
+static constexpr float PB_HAKKAR_CLOSE_ENOUGH = 5.5f;
+// The Sons that respawn every minute patrol the ledges at z 33 to 41. The floor below them is at 21
+// and has a pack in every corner.
+static constexpr float PB_HAKKAR_LEDGE_MIN_Z = 30.0f;
+static constexpr float PB_HAKKAR_LEDGE_MAX_Z = 46.0f;
+
+struct HakkarPlan
+{
+    ObjectGuid boss;
+    uint32 lastThinkMs = 0;
+    uint32 nextSiphonMs = 0;
+    uint32 lastBloodMs = 0;
+    uint32 lastScanMs = 0;
+    bool siphoning = false;
+
+    ObjectGuid son;
+    ObjectGuid puller;
+    uint32 pullMs = 0;
+    bool pullStarted = false;
+    bool gather = false;
+    bool kill = false;
+    uint32 gatherMs = 0;
+    uint32 cloudMs = 0;
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+
+    void ClearSon()
+    {
+        son.Clear();
+        puller.Clear();
+        pullMs = gatherMs = cloudMs = 0;
+        pullStarted = gather = kill = false;
+    }
+};
+static std::unordered_map<uint32 /*groupId*/, HakkarPlan> s_hakkarPlans;
+// ZG Hakkar: end
+
 static bool WasRecentlyInterrupted(ObjectGuid guid)
 {
     SharedStateGuard guard(s_sharedStateLock);
@@ -1521,6 +1578,23 @@ void PartyBotAI::UpdatePetCombat()
         return;
 
     Pet* pPet = me->GetPet();
+
+    // ZG Hakkar: begin
+    // Blood Siphon takes a pet for a target like anybody else, and one without the poison heals him
+    // 8,000. Nothing keeps a pet in the cloud, so there is no pet: dismissed as below.
+    if (Creature* pHakkar = FindFightingHakkar())
+    {
+        if (pPet)
+        {
+            if (pPet->GetPetType() == HUNTER_PET)
+                me->RemovePet(PET_SAVE_AS_CURRENT);
+            else
+                pPet->Unsummon(PET_SAVE_NOT_IN_SLOT, me);
+            NoteTactic("nopet", pHakkar);
+        }
+        return;
+    }
+    // ZG Hakkar: end
 
     // No pet next to a creature that every dead pet heals, and none summoned until it is gone or
     // out of reach: Lord Kazzak's Volley reaches a hundred yards and each pet it kills is 70,000.
@@ -5655,7 +5729,16 @@ bool PartyBotAI::UpdatePullSequence()
             // whoever is meant to hold it, and stopping short at the commander's old spot drops it
             // wherever they happened to be standing at the time. Re-aimed as we walk, so a tank
             // that has shifted in the meantime is still where we end up.
-            if (Player const* pTank = GetGroupTank())
+            Player const* pTank = GetGroupTank();
+            // ZG Hakkar: begin
+            // To whoever has Hakkar: the first tank in the group may be the one he has charmed.
+            if (Creature const* pHakkar = FindFightingHakkar())
+                if (Unit const* pOnHim = pHakkar->GetVictim())
+                    if (Player const* pHolder = pOnHim->ToPlayer())
+                        if (pHolder != me)
+                            pTank = pHolder;
+            // ZG Hakkar: end
+            if (pTank)
             {
                 if (pTank->GetDistance2d(m_holdX, m_holdY) > PB_PULL_ANCHOR_TOLERANCE)
                 {
@@ -6453,6 +6536,13 @@ bool PartyBotAI::IsAssignedTankFor(Unit const* pTarget) const
     if (m_role != ROLE_TANK || !pTarget)
         return false;
 
+    // ZG Hakkar: begin
+    // Every tank on him builds all the threat it can: he cannot be taunted, and the next one on his
+    // list has him the moment Cause Insanity takes the first.
+    if (pTarget->GetEntry() == PB_NPC_HAKKAR)
+        return true;
+    // ZG Hakkar: end
+
     Player* pMain = GetGroupMainTank();
     if (!pMain || pMain == me)
         return true;
@@ -6657,6 +6747,12 @@ bool PartyBotAI::IsOverThreatCeiling(Unit const* pTarget) const
     if (OnyxiaRangedIgnoresThreat(pTarget))
         return false;
 
+    // ZG Hakkar: begin
+    // The Son dies in a few seconds with everybody on top of it. Whose threat it is does not matter.
+    if (IsHakkarSonToKill(pTarget))
+        return false;
+    // ZG Hakkar: end
+
     // Leave the opening to whoever is tanking it. The ratio below cannot govern the first
     // seconds of a fight, because it is a share of the tank's threat and the tank has almost
     // none yet, so a single nuke steps over any ceiling drawn from it; and casting into a mob
@@ -6733,6 +6829,13 @@ float PartyBotAI::GetThreatPullRatio(Unit const* pTarget) const
         }
     }
 
+    // ZG Hakkar: begin
+    // Level with the reference and no further, whatever the range: when his tank is charmed he takes
+    // the top of the list, and the ten or thirty percent to flip do not apply to a lost victim.
+    if (pTarget && pTarget->GetEntry() == PB_NPC_HAKKAR)
+        return 1.0f;
+    // ZG Hakkar: end
+
     return pTarget->CanReachWithMeleeAutoAttack(me)
         ? PB_THREAT_PULL_RATIO_MELEE
         : PB_THREAT_PULL_RATIO_RANGED;
@@ -6752,6 +6855,12 @@ float PartyBotAI::GetThreatPullRatio(Unit const* pTarget) const
 // player they were supposed to be staying under, for eight consecutive seconds.
 Player* PartyBotAI::GetThreatReferencePlayer(Unit const* pTarget) const
 {
+    // ZG Hakkar: begin
+    if (pTarget->GetEntry() == PB_NPC_HAKKAR)
+        if (Player* pNext = GetHakkarThreatReference(pTarget))
+            return pNext;
+    // ZG Hakkar: end
+
     ThreatManager& threat = const_cast<Unit*>(pTarget)->GetThreatManager();
 
     // A held add is measured against its holder. The main tank is on every add's list from a
@@ -9880,6 +9989,12 @@ bool PartyBotAI::IsKeptFromAreaDamage(Unit const* pEnemy) const
     if (!pCreature->IsInCombat() && pCreature->GetCreatureType() != CREATURE_TYPE_CRITTER &&
         pCreature->GetReactionTo(me) == REP_NEUTRAL && me->GetReactionTo(pCreature) == REP_NEUTRAL)
         return true;
+
+    // ZG Hakkar: begin
+    // The held Son stays at full health until the raid is standing round it.
+    if (pCreature->GetEntry() == PB_NPC_SON_OF_HAKKAR && !m_hakkarKill && FindFightingHakkar())
+        return true;
+    // ZG Hakkar: end
 
     bool const kept = m_tactics && m_tactics->IsKeptFromAreaDamage(pCreature->GetEntry());
     if (kept)
@@ -13941,6 +14056,12 @@ bool PartyBotAI::StepOutOfGroundHazard()
     if (!m_tactics || m_tactics->groundHazardSpellIds.empty())
         return false;
 
+    // ZG Hakkar: begin
+    // The only thing on the floor in his fight is the cloud everybody is meant to stand in.
+    if (FindFightingHakkar())
+        return false;
+    // ZG Hakkar: end
+
     uint32 const now = WorldTimer::getMSTime();
 
     if (m_groundHazardSince &&
@@ -14562,6 +14683,427 @@ bool PartyBotAI::UpdateRingStage()
         TagMove(__func__)->MovePoint(0, m_ringStageX, m_ringStageY, m_ringStageZ, MOVE_PATHFINDING | MOVE_RUN_MODE);
     return true;
 }
+
+// ZG Hakkar: begin
+// Hakkar's fight turns on Blood Siphon (24324), every ninety seconds: for eight seconds everybody
+// carrying Poisonous Blood (24321) damages him for 200 a second and everybody else heals him for
+// 1,000 a second. The only source of the poison is a Son of Hakkar's corpse, a cloud eight yards
+// wide that lasts three seconds (24320), so the raid has to be standing round the Son when it dies.
+//
+// So each cycle: a spare tank fetches one Son off the ledges below the platform, brings it to the
+// tank who has Hakkar and holds it there at full health; the raid stays spread for Corrupted Blood;
+// and just after a Corrupted Blood has landed, late enough for the ninety second poison to cover the
+// siphon, everybody walks in, kills the Son together, stands in the cloud and spreads again.
+// Which Son, and who fetches it. A Son already fighting on the platform is taken as it is.
+bool PartyBotAI::PickHakkarSon(Creature* pBoss, ObjectGuid& son, ObjectGuid& puller, bool& engaged) const
+{
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return false;
+
+    std::list<Creature*> sons;
+    pBoss->GetCreatureListWithEntryInGrid(sons, PB_NPC_SON_OF_HAKKAR, 120.0f);
+    for (Creature* pSon : sons)
+    {
+        if (!pSon->IsAlive() || !pSon->IsInCombat() || !pSon->IsWithinDist(pBoss, 35.0f) ||
+            fabs(pSon->GetPositionZ() - pBoss->GetPositionZ()) > 6.0f)
+            continue;
+        son = pSon->GetObjectGuid();
+        puller = pSon->GetVictim() ? pSon->GetVictim()->GetObjectGuid() : ObjectGuid();
+        engaged = true;
+        return true;
+    }
+
+    // The spare tank: not the main tank, not the one holding Hakkar, and the one with the least
+    // threat on him. Hakkar cannot be taunted, and a tank high on his list who runs down the stairs
+    // takes him along, below the height at which the script resets him. With only two tanks both are
+    // needed up here for Cause Insanity, so somebody in mail or plate goes instead.
+    Unit const* pHolder = pBoss->GetVictim();
+    Player const* pMainTank = GetGroupMainTank();
+    ThreatManager& threat = pBoss->GetThreatManager();
+    Player* pSpareTank = nullptr;
+    Player* pHunter = nullptr;
+    Player* pWarrior = nullptr;
+    uint32 tanks = 0;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || !pMember->IsAlive() || !pMember->IsInMap(me) || !pMember->IsWithinDist(pBoss, 60.0f))
+            continue;
+        CombatBotRoles const role = GetEffectiveRole(pMember);
+        if (role == ROLE_TANK)
+            ++tanks;
+        if (pMember == pHolder || pMember == pMainTank || pMember->IsCharmed() || !pMember->AI() ||
+            !dynamic_cast<PartyBotAI const*>(pMember->AI()))
+            continue;
+        if (role == ROLE_TANK)
+        {
+            if (!pSpareTank || threat.getThreat(pMember) < threat.getThreat(pSpareTank))
+                pSpareTank = pMember;
+        }
+        else if (pMember->GetClass() == CLASS_HUNTER && !pHunter)
+            pHunter = pMember;
+        else if (pMember->GetClass() == CLASS_WARRIOR && !pWarrior)
+            pWarrior = pMember;
+    }
+    Player* pPuller = (pSpareTank && tanks >= 3) ? pSpareTank : pHunter ? pHunter : pWarrior ? pWarrior : pSpareTank;
+    if (!pPuller)
+        return false;
+
+    Creature* pBest = nullptr;
+    for (Creature* pSon : sons)
+    {
+        if (!pSon->IsAlive() || pSon->IsInCombat() || pSon->GetPositionZ() < PB_HAKKAR_LEDGE_MIN_Z ||
+            pSon->GetPositionZ() > PB_HAKKAR_LEDGE_MAX_Z)
+            continue;
+        if (pBest && pPuller->GetDistance(pSon) >= pPuller->GetDistance(pBest))
+            continue;
+
+        // Not out of a pack: the ledge's own Soulflayer and its two Sons, where the raid left them.
+        bool alone = true;
+        std::list<Unit*> around;
+        me->GetEnemyListInRadiusAround(pSon, 20.0f, around);
+        for (Unit* pUnit : around)
+        {
+            if (!pUnit || pUnit == pSon || !pUnit->IsCreature() || !pUnit->IsAlive() || pUnit->IsInCombat() ||
+                pUnit->ToCreature()->GetCreatureType() == CREATURE_TYPE_CRITTER ||
+                fabs(pUnit->GetPositionZ() - pSon->GetPositionZ()) > 8.0f)
+                continue;
+            alone = false;
+            break;
+        }
+        if (alone)
+            pBest = pSon;
+    }
+    if (!pBest)
+        return false;
+
+    son = pBest->GetObjectGuid();
+    puller = pPuller->GetObjectGuid();
+    engaged = false;
+    return true;
+}
+
+// Every bot runs this at the top of its tick, stunned by the siphon or not; whichever gets there
+// first in a fifth of a second moves the shared plan on, and every one of them takes its copy.
+void PartyBotAI::UpdateHakkarPlan()
+{
+    Creature* pBoss = FindFightingHakkar();
+    Group* pGroup = me->GetGroup();
+    if (!pBoss || !pGroup)
+    {
+        m_hakkarSon.Clear();
+        m_hakkarGather = m_hakkarKill = m_hakkarWalking = false;
+        return;
+    }
+
+    SharedStateGuard guard(s_sharedStateLock);
+    HakkarPlan& plan = s_hakkarPlans[pGroup->GetId()];
+    uint32 const now = WorldTimer::getMSTime();
+
+    // Twenty seconds without a single bot looking is a wipe and a new pull, not a siphon.
+    if (plan.boss != pBoss->GetObjectGuid() || WorldTimer::getMSTimeDiff(plan.lastThinkMs, now) > 20000)
+    {
+        plan = HakkarPlan();
+        plan.boss = pBoss->GetObjectGuid();
+        plan.nextSiphonMs = now + PB_HAKKAR_SIPHON_PERIOD_MS;
+        if (IsCombatLogged())
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] hakkar step=engaged bot='%s' siphonin=90",
+                     me->GetName());
+    }
+
+    if (WorldTimer::getMSTimeDiff(plan.lastThinkMs, now) >= 200)
+    {
+        plan.lastThinkMs = now;
+
+        Unit* pHolder = pBoss->GetVictim();
+        Creature* pSon = plan.son.IsEmpty() ? nullptr : me->GetMap()->GetCreature(plan.son);
+        bool const sonUp = pSon && pSon->IsAlive();
+        if (sonUp)
+            pSon->GetPosition(plan.x, plan.y, plan.z);
+
+        uint32 living = 0, poisoned = 0, inCloud = 0;
+        bool charmed = false;
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player* pMember = itr->getSource();
+            if (!pMember || !pMember->IsAlive() || !pMember->IsInMap(me) || !pMember->IsWithinDist(pBoss, 100.0f))
+                continue;
+            if (pMember->IsCharmed())
+            {
+                charmed = true;
+                continue;
+            }
+            ++living;
+            if (pMember->HasAura(PB_SPELL_POISONOUS_BLOOD))
+                ++poisoned;
+            if (sonUp && std::hypot(pMember->GetPositionX() - plan.x, pMember->GetPositionY() - plan.y) <= PB_HAKKAR_IN_CLOUD)
+                ++inCloud;
+            if (SpellAuraHolder* pBlood = pMember->GetSpellAuraHolder(PB_SPELL_CORRUPTED_BLOOD))
+                if (pBlood->GetAuraDuration() >= 8500)
+                    plan.lastBloodMs = now;
+        }
+
+        auto const log = [&](char const* step, int32 siphonIn)
+        {
+            if (IsCombatLogged())
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                         "[BotCombat] hakkar step=%s bot='%s' siphonin=%d living=%u poisoned=%u incloud=%u "
+                         "charmed=%u sonhp=%.0f bosshp=%.0f puller=%u",
+                         step, me->GetName(), siphonIn / 1000, living, poisoned, inCloud, charmed ? 1 : 0,
+                         sonUp ? pSon->GetHealthPercent() : 0.0f, pBoss->GetHealthPercent(),
+                         plan.puller.GetCounter());
+        };
+
+        if (pBoss->HasAura(PB_SPELL_BLOOD_SIPHON))
+        {
+            if (!plan.siphoning)
+            {
+                log("siphon", 0);
+                plan.siphoning = true;
+                plan.nextSiphonMs = now + PB_HAKKAR_SIPHON_PERIOD_MS;
+                plan.ClearSon();
+            }
+        }
+        else
+        {
+            plan.siphoning = false;
+            int32 until = int32(plan.nextSiphonMs - now);
+            // One nobody saw. Twelve seconds of grace, since his own timer may stand still while
+            // he is stunned by the one before.
+            if (until < -12000)
+            {
+                plan.nextSiphonMs += PB_HAKKAR_SIPHON_PERIOD_MS;
+                until += int32(PB_HAKKAR_SIPHON_PERIOD_MS);
+            }
+
+            if (plan.kill && !sonUp)
+            {
+                if (!plan.cloudMs)
+                {
+                    plan.cloudMs = now ? now : 1;
+                    log("cloud", until);
+                }
+                else if (WorldTimer::getMSTimeDiff(plan.cloudMs, now) >= PB_HAKKAR_CLOUD_STAY_MS)
+                {
+                    log("spread", until);
+                    plan.ClearSon();
+                }
+            }
+            else if (!plan.son.IsEmpty() && !sonUp)
+            {
+                log("sonlost", until);
+                plan.ClearSon();
+            }
+            else if (!sonUp)
+            {
+                if (until <= PB_HAKKAR_PULL_FROM_MS && until >= PB_HAKKAR_PULL_UNTIL_MS &&
+                    poisoned * 4 < living * 3 &&
+                   (!plan.lastScanMs || WorldTimer::getMSTimeDiff(plan.lastScanMs, now) >= 2000))
+                {
+                    plan.lastScanMs = now ? now : 1;
+                    bool engaged = false;
+                    if (PickHakkarSon(pBoss, plan.son, plan.puller, engaged))
+                    {
+                        plan.pullMs = now;
+                        plan.pullStarted = engaged;
+                        log(engaged ? "sonhere" : "fetch", until);
+                    }
+                    else
+                        log("noson", until);
+                }
+            }
+            else if (!pSon->IsInCombat())
+            {
+                Player const* pPuller = me->GetMap()->GetPlayer(plan.puller);
+                if (!pPuller || !pPuller->IsAlive() || pPuller->IsCharmed() ||
+                    WorldTimer::getMSTimeDiff(plan.pullMs, now) > PB_HAKKAR_PULL_TIMEOUT_MS)
+                {
+                    log("fetchfailed", until);
+                    plan.ClearSon();
+                }
+            }
+            else if (!plan.gather)
+            {
+                float const away = pHolder ? std::hypot(pHolder->GetPositionX() - plan.x, pHolder->GetPositionY() - plan.y)
+                                           : 100.0f;
+                bool const level = fabs(pBoss->GetPositionZ() - plan.z) <= 5.0f;
+                bool const freshBlood = plan.lastBloodMs && WorldTimer::getMSTimeDiff(plan.lastBloodMs, now) < 3000;
+                bool const forced = until <= PB_HAKKAR_GATHER_FORCED_MS;
+                if (level && away <= (forced ? 30.0f : 12.0f) &&
+                    (forced || (until <= PB_HAKKAR_GATHER_FROM_MS && freshBlood && !charmed)))
+                {
+                    plan.gather = true;
+                    plan.gatherMs = now;
+                    log(forced ? "gatherlate" : "gather", until);
+                }
+            }
+            else if (!plan.kill && (inCloud * 10 >= living * 9 ||
+                                    WorldTimer::getMSTimeDiff(plan.gatherMs, now) >= PB_HAKKAR_GATHER_MAX_MS))
+            {
+                plan.kill = true;
+                log("kill", until);
+            }
+        }
+    }
+
+    m_hakkarSon = plan.son;
+    m_hakkarGather = plan.gather;
+    m_hakkarKill = plan.kill;
+    m_hakkarX = plan.x;
+    m_hakkarY = plan.y;
+    m_hakkarZ = plan.z;
+
+    if (!me->IsAlive() || me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL))
+        return;
+
+    if (!plan.son.IsEmpty() && plan.puller == me->GetObjectGuid())
+    {
+        Creature* pSon = me->GetMap()->GetCreature(plan.son);
+        if (!plan.pullStarted)
+        {
+            if (IsHolding())
+                ReleaseHold();
+            // From where it stands: no shot from there, so the sequence walks it down.
+            if (pSon && BeginPull(pSon, me->GetPositionX(), me->GetPositionY(), me->GetPositionZ()))
+            {
+                plan.pullStarted = true;
+                NoteTactic("hakkarpull", pSon);
+            }
+        }
+        // The ordinary sequence gives up after thirty seconds; the ledge and back can take longer.
+        else if (IsPulling() && WorldTimer::getMSTimeDiff(plan.pullMs, now) < PB_HAKKAR_PULL_TIMEOUT_MS)
+            m_pullSince = time(nullptr);
+    }
+
+    // A nuke in the air is worth less than being in the cloud. A heal is let finish.
+    if (m_hakkarGather && !plan.cloudMs && m_role != ROLE_HEALER && !IsPulling() &&
+        std::hypot(me->GetPositionX() - m_hakkarX, me->GetPositionY() - m_hakkarY) > PB_HAKKAR_CLOSE_ENOUGH &&
+        me->IsNonMeleeSpellCasted(false))
+        me->InterruptNonMeleeSpells(false);
+}
+
+bool PartyBotAI::UpdateHakkarFight()
+{
+    if (!m_hakkarGather || !me->IsAlive() || IsPulling() || me->HasUnitState(UNIT_STATE_ROOT))
+        return false;
+
+    // The Son stands where its tank stands, and that is where everybody is going.
+    Creature* pSon = me->GetMap()->GetCreature(m_hakkarSon);
+    if (pSon && pSon->IsAlive() && pSon->GetVictim() == me)
+        return false;
+
+    bool const onPoint = me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE;
+    float const dx = me->GetPositionX() - m_hakkarX;
+    float const dy = me->GetPositionY() - m_hakkarY;
+    if (std::hypot(dx, dy) <= PB_HAKKAR_CLOSE_ENOUGH)
+    {
+        // In. A chase left running would carry a caster back out to its range.
+        if (m_hakkarWalking || me->GetMotionMaster()->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE)
+        {
+            m_hakkarWalking = false;
+            if (!me->IsStopped())
+                me->StopMoving();
+            me->GetMotionMaster()->Clear(false, true);
+            me->GetMotionMaster()->MoveIdle();
+        }
+        return false;
+    }
+
+    if (m_hakkarWalking && onPoint && me->IsMoving() &&
+        std::hypot(m_pulseWalkX - m_hakkarX, m_pulseWalkY - m_hakkarY) <= PB_HAKKAR_CLOSE_ENOUGH)
+    {
+        CastInstantsOnPulseWalk();
+        return true;
+    }
+
+    // Straight in from wherever this bot stands, stopping two to four yards short of the Son.
+    float const angle = std::atan2(dy, dx);
+    float const reach = 2.0f + float(me->GetGUIDLow() % 3);
+    float x = m_hakkarX + std::cos(angle) * reach;
+    float y = m_hakkarY + std::sin(angle) * reach;
+    float z = m_hakkarZ;
+    me->UpdateAllowedPositionZ(x, y, z);
+    if (fabs(z - m_hakkarZ) > 4.0f)
+        z = m_hakkarZ;
+
+    me->InterruptNonMeleeSpells(false);
+    TagMove(__func__)->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+    m_pulseWalkX = x;
+    m_pulseWalkY = y;
+    m_pulseWalkZ = z;
+    m_hakkarWalking = true;
+    if (pSon)
+        NoteTactic("hakkargather", pSon);
+    return true;
+}
+
+// Hakkar, until the raid is in place round the Son, and then the Son. The order on Hakkar that
+// started the pull would otherwise keep everybody off the Son, and a Son at a quarter of its health
+// would otherwise draw everybody onto it before they were standing in reach of its cloud.
+Unit* PartyBotAI::SelectHakkarTarget(Unit* pPicked) const
+{
+    Creature* pBoss = FindFightingHakkar();
+    if (!pBoss)
+        return nullptr;
+    if (pPicked && pPicked->GetEntry() != PB_NPC_HAKKAR && pPicked->GetEntry() != PB_NPC_SON_OF_HAKKAR)
+        return nullptr;
+
+    if (m_hakkarKill)
+        if (Creature* pSon = me->GetMap()->GetCreature(m_hakkarSon))
+            if (pSon->IsAlive() && IsValidHostileTarget(pSon))
+            {
+                NoteTactic("hakkarson", pSon);
+                return pSon;
+            }
+
+    return IsValidHostileTarget(pBoss) ? pBoss : nullptr;
+}
+
+bool PartyBotAI::IsHakkarSonToKill(Unit const* pTarget) const
+{
+    return m_hakkarKill && pTarget && pTarget->GetObjectGuid() == m_hakkarSon;
+}
+
+// Hakkar is immune to taunt (immunity_flags 14), and Cause Insanity takes his tank off him every
+// twenty seconds. He then goes to whoever is next on the list, so that has to be a tank already:
+// the raid stays under the best of the tanks who do not have him. While somebody is charmed, that
+// tank has him, and is the one to stay under.
+Player* PartyBotAI::GetHakkarThreatReference(Unit const* pBoss) const
+{
+    Group* pGroup = me->GetGroup();
+    if (!pGroup || !pBoss)
+        return nullptr;
+
+    ThreatManager& threat = const_cast<Unit*>(pBoss)->GetThreatManager();
+    Unit const* pHolder = pBoss->GetVictim();
+    Player* pHolderTank = nullptr;
+    Player* pNext = nullptr;
+    bool charmed = false;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || !pMember->IsAlive() || !pMember->IsInMap(me))
+            continue;
+        if (pMember->IsCharmed())
+        {
+            charmed = true;
+            continue;
+        }
+        if (GetEffectiveRole(pMember) != ROLE_TANK)
+            continue;
+        if (pMember == pHolder)
+            pHolderTank = pMember;
+        else if (threat.getThreat(pMember) > 0.0f &&
+                (!pNext || threat.getThreat(pMember) > threat.getThreat(pNext)))
+            pNext = pMember;
+    }
+
+    if (charmed && pHolderTank)
+        return pHolderTank;
+    return pNext ? pNext : pHolderTank;
+}
+// ZG Hakkar: end
 
 // Out of each other's splash (DungeonCreatureTactic::allySpreadRadius).
 //
@@ -17564,6 +18106,14 @@ Unit* PartyBotAI::SelectHealTargetOutOfReach() const
         if (!me->IsValidHelpfulTarget(pMember))
             continue;
 
+        // ZG Hakkar: begin
+        // Whoever is down on the ledge for a Son is on the way back; a healer who follows leaves
+        // the raid for both trips.
+        if (Creature const* pHakkar = FindFightingHakkar())
+            if (pMember->GetPositionZ() < pHakkar->GetPositionZ() - 5.0f)
+                continue;
+        // ZG Hakkar: end
+
         // Already reachable, so the rotation has it and there is nothing to walk towards.
         if (me->IsWithinDist(pMember, reach) && me->IsWithinLOSInMap(pMember))
             continue;
@@ -19351,6 +19901,12 @@ void PartyBotAI::UpdateAI(uint32 const diff)
        !me->SelectRandomUnfriendlyTarget(nullptr, 20.0f, false, true))
         me->RemoveSpellsCausingAura(SPELL_AURA_FEIGN_DEATH);
 
+    // ZG Hakkar: begin
+    // Ahead of the stun return below: his Blood Siphon stuns the whole raid, and seeing it start is
+    // what times the next one.
+    UpdateHakkarPlan();
+    // ZG Hakkar: end
+
     if (me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL))
     {
         BreakCrowdControlEffects();
@@ -19860,6 +20416,12 @@ void PartyBotAI::UpdateAI(uint32 const diff)
         if (Unit* pOwn = SelectSelfDefenceAttacker())
             pDesired = pOwn;
 
+        // ZG Hakkar: begin
+        if (focusFires)
+            if (Unit* pPlanned = SelectHakkarTarget(pDesired))
+                pDesired = pPlanned;
+        // ZG Hakkar: end
+
         // In the Lyceum stack the target is whatever has reached the stack, not the group focus.
         // A target outside it is let go rather than held, because holding it is what made the
         // melee walk out to it.
@@ -20181,6 +20743,15 @@ void PartyBotAI::UpdateAI(uint32 const diff)
     RefreshOnyxiaDamageHold();
     // After it, because it clears the pin this sets. See PartyBotOnyxia.cpp.
     RefreshFormationPin();
+    // ZG Hakkar: begin
+    // Standing in the Son's blood: no chase and no spread. Not its tank, who may still be closing.
+    if (m_hakkarGather)
+    {
+        Creature const* pSon = me->GetMap()->GetCreature(m_hakkarSon);
+        if (!pSon || !pSon->IsAlive() || pSon->GetVictim() != me)
+            m_encounterPinned = true;
+    }
+    // ZG Hakkar: end
     // Walking to a deposit, a forge or an anvil: the follow would drag the bot straight back.
     if (m_profBusy && !me->IsInCombat() && me->IsAlive())
         m_encounterPinned = true;
@@ -20776,6 +21347,10 @@ void PartyBotAI::UpdateInCombatAI()
 
     // Ragnaros places the raid from a fixed plan the same way. True only while walking to a spot.
     PB_BAIL_IF(UpdateFormationFight(), "formation");
+
+    // ZG Hakkar: begin
+    PB_BAIL_IF(UpdateHakkarFight(), "hakkargather");
+    // ZG Hakkar: end
 
     // Before the interrupt, because both want to take the cast away from this bot and this one has
     // a deadline: a speculative heal has to be kept or dropped in the last half second before it

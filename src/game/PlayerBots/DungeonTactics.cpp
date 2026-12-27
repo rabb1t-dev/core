@@ -842,7 +842,34 @@ void AddZGGahzranka(DungeonTactics& /*tactics*/) {}     // Gahz'ranka
 void AddZGThekal(DungeonTactics& /*tactics*/) {}        // High Priest Thekal, Zealot Lor'Khan, Zealot Zath
 void AddZGArlokk(DungeonTactics& /*tactics*/) {}        // High Priestess Arlokk
 void AddZGJindo(DungeonTactics& /*tactics*/) {}         // Jin'do the Hexxer
-void AddZGHakkar(DungeonTactics& /*tactics*/) {}        // Hakkar
+// ZG Hakkar: begin
+enum ZGHakkarIds
+{
+    NPC_ZG_HAKKAR               = 14834,
+};
+
+// Hakkar. The siphon cycle -- a Son of Hakkar fetched, held and killed in the middle of the raid --
+// is PartyBotAI::UpdateHakkarPlan; the table carries the two things it has fields for.
+//
+// Cause Insanity (24327) charms his tank for ten seconds every twenty to twenty five, so a second
+// tank stays on his threat list all fight. He cannot be taunted: see GetHakkarThreatReference for
+// how the damage dealers are kept under that second tank.
+//
+// Corrupted Blood (24328) is 875 to 1,125 shadow and 200 every two seconds for ten in ten yards
+// (radius index 13) round a random target, every 14 to 16 seconds, and no dispel removes it. Eleven
+// yards between ranged and healers keeps each cast to one of them. The raid stands together only
+// for the ten seconds round each Son's death.
+//
+// No Tremor Totem: it skips a charmed tank, who is its enemy for as long as the charm lasts.
+void AddZGHakkar(DungeonTactics& tactics)
+{
+    DungeonCreatureTactic hakkar = {};
+    hakkar.creatureEntry = NPC_ZG_HAKKAR;
+    hakkar.offTankSecondOnThreat = true;
+    hakkar.allySpreadRadius = 11.0f;
+    tactics.creatures.push_back(hakkar);
+}
+// ZG Hakkar: end
 void AddZGTrash(DungeonTactics& /*tactics*/) {}         // every pack and patrol between them
 
 DungeonTactics ZulGurubTactics()

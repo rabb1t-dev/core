@@ -451,6 +451,25 @@ public:
     bool SpreadFromAllies();
     uint32 m_allySpreadMs = 0;
     bool m_allySpreadWalking = false;
+    // ZG Hakkar: begin
+    // The siphon cycle: one Son of Hakkar fetched, held beside his tank, and killed with the whole
+    // raid in its blood shortly before each Blood Siphon. The plan is shared by the group; these are
+    // this bot's copy of it, taken every tick.
+    void UpdateHakkarPlan();
+    bool PickHakkarSon(Creature* pBoss, ObjectGuid& son, ObjectGuid& puller, bool& engaged) const;
+    // Walks this bot in to the Son. True only while walking.
+    bool UpdateHakkarFight();
+    // What a damage dealer shoots, or null to leave the ordinary pick alone.
+    Unit* SelectHakkarTarget(Unit* pPicked) const;
+    bool IsHakkarSonToKill(Unit const* pTarget) const;
+    // The tank the damage dealers measure their threat against: the one who has him next.
+    Player* GetHakkarThreatReference(Unit const* pBoss) const;
+    ObjectGuid m_hakkarSon;
+    bool m_hakkarGather = false;
+    bool m_hakkarKill = false;
+    bool m_hakkarWalking = false;
+    float m_hakkarX = 0.0f, m_hakkarY = 0.0f, m_hakkarZ = 0.0f;
+    // ZG Hakkar: end
     uint32 m_lockoutWindowStartMs = 0;
     uint32 m_lockoutWindowEndMs = 0;
     uint32 m_lockoutLogMs = 0;
