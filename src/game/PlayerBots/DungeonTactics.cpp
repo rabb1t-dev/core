@@ -890,7 +890,6 @@ void AddZGVenoxis(DungeonTactics& /*tactics*/) {}       // High Priest Venoxis
 void AddZGMarli(DungeonTactics& /*tactics*/) {}         // High Priestess Mar'li
 void AddZGMandokir(DungeonTactics& /*tactics*/) {}      // Bloodlord Mandokir and Ohgan
 void AddZGEdgeOfMadness(DungeonTactics& /*tactics*/) {} // Gri'lek, Hazza'rah, Renataki, Wushoolay
-void AddZGGahzranka(DungeonTactics& /*tactics*/) {}     // Gahz'ranka
 
 // ZG Thekal: begin
 // High Priest Thekal, Zealot Lor'Khan, Zealot Zath. docs/encounters/zg-thekal.md.
@@ -930,6 +929,34 @@ void AddZGThekal(DungeonTactics& tactics)
 }
 // ZG Thekal: end
 
+// ZG Gahz'ranka: begin
+// Gahz'ranka (boss_gahzranka.cpp). See docs/encounters/zg-gahzranka.md.
+//
+// Slam (24326) is a full swing of his plus 250 on this server, some 2,800 before armour, on
+// everyone within thirty yards of his centre, every twelve to twenty seconds. The ring in
+// GetBossRings keeps ranged and healers outside it; this is the chase distance that agrees with it.
+// His combat reach is fifteen, so a thirty yard spell reaches him from forty six and a half, and
+// seventeen net of both reaches is thirty three and a half from his centre.
+enum ZGGahzrankaIds
+{
+    NPC_GAHZRANKA               = 15114,
+    SPELL_GAHZRANKA_FROST_BREATH = 16099,
+};
+constexpr float GAHZRANKA_SLAM_RADIUS = 30.0f;
+constexpr float GAHZRANKA_STANDOFF = 17.0f;
+
+void AddZGGahzranka(DungeonTactics& tactics)
+{
+    DungeonCreatureTactic gahzranka = {};
+    gahzranka.creatureEntry = NPC_GAHZRANKA;
+    gahzranka.rangedStandoff = GAHZRANKA_STANDOFF;
+    gahzranka.healerStandoff = GAHZRANKA_STANDOFF;
+    // Every Massive Geyser zeroes his threat list. Whoever is first on it afterwards should be a
+    // tank, and with two of them building threat it nearly always is.
+    gahzranka.offTankSecondOnThreat = true;
+    tactics.creatures.push_back(gahzranka);
+}
+// ZG Gahz'ranka: end
 void AddZGArlokk(DungeonTactics& /*tactics*/) {}        // High Priestess Arlokk
 // ZG Jin'do: begin
 enum JindoEncounter
@@ -4002,16 +4029,21 @@ std::vector<DungeonBossRing> const& GetBossRings(uint32 mapId)
     {
         { NPC_AZUREGOS, AZUREGOS_VACUUM_RADIUS, AZUREGOS_HEALER_RADIUS },
     };
-    // ZG Jeklik: begin
-    // Sonic Burst, only while she is a bat. Below half she has no area spell round her, and the ring
-    // would only hold the raid still for the fire her bombers drop.
+    // Zul'Gurub, one row per boss. Every ZG ring belongs in this one table.
     static std::vector<DungeonBossRing> const zulGurub =
     {
+        // Sonic Burst, only while she is a bat. Below half she has no area spell round her, and the
+        // ring would only hold the raid still for the fire her bombers drop.
         { NPC_JEKLIK, JEKLIK_SONIC_BURST_RADIUS, 0.0f, JEKLIK_PHASE_TWO_PERCENT },
+        // Slam (24326), radius index 10, measured from his centre. He is fought where he comes
+        // ashore: a beach forty yards by forty five, water on two sides and a cliff on the third,
+        // whose only dry ground more than thirty yards from him is the ramp on its north side, up to
+        // twelve yards higher. Heights and water read from the server's map files.
+        { NPC_GAHZRANKA, GAHZRANKA_SLAM_RADIUS, 0.0f, 0.0f, true, 14.0f, 11.0f, -11689.0f, -1777.0f,
+          -11696.0f, -1782.0f, 12.6f, 0.61f },
     };
     if (mapId == MAP_ZUL_GURUB)
         return zulGurub;
-    // ZG Jeklik: end
     static std::vector<DungeonBossRing> const none;
     if (mapId == MAP_KALIMDOR)
         return kalimdor;
@@ -4092,6 +4124,11 @@ bool HoldsForTankAfterThreatWipe(uint32 mapId, uint32 creatureEntry)
     // tanks included, and the casters outside it keep all of theirs.
     if (mapId == MAP_KALIMDOR)
         return creatureEntry == NPC_AZUREGOS;
+    // ZG Gahz'ranka: begin
+    // DoResetThreat as each Massive Geyser starts, every sixteen to twenty four seconds.
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_GAHZRANKA)
+        return true;
+    // ZG Gahz'ranka: end
     return mapId == MAP_MOLTEN_CORE &&
           (creatureEntry == NPC_SHAZZRAH || creatureEntry == NPC_RAGNAROS);
 }
@@ -4697,6 +4734,11 @@ bool IsNeverDispelAura(uint32 casterEntry, uint32 spellId)
     if (casterEntry == NPC_JINDO && spellId == SPELL_JINDO_DELUSIONS)
         return true;
     // ZG Jin'do: end
+    // ZG Gahz'ranka: begin
+    // Frost Breath leaves a ten second slow on a tank who is standing still.
+    if (casterEntry == NPC_GAHZRANKA && spellId == SPELL_GAHZRANKA_FROST_BREATH)
+        return true;
+    // ZG Gahz'ranka: end
     return casterEntry == NPC_LORD_KAZZAK && spellId == SPELL_KAZZAK_THUNDERCLAP;
 }
 

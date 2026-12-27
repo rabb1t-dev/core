@@ -622,12 +622,26 @@ bool IsRunOutAura(uint32 mapId, uint32 spellId);
 // further than a healer can stand from his tank.
 // abovePercent ends the ring once the boss's health is under it, for a boss that only does this in
 // its first phase. Zero keeps the ring for the whole fight.
+//
+// Everything after those is for a boss fought on ground that does not reach all the way round him
+// (Gahz'ranka), and is zero for one fought in an open room.
 struct DungeonBossRing
 {
     uint32 creatureEntry;
     float radius;
     float healerRadius = 0.0f;
     float abovePercent = 0.0f;
+    // Bots walk out of the ring to dry ground only, and are not spread round the whole of it.
+    bool dryGround = false;
+    // How far up or down from itself a bot looks for that ground. Zero is the usual five yards.
+    float maxClimb = 0.0f;
+    // Where he is held, how far off it he may drift before his tank takes him back, and the spot
+    // the tank walks to so that he follows. A radius of zero leaves the tank alone.
+    float homeRadius = 0.0f;
+    float homeX = 0.0f, homeY = 0.0f;
+    float leadX = 0.0f, leadY = 0.0f, leadZ = 0.0f;
+    // The bearing from him, in radians, that the ranged and healers stand on.
+    float raidAngle = 0.0f;
 };
 std::vector<DungeonBossRing> const& GetBossRings(uint32 mapId);
 // A boss that wipes its own threat list mid-fight. Nobody but a tank adds threat to it until a

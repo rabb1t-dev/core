@@ -704,6 +704,28 @@ static constexpr float PB_SPLIT_RING_SLOT_COST = 5.0f;
 static constexpr float PB_NO_COMBAT_RES_RANGE = 110.0f;
 // Azuregos: end
 
+// ZG Gahz'ranka: begin
+// The ring this unit is the centre of, or nullptr.
+static DungeonBossRing const* GetRingOf(Unit const* pUnit)
+{
+    if (!pUnit || !pUnit->IsCreature())
+        return nullptr;
+    for (DungeonBossRing const& ring : GetBossRings(pUnit->GetMapId()))
+        if (pUnit->GetEntry() == ring.creatureEntry)
+            return &ring;
+    return nullptr;
+}
+
+// LeadRingBossHome: how far past his melee reach of the tank he has to be for walking to the lead
+// spot to bring him; how far off the raid's side the tank may stand before it steps back round; how
+// close to his centre it then stands; and how long a walk may last and how often one may start.
+static constexpr float PB_RING_LEAD_REACH = 18.0f;
+static constexpr float PB_RING_STANCE_FAR = 6.0f;
+static constexpr float PB_RING_STANCE_DISTANCE = 5.0f;
+static constexpr uint32 PB_RING_LEAD_WALK_MS = 4000;
+static constexpr uint32 PB_RING_LEAD_REPEAT_MS = 3000;
+// ZG Gahz'ranka: end
+
 // Whether this unit is carrying one of its instance's self-centred pulse auras right now.
 static bool IsPulsing(Unit const* pUnit)
 {
@@ -14758,6 +14780,13 @@ Unit* PartyBotAI::FindPulsingBoss(float& radius, bool* pIsRing) const
 // ring as one body for the whole fight, fifty yards from a cursed mage on the far side.
 bool PartyBotAI::SpreadOnRing(Unit const* pBoss, float clear)
 {
+    // ZG Gahz'ranka: begin
+    // Most of the slots round him are in deep water or up a cliff.
+    DungeonBossRing const* pRing = GetRingOf(pBoss);
+    if (pRing && pRing->dryGround)
+        return false;
+    // ZG Gahz'ranka: end
+
     uint32 const now = WorldTimer::getMSTime();
     if (m_ringSpreadMs && WorldTimer::getMSTimeDiff(m_ringSpreadMs, now) < 2000)
         return false;
@@ -15515,6 +15544,14 @@ bool PartyBotAI::EscapeBossPulse()
     };
     // Azuregos: end
 
+    // ZG Gahz'ranka: begin
+    // The way out of Slam is up a ramp, further than the five yards allowed below, and the nearest
+    // point on the ring is often the surface of the lake.
+    DungeonBossRing const* pRing = isRing ? GetRingOf(pBoss) : nullptr;
+    float const maxClimb = pRing && pRing->maxClimb > 0.0f ? pRing->maxClimb : 5.0f;
+    bool const dryOnly = pRing && pRing->dryGround;
+    // ZG Gahz'ranka: end
+
     struct Candidate { float x, y, z, score; };
     std::vector<Candidate> candidates;
     static uint32 const PB_PULSE_BEARINGS = 24;
@@ -15526,9 +15563,19 @@ bool PartyBotAI::EscapeBossPulse()
             float x = pBoss->GetPositionX() + cos(angle) * ring;
             float y = pBoss->GetPositionY() + sin(angle) * ring;
             float z = me->GetPositionZ();
+            // ZG Gahz'ranka: begin
+            // From above, so that ground higher than the bot is found as ground.
+            if (dryOnly)
+                z += maxClimb;
+            // ZG Gahz'ranka: end
             me->UpdateAllowedPositionZ(x, y, z);
-            if (fabs(z - me->GetPositionZ()) > 5.0f)
+            if (fabs(z - me->GetPositionZ()) > maxClimb)
                 continue;
+            // ZG Gahz'ranka: begin
+            if (dryOnly &&
+                me->GetTerrain()->getLiquidStatus(x, y, z + 0.1f, MAP_ALL_LIQUIDS) != LIQUID_MAP_NO_WATER)
+                continue;
+            // ZG Gahz'ranka: end
 
             bool blocked = false;
             for (AvoidCircle const& circle : avoid)
@@ -15607,6 +15654,90 @@ bool PartyBotAI::EscapeBossPulse()
     }
     return false;
 }
+
+// ZG Gahz'ranka: begin
+// Bring a ring boss back to the spot his ring was drawn for.
+//
+// Gahz'ranka zeroes his threat list with every Massive Geyser, and if a caster is the first one back
+// on it he runs at the caster. The tank gets him back where he stands, not where he was: his combat
+// reach is fifteen yards, so a tank up to seventeen away is already in his reach and nothing moves
+// him. A few of those walk the fight up the only ramp there is, with the ranged and healers backing
+// away in front of it into the rest of the instance.
+//
+// Two steps. Far off his home, the tank walks to the lead spot on the other side of it, out of his
+// reach, and he follows. Back at home, a tank left standing on the far side of him is fifty yards
+// from the healers on the ring, so it steps to the raid's side, close in; he does not move for that.
+//
+// Only while he is on this tank and it has threat, so it is never what loses him.
+bool PartyBotAI::LeadRingBossHome()
+{
+    uint32 const now = WorldTimer::getMSTime();
+    if (m_ringLeadWalking)
+    {
+        if (me->IsAlive() && me->IsInCombat() &&
+            me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE &&
+            WorldTimer::getMSTimeDiff(m_ringLeadMs, now) < PB_RING_LEAD_WALK_MS)
+            return true;
+        m_ringLeadWalking = false;
+    }
+
+    if (m_role != ROLE_TANK || !me->IsAlive() || !me->IsInCombat() || IsMovementPinned() ||
+        IsInDuel() || IsPulling() || me->IsNonMeleeSpellCasted())
+        return false;
+    if (m_ringLeadMs && WorldTimer::getMSTimeDiff(m_ringLeadMs, now) < PB_RING_LEAD_REPEAT_MS)
+        return false;
+    if (me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL) || me->HasUnitState(UNIT_STATE_ROOT))
+        return false;
+
+    Unit* pBoss = me->GetVictim();
+    DungeonBossRing const* pRing = GetRingOf(pBoss);
+    if (!pRing || pRing->homeRadius <= 0.0f || !pBoss->IsAlive() || pBoss->GetVictim() != me ||
+        pBoss->IsNonMeleeSpellCasted() || pBoss->GetThreatManager().getThreat(me) <= 0.0f)
+        return false;
+
+    float const drift = pBoss->GetDistance2d(pRing->homeX, pRing->homeY, SizeFactor::None);
+    float const toLead = pBoss->GetDistance2d(pRing->leadX, pRing->leadY, SizeFactor::None);
+    float x, y, z;
+    char const* rule;
+    if (drift > pRing->homeRadius && toLead > PB_RING_LEAD_REACH)
+    {
+        // Already there: he is on his way.
+        if (me->GetDistance2d(pRing->leadX, pRing->leadY, SizeFactor::None) < 2.0f)
+            return false;
+        x = pRing->leadX;
+        y = pRing->leadY;
+        z = pRing->leadZ;
+        rule = "ringlead";
+    }
+    else if (drift <= pRing->homeRadius &&
+             me->GetDistance2d(pBoss, SizeFactor::None) > PB_RING_STANCE_FAR &&
+             cos(pBoss->GetAngle(me) - pRing->raidAngle) < 0.0f)
+    {
+        x = pBoss->GetPositionX() + cos(pRing->raidAngle) * PB_RING_STANCE_DISTANCE;
+        y = pBoss->GetPositionY() + sin(pRing->raidAngle) * PB_RING_STANCE_DISTANCE;
+        z = me->GetPositionZ();
+        me->UpdateAllowedPositionZ(x, y, z);
+        rule = "ringstance";
+    }
+    else
+        return false;
+
+    m_ringLeadMs = now ? now : 1;
+    float const travel = me->GetDistance(x, y, z, SizeFactor::None);
+    if (!CanWalkTo(x, y, z, travel * 1.8f + 6.0f))
+        return false;
+
+    if (IsCombatLogged())
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] ringlead bot='%s' rule=%s '%s' is %.1fy off his spot, walking %.1fy to (%.1f %.1f)",
+                 me->GetName(), rule, pBoss->GetName(), drift, travel, x, y);
+    NoteTactic(rule, pBoss);
+    TagMove(__func__)->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+    m_ringLeadWalking = true;
+    NoteCombatMovement();
+    return true;
+}
+// ZG Gahz'ranka: end
 
 // Walk Living Bomb out of the raid.
 //
@@ -21374,6 +21505,9 @@ void PartyBotAI::UpdateInCombatAI()
     // The tank's own answer to the breath, ahead of everybody else's: point it away and nobody has
     // to walk out of it.
     PB_BAIL_IF(TurnConeAwayFromGroup(), "coneturn");
+    // ZG Gahz'ranka: begin
+    PB_BAIL_IF(LeadRingBossHome(), "ringlead");
+    // ZG Gahz'ranka: end
 
     PB_BAIL_IF(HoldForWarderNova(), "wardernova");
     PB_BAIL_IF(PullWarderClearOfGroup(), "wardertank");
