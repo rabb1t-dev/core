@@ -18069,8 +18069,25 @@ bool PartyBotAI::WantsLootItem(ItemPrototype const* pProto, char const*& reason,
         }
     }
 
+    // How many copies of this item the bot could wear at once: two rings, two trinkets, two of a
+    // one-hander for a bot that dual wields, one of anything else, and never more than the item's
+    // own carry limit.
+    uint32 wearable = 1;
+    if (pProto->InventoryType == INVTYPE_FINGER || pProto->InventoryType == INVTYPE_TRINKET ||
+        (pProto->InventoryType == INVTYPE_WEAPON && me->CanDualWield()))
+        wearable = 2;
+    if (pProto->MaxCount > 0)
+        wearable = std::min<uint32>(wearable, uint32(pProto->MaxCount));
+
     if (me->CanUseItem(pProto) != EQUIP_ERR_OK)
         reason = "cannot use it at all";
+    // A bot that already owns every copy it could wear has nothing to gain from another, whatever
+    // the drop scores. Hylix wore Girdle of Prophecy from 2026-12-19 and needed two more off a
+    // Molten Giant and a Firewalker on 2026-12-23 at +90.6 each "for its fire resistance set",
+    // while Astra and Omnia, both in lesser belts, passed to him: the resistance set judged the
+    // drop against his other belts and never against the copy he had on.
+    else if (me->GetItemCount(pProto->ItemId, true) >= wearable)
+        reason = "already has every copy it can wear";
     // An off-hand scores against an empty slot, so beside a two-hander it reads as a full upgrade:
     // Mogrim's staff took Draconian Deflector from both tanks as worth "100%" of itself.
     else if (offHandOnly && mainTwoHand && !pairJudged)

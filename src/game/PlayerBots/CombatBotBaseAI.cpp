@@ -7135,11 +7135,15 @@ float CombatBotBaseAI::ResistSetUpgrade(ItemPrototype const* pProto, uint8 schoo
         return false;
     };
 
-    // Everything owned that could go in the same slot, worn or carried, scored as the set would.
+    // Everything owned that could go in the same slot, worn or carried, scored as the set would --
+    // copies of this very item included. Skipping them is what let Hylix, wearing Girdle of
+    // Prophecy, judge two more copies as +90.6 to his fire set on 2026-12-23: the baseline was his
+    // best other belt. A copy owned scores the same as the drop, so a second one gains nothing,
+    // and for a ring or trinket it takes its place among the two that are worn.
     std::vector<float> owned;
     auto consider = [&](Item* pItem)
     {
-        if (!pItem || !pItem->GetProto() || pItem->GetProto()->ItemId == pProto->ItemId)
+        if (!pItem || !pItem->GetProto())
             return;
         if (fits(pItem->GetProto(), me))
             owned.push_back(sItemEvaluator.Score(sItemEvaluator.ResolveItem(pItem->GetProto(), pItem), w));
