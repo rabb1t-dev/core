@@ -50,6 +50,16 @@ enum DungeonTotemWant : uint8
 // makes, so that an instance with no entry here behaves exactly as it did before this existed, and
 // adding a dungeon is a table entry rather than a branch in the rotations.
 
+// ZG Venoxis: begin
+// One of the places a creature is tanked in turn. See DungeonCreatureTactic::dragSpots.
+struct DungeonDragSpot
+{
+    float x;
+    float y;
+    float z;
+};
+// ZG Venoxis: end
+
 // A creature the group has to stand somewhere particular for, rather than one it merely has to
 // out-damage.
 struct DungeonCreatureTactic
@@ -233,6 +243,18 @@ struct DungeonCreatureTactic
     // side of him they stand (Spell.cpp, TARGET_UNIT_ENEMY with chain targets). Melee at his
     // flank at sixty degrees are five yards from the tank and were cleaved every nine seconds.
     float frontalConeArc;
+
+    // ZG Venoxis: begin
+    // Where the tank holding this creature stands with it, first spot first, and where it takes it
+    // when the ground it is on goes bad: the nearest spot of the list clear of every ground hazard.
+    // Empty, every creature without it, leaves the tank on the ordinary hazard step.
+    //
+    // For a creature that lays its hazard under itself. The ordinary step takes the tank just out
+    // of the patch, so the creature stops at its edge and the melee behind it are still inside; and
+    // it goes straight away from the patch each time, which over a few patches walks the fight out
+    // of the room. Named spots keep the fight on ground that has been checked.
+    std::vector<DungeonDragSpot> dragSpots;
+    // ZG Venoxis: end
 };
 
 // An aura that hurts whoever stands near the person carrying it. Everybody else keeps this far
@@ -466,6 +488,11 @@ struct DungeonTactics
     // Gandling towards a room it cannot enter, and a damage dealer left on the group's target walks
     // back towards Gandling with the Guardians on its back and the door still shut.
     std::vector<uint32> selfDefenceOnlyEntries;
+
+    // ZG Venoxis: begin
+    // The tank's spots for this creature, or nullptr for one without any.
+    std::vector<DungeonDragSpot> const* GetDragSpots(uint32 creatureEntry) const;
+    // ZG Venoxis: end
 
     float GetFrontalConeRange(uint32 creatureEntry) const;
     float GetFrontalConeArc(uint32 creatureEntry) const;

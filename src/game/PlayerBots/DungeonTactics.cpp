@@ -886,7 +886,6 @@ void AddZGJeklik(DungeonTactics& tactics)
     tactics.focusFirst.push_back(NPC_JEKLIK);
 }
 
-void AddZGVenoxis(DungeonTactics& /*tactics*/) {}       // High Priest Venoxis
 // High Priestess Mar'li. See docs/encounters/zg-marli.md.
 enum MarliTactics : uint32
 {
@@ -921,6 +920,56 @@ void AddZGMarli(DungeonTactics& tactics)
     tactics.focusFirst.push_back(NPC_SPAWN_OF_MARLI);
     tactics.focusFirst.push_back(NPC_MARLI);
 }
+
+// High Priest Venoxis (boss_venoxis.cpp), docs/encounters/zg-venoxis.md. A priest to half health and
+// a snake after it.
+enum ZGVenoxis
+{
+    NPC_ZG_VENOXIS              = 14507,
+    NPC_ZG_RAZZASHI_COBRA       = 11373,    // four of them, in his creature group
+    NPC_ZG_PARASITIC_SERPENT    = 14884,    // level one; its bite is 300 nature every two seconds
+
+    // 500 nature a second for ten seconds, eight yards (radius index 14), laid as a DynamicObject on
+    // his own position every seven to ten seconds of the second phase, and once more as he dies.
+    SPELL_ZG_VENOXIS_POISON_CLOUD = 23861,
+    // 2,200 to 2,800 holy on his victim and 125 every two seconds after, dispel type magic.
+    SPELL_ZG_VENOXIS_HOLY_FIRE  = 23860,
+    // 2,000 health back every three seconds for fifteen, dispel type magic.
+    SPELL_ZG_VENOXIS_RENEW      = 23895,
+};
+
+// Ranged and healers this far from his centre while he is a priest. Holy Nova (23858) reaches fifteen
+// yards, and Holy Wrath (23979) sets the rest: it starts on the tank and jumps to whoever is nearest
+// within about eleven yards, a third harder each time, up to fifty times. The melee take it, at most
+// five yards from his centre; everybody else has to be a jump clear of them, and so do the totems at
+// a shaman's feet, which it jumps to as readily. In one Classic Era kill twenty people were linked
+// at the pull, the late hits were 5,000 to 6,700, and six died to one cast.
+constexpr float ZG_VENOXIS_RING = 19.0f;
+
+void AddZGVenoxis(DungeonTactics& tactics)
+{
+    DungeonCreatureTactic venoxis = {};
+    venoxis.creatureEntry = NPC_ZG_VENOXIS;
+    // The lower court at the foot of his stairs, where seven of eight Era kills held him. Flat at
+    // 32.4, eighteen to twenty two yards apart, eleven or more from the bonfire at (-11985, -1703),
+    // with floor for eight yards round each but the first one's corner. Not the landing he spawns
+    // on: the ground west of it is above z 43, and past 43 the script sends him to evade.
+    venoxis.dragSpots =
+    {
+        { -11994.0f, -1711.0f, 32.4f },
+        { -11990.0f, -1692.0f, 32.4f },
+        { -11974.0f, -1702.0f, 32.4f },
+    };
+    tactics.creatures.push_back(venoxis);
+
+    // The cobras die first, all four before the first Holy Wrath at thirty seconds. Held out of his
+    // Holy Nova by GetAddHoldStyle and GetAddHoldAwayBand below.
+    tactics.focusFirst.push_back(NPC_ZG_RAZZASHI_COBRA);
+    // Killed by whoever it is biting, which takes one hit; the raid does not turn for it.
+    tactics.selfDefenceOnlyEntries.push_back(NPC_ZG_PARASITIC_SERPENT);
+    tactics.groundHazardSpellIds.push_back(SPELL_ZG_VENOXIS_POISON_CLOUD);
+}
+
 void AddZGMandokir(DungeonTactics& /*tactics*/) {}      // Bloodlord Mandokir and Ohgan
 
 // ZG Thekal: begin
@@ -4113,6 +4162,11 @@ DungeonAddHold GetAddHoldStyle(uint32 mapId, uint32 creatureEntry)
         }
     }
     // ZG trash: end
+    // ZG Venoxis: begin
+    // His four Razzashi Cobras, one warrior each and the main tank on him, as Sulfuron's priests.
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_ZG_RAZZASHI_COBRA)
+        return DT_ADD_HOLD_SPREAD;
+    // ZG Venoxis: end
     if (mapId != MAP_MOLTEN_CORE)
         return DT_ADD_HOLD_NONE;
     // Ragnaros's Sons of Flame too: each one opens on a random raid member and burns 150 mana every
@@ -4161,6 +4215,10 @@ uint32 GetAddHoldBoss(uint32 mapId, uint32 creatureEntry)
         creatureEntry == NPC_THEKAL_GUARDIAN))
         return NPC_THEKAL_HIGH_PRIEST;
     // ZG Thekal: end
+    // ZG Venoxis: begin
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_ZG_RAZZASHI_COBRA)
+        return NPC_ZG_VENOXIS;
+    // ZG Venoxis: end
     if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FIRESWORN)
         return NPC_GARR;
     if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FLAMEWAKER_PRIEST)
@@ -4180,6 +4238,17 @@ uint32 GetAddHoldBoss(uint32 mapId, uint32 creatureEntry)
 // at 30 to 36. Our tanks have under 6,000 health, which is the case for out of reach.
 bool GetAddHoldAwayBand(uint32 mapId, uint32 creatureEntry, float& clear, float& keepWithin)
 {
+    // ZG Venoxis: begin
+    // The cobras, held out of Holy Nova: fifteen yards round him, about 1,000 holy to each of the
+    // raid in it and about 2,000 health to each of his side. The melee killing them stand outside
+    // it too, and a jump clear of the main tank when Holy Wrath starts on him.
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_ZG_RAZZASHI_COBRA)
+    {
+        clear = 19.0f;
+        keepWithin = 27.0f;
+        return true;
+    }
+    // ZG Venoxis: end
     if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_CORE_RAGER)
     {
         clear = 35.0f;
@@ -4222,6 +4291,10 @@ uint32 GetKillFirstAddBoss(uint32 mapId, uint32 creatureEntry)
     if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_SPAWN_OF_MARLI)
         return NPC_MARLI;
     // ZG Mar'li: end
+    // ZG Venoxis: begin
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_ZG_RAZZASHI_COBRA)
+        return NPC_ZG_VENOXIS;
+    // ZG Venoxis: end
     if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FLAMEWAKER_PRIEST)
         return NPC_SULFURON_HARBINGER;
     // Majordomo cannot be killed (static flag UNKILLABLE, and Aegis of Ragnaros below half); the
@@ -4405,6 +4478,16 @@ std::vector<DungeonBossRing> const& GetBossRings(uint32 mapId)
     if (mapId == MAP_ZUL_GURUB)
         return zulGurub;
     // ZG Mar'li: end
+    // ZG Venoxis: begin
+    // Until half health: the snake casts neither Holy Nova nor Holy Wrath, and he is moved every
+    // few seconds then, so a ring round him would only keep the casters walking.
+    static std::vector<DungeonBossRing> const zulGurub =
+    {
+        { NPC_ZG_VENOXIS, ZG_VENOXIS_RING, 50.0f },
+    };
+    if (mapId == MAP_ZUL_GURUB)
+        return zulGurub;
+    // ZG Venoxis: end
     static std::vector<DungeonBossRing> const none;
     if (mapId == MAP_KALIMDOR)
         return kalimdor;
@@ -4463,6 +4546,11 @@ bool IsPurgeableBossBuff(uint32 mapId, uint32 spellId)
     if (mapId == MAP_ZUL_GURUB && spellId == SPELL_MARLI_ENLARGE)
         return true;
     // ZG Mar'li: end
+    // ZG Venoxis: begin
+    // His Renew, 10,000 health a cast if it runs, every twenty seconds or so from the thirtieth.
+    if (mapId == MAP_ZUL_GURUB && spellId == SPELL_ZG_VENOXIS_RENEW)
+        return true;
+    // ZG Venoxis: end
     // Deaden Magic: half of all magic damage taken, thirty seconds, recast every 6.5 to 8.5, and
     // dispel type magic, so a shaman's Purge takes it off. Half the raid's damage is frost and
     // shadow.
@@ -4481,6 +4569,11 @@ bool HoldsForTankAfterThreatWipe(uint32 mapId, uint32 creatureEntry)
     if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_MARLI)
         return true;
     // ZG Mar'li: end
+    // ZG Venoxis: begin
+    // The change to the snake at half health calls DoResetThreat, once.
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_ZG_VENOXIS)
+        return true;
+    // ZG Venoxis: end
     // Gate of Shazzrah: every 41 to 50 seconds (first at 30 to 34) he zeroes his whole threat
     // list, teleports to a random player and attacks them. From zero, whoever does damage first
     // owns him; a raid that keeps casting through the Gate hands him to a mage.
@@ -4811,6 +4904,17 @@ float DungeonTactics::GetHealWatchPercent(uint32 creatureEntry) const
 
     return 0.0f;
 }
+
+// ZG Venoxis: begin
+std::vector<DungeonDragSpot> const* DungeonTactics::GetDragSpots(uint32 creatureEntry) const
+{
+    for (auto const& tactic : creatures)
+        if (tactic.creatureEntry == creatureEntry)
+            return tactic.dragSpots.empty() ? nullptr : &tactic.dragSpots;
+
+    return nullptr;
+}
+// ZG Venoxis: end
 
 float DungeonTactics::GetFrontalConeArc(uint32 creatureEntry) const
 {
@@ -5151,6 +5255,12 @@ bool IsNeverDispelAura(uint32 casterEntry, uint32 spellId)
     if (casterEntry == NPC_JEKLIK && spellId == SPELL_JEKLIK_CURSE_OF_BLOOD)
         return true;
     // ZG Jeklik: end
+    // ZG Venoxis: begin
+    // What is left of Holy Fire once it has hit is 500 over eight seconds on the tank, every eight
+    // to twelve seconds: a dispel costs a healer as much as the heal and does nothing else.
+    if (casterEntry == NPC_ZG_VENOXIS && spellId == SPELL_ZG_VENOXIS_HOLY_FIRE)
+        return true;
+    // ZG Venoxis: end
     // Kazzak's Thunderclap is dispellable and comes from a world boss, so the rule that accepts
     // every such debuff takes it -- on every melee, every seven to twelve seconds, for the whole
     // fight. That is Garr's Magma Shackles again, the priests' mana spent on a slow, and a Dispel
