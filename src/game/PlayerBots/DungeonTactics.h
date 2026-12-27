@@ -549,6 +549,19 @@ DungeonTactics const* GetTotemTactics(uint32 mapId);
 // than waiting for a hold that never comes.
 bool IsFreeAreaDamageTarget(uint32 mapId, uint32 creatureEntry);
 
+// ZG Arlokk: begin
+// Weak adds that arrive in a stream for as long as the boss is fought and that no tank can hold,
+// so they are killed where they reach the raid: the ranged damage dealers take them ahead of the
+// boss, area damage on them asks nobody's threat, nobody taunts, fetches, fears or backs away from
+// one, and the melee and the tanks stay on the boss. High Priestess Arlokk's Zulian Prowlers.
+bool IsStreamedAdd(uint32 mapId, uint32 creatureEntry);
+// Whether a map has any, which is the cheap test in front of a search for them.
+bool HasStreamedAdds(uint32 mapId);
+// A boss that takes most of its victim's threat away in the middle of the fight, so that whichever
+// tank is holding it, rather than the main tank by name, is who the damage dealers stay under.
+bool IsThreatCutBoss(uint32 mapId, uint32 creatureEntry);
+// ZG Arlokk: end
+
 // A pack whose members revive unless they all die close together, so the group spreads its damage
 // across the pack instead of finishing one at a time. Molten Core's Core Hounds: one brought to
 // zero lies at one health point for ten seconds and stands up at full if any hound within a

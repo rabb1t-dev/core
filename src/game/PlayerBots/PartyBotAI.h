@@ -250,6 +250,11 @@ public:
     static bool IsSwarmFodder(Unit const* pEnemy);
     bool IsInSwarmArea() const;
     bool IsSwarmFight() const;
+    // ZG Arlokk: begin
+    static bool IsStreamedAddUnit(Unit const* pUnit);
+    // Who fights what while a boss's stream of weak adds is up; pDesired when it has no opinion.
+    Unit* SelectStreamedFightTarget(Unit* pDesired, Unit* pCurrent) const;
+    // ZG Arlokk: end
     // The Lyceum stack: the leader the bot stands on, how far it may stray, and the rules built on it.
     Player* GetSwarmStackAnchor() const;
     float GetSwarmLeash() const;
