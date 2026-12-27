@@ -1362,6 +1362,13 @@ static bool CanEscapeOnFoot(Unit const* pBot, Unit const* pEnemy);
 
 bool PartyBotAI::RunAwayFromTarget(Unit* pEnemy)
 {
+    // ZG Jin'do: begin
+    // Not from his shades, which run at twice a player's speed and shock from twenty yards. The
+    // seconds spent walking are the seconds that kill one.
+    if (pEnemy->GetEntry() == 14986)
+        return false;
+    // ZG Jin'do: end
+
     // In the Lyceum stack the pile on the bot is what the area spells are for, and running from
     // it drags the stream out of them.
     if (GetSwarmStackAnchor())
@@ -6680,6 +6687,12 @@ bool PartyBotAI::IsOverThreatCeiling(Unit const* pTarget) const
     if (IsAssignedTankFor(pTarget) || IsInDuel() || !pTarget->CanHaveThreatList())
         return false;
 
+    // ZG Jin'do: begin
+    // Nobody tanks a shade. It is killed by whoever can see it, and its attention is welcome there.
+    if (pTarget->GetEntry() == 14986)
+        return false;
+    // ZG Jin'do: end
+
     if (OnyxiaRangedIgnoresThreat(pTarget))
         return false;
 
@@ -9870,6 +9883,145 @@ bool PartyBotAI::CanInterruptWith(SpellEntry const* pSpellEntry, Unit const* pTa
     return true;
 }
 
+// ZG Jin'do: begin
+static constexpr uint32 PB_ZUL_GURUB_MAP         = 309;
+static constexpr uint32 PB_JINDO_ENTRY           = 11380;
+static constexpr uint32 PB_JINDO_SHADE_ENTRY     = 14986;
+static constexpr uint32 PB_JINDO_TROLL_ENTRY     = 14826;
+static constexpr uint32 PB_JINDO_DELUSIONS_SPELL = 24306;
+
+// Where Banish (24466) puts its target, among ten Sacrificed Trolls that all stand within four
+// yards of it. The spell's own position is twelve yards above the floor.
+static constexpr float PB_JINDO_PIT_X      = -11582.9f;
+static constexpr float PB_JINDO_PIT_Y      = -1251.2f;
+static constexpr float PB_JINDO_PIT_RADIUS = 16.0f;
+
+// Back with the raid: in reach of him for a caster, and where a melee bot's own chase takes over.
+static constexpr float PB_JINDO_PIT_RETURN_RANGE = 28.0f;
+
+// How far a cursed bot goes for a shade. Its Shadow Shock reaches twenty yards and the raid stands
+// inside thirty of the boss, so this covers the fight without sending anyone across the zone.
+static constexpr float PB_JINDO_SHADE_REACH = 40.0f;
+
+static bool IsInJindoPit(WorldObject const* pObject)
+{
+    return pObject && pObject->GetMapId() == PB_ZUL_GURUB_MAP &&
+           std::hypot(pObject->GetPositionX() - PB_JINDO_PIT_X,
+                      pObject->GetPositionY() - PB_JINDO_PIT_Y) < PB_JINDO_PIT_RADIUS;
+}
+
+// Jin'do the Hexxer's shades. Only a player carrying Delusions can see one, and only damage from
+// one counts, so for the twenty seconds the curse lasts its carrier is the raid's only answer to
+// them: left alone each deals about 325 shadow a second to one player, a new one comes every eight
+// seconds, and none of them ever leaves. Ahead of the ward, the boss and any order for that reason.
+//
+// One on a healer first, then one on this bot, then the nearest, and the one already being hit is
+// kept unless a better kind appears.
+Unit* PartyBotAI::SelectCursedShade() const
+{
+    if (me->GetMapId() != PB_ZUL_GURUB_MAP || IsInDuel() ||
+        (m_role != ROLE_MELEE_DPS && m_role != ROLE_RANGE_DPS) ||
+        !me->HasAura(PB_JINDO_DELUSIONS_SPELL))
+        return nullptr;
+
+    std::list<Creature*> shades;
+    me->GetCreatureListWithEntryInGrid(shades, PB_JINDO_SHADE_ENTRY, PB_JINDO_SHADE_REACH);
+
+    Unit* pBest = nullptr;
+    float bestScore = 0.0f;
+    for (Creature* pShade : shades)
+    {
+        if (!pShade || !pShade->IsAlive() || !IsValidHostileTarget(pShade) ||
+            !me->IsWithinLOSInMap(pShade))
+            continue;
+
+        float score = me->GetDistance(pShade);
+        Unit const* pOn = pShade->GetVictim();
+        Player const* pOnPlayer = pOn ? pOn->ToPlayer() : nullptr;
+        if (pOnPlayer && GetEffectiveRole(pOnPlayer) == ROLE_HEALER)
+            score -= 200.0f;
+        else if (pOn == me)
+            score -= 100.0f;
+        if (me->GetVictim() == pShade)
+            score -= 50.0f;
+
+        if (!pBest || score < bestScore)
+        {
+            pBest = pShade;
+            bestScore = score;
+        }
+    }
+
+    if (pBest)
+        NoteTactic("shadehunt", pBest);
+    return pBest;
+}
+
+// Jin'do the Hexxer's Banish: a random player every fifteen to thirty five seconds, dropped seventy
+// yards from the raid among ten trolls that respawn as fast as they die. Killing them wins nothing,
+// so the bot leaves at once, whatever its role. The path is on the navigation mesh, about seventy
+// yards and ten seconds to his spawn. Trolls that follow it arrive where the raid's area damage is.
+bool PartyBotAI::ReturnFromJindoPit()
+{
+    bool const inPit = IsInJindoPit(me);
+    if (!inPit && !m_jindoPitReturn)
+        return false;
+
+    Creature* pJindo = me->IsAlive() && me->GetMapId() == PB_ZUL_GURUB_MAP && !IsInDuel()
+        ? me->FindNearestCreature(PB_JINDO_ENTRY, 150.0f) : nullptr;
+    bool const back = pJindo && me->IsWithinDist(pJindo, PB_JINDO_PIT_RETURN_RANGE) &&
+                      me->IsWithinLOSInMap(pJindo);
+    if (!pJindo || !pJindo->IsInCombat() || back || IsMovementPinned())
+    {
+        // The walk is to where he stands, so it is ended here rather than left to carry a caster
+        // the rest of the way into melee.
+        if (m_jindoPitReturn)
+        {
+            m_jindoPitReturn = false;
+            if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+            {
+                me->GetMotionMaster()->Clear(false, true);
+                me->GetMotionMaster()->MoveIdle();
+                me->StopMoving();
+            }
+        }
+        return false;
+    }
+
+    if (me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL | UNIT_STATE_CAN_NOT_MOVE))
+        return false;
+
+    if (!m_jindoPitReturn)
+    {
+        m_jindoPitReturn = true;
+        NoteTactic("trollpit", pJindo);
+        me->InterruptNonMeleeSpells(false);
+
+        // The spell leaves its target in the air and a client falls from there. A bot has no
+        // client, and a path begun twelve yards above the mesh is not a clean one.
+        float floorZ = me->GetPositionZ();
+        me->UpdateGroundPositionZ(me->GetPositionX(), me->GetPositionY(), floorZ);
+        if (me->GetPositionZ() - floorZ > 3.0f)
+        {
+            me->NearTeleportTo(me->GetPositionX(), me->GetPositionY(), floorZ, me->GetOrientation());
+            return true;
+        }
+    }
+
+    // What lands with ten trolls on it and can stop them all does so once, and then goes.
+    if (inPit && me->GetClass() == CLASS_MAGE && m_spells.mage.pFrostNova &&
+        GetAttackersInRangeCount(10.0f) >= 3 &&
+        CanTryToCastSpell(me, m_spells.mage.pFrostNova))
+        DoCastSpell(me, m_spells.mage.pFrostNova);
+
+    if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != POINT_MOTION_TYPE ||
+        me->IsStopped())
+        TagMove(__func__)->MovePoint(0, pJindo->GetPositionX(), pJindo->GetPositionY(),
+                                     pJindo->GetPositionZ(), MOVE_PATHFINDING | MOVE_RUN_MODE);
+    return true;
+}
+// ZG Jin'do: end
+
 bool PartyBotAI::IsIgnoredByParty(Unit const* pEnemy) const
 {
     if (!m_tactics || !pEnemy)
@@ -9882,6 +10034,13 @@ bool PartyBotAI::IsIgnoredByParty(Unit const* pEnemy) const
     // Self-defence entries too: every caller is asking about somebody else's attacker or about the
     // group's target, and the one bot that should take these on finds them through
     // SelectSelfDefenceAttacker instead.
+    // ZG Jin'do: begin
+    // The Sacrificed Trolls respawn in his pit every ten seconds, so one standing in it is never
+    // worth walking to. One that has followed a banished player back to the raid is an ordinary add.
+    if (pCreature->GetEntry() == PB_JINDO_TROLL_ENTRY && IsInJindoPit(pCreature))
+        return true;
+    // ZG Jin'do: end
+
     bool const ignored = m_tactics->IsIgnoredByParty(pCreature->GetEntry());
     bool const selfDefence = m_tactics->IsSelfDefenceOnly(pCreature->GetEntry());
     if (ignored || selfDefence)
@@ -9893,6 +10052,14 @@ Unit* PartyBotAI::SelectSelfDefenceAttacker() const
 {
     if (!m_tactics || m_tactics->selfDefenceOnlyEntries.empty())
         return nullptr;
+
+    // ZG Jin'do: begin
+    // Not the tank he is on: a cursed one would turn from him to the shade shocking it, and he
+    // would be anybody's by the time it was dead.
+    if (Unit const* pHeld = me->GetVictim())
+        if (m_role == ROLE_TANK && pHeld->GetEntry() == PB_JINDO_ENTRY && pHeld->GetVictim() == me)
+            return nullptr;
+    // ZG Jin'do: end
 
     for (Unit* pAttacker : me->GetAttackers())
     {
@@ -16965,6 +17132,12 @@ bool PartyBotAI::KeepCasterStandoff()
         if (!IsValidHostileTarget(pEnemy))
             continue;
 
+        // ZG Jin'do: begin
+        // See RunAwayFromTarget: spacing buys nothing against a shade.
+        if (pEnemy->GetEntry() == PB_JINDO_SHADE_ENTRY)
+            continue;
+        // ZG Jin'do: end
+
         float const distance = me->GetDistance(pEnemy);
         if (!pCrowder || distance < closest)
         {
@@ -17740,6 +17913,13 @@ Unit* PartyBotAI::SelectHealTargetOutOfReach() const
 
         if (!me->IsValidHelpfulTarget(pMember))
             continue;
+
+        // ZG Jin'do: begin
+        // Banished to his troll pit, and already running back. Going to meet them puts a second
+        // healer among the trolls.
+        if (IsInJindoPit(pMember))
+            continue;
+        // ZG Jin'do: end
 
         // Already reachable, so the rotation has it and there is nothing to walk towards.
         if (me->IsWithinDist(pMember, reach) && me->IsWithinLOSInMap(pMember))
@@ -19973,6 +20153,12 @@ void PartyBotAI::UpdateAI(uint32 const diff)
     // Ahead of the target pick below, so an order it writes is the one the pick reads this tick.
     InterceptOnSight();
 
+    // ZG Jin'do: begin
+    // Ahead of the target pick, which would otherwise start a chase or a fight in the pit.
+    if (ReturnFromJindoPit())
+        return;
+    // ZG Jin'do: end
+
     Unit* pVictim = me->GetVictim();
 
     if (GetRole() != ROLE_HEALER)
@@ -20036,6 +20222,11 @@ void PartyBotAI::UpdateAI(uint32 const diff)
         // Ahead of the focus and the hold both, because nobody else is coming for it.
         if (Unit* pOwn = SelectSelfDefenceAttacker())
             pDesired = pOwn;
+
+        // ZG Jin'do: begin
+        if (Unit* pShade = SelectCursedShade())
+            pDesired = pShade;
+        // ZG Jin'do: end
 
         // In the Lyceum stack the target is whatever has reached the stack, not the group focus.
         // A target outside it is let go rather than held, because holding it is what made the

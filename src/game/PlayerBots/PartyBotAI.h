@@ -212,6 +212,14 @@ public:
     // DungeonTactics::selfDefenceOnlyEntries.
     Unit* SelectSelfDefenceAttacker() const;
 
+    // ZG Jin'do: begin
+    // The shade a damage dealer carrying Delusions should be killing, or nullptr.
+    Unit* SelectCursedShade() const;
+    // Run back to the raid from the troll pit his Banish drops a player in.
+    bool ReturnFromJindoPit();
+    bool m_jindoPitReturn = false;
+    // ZG Jin'do: end
+
     // An intercept the instance leaves to the damage dealers, which the tank neither taunts nor
     // walks to. See DungeonTactics::interceptSparesTank.
     bool IsLeftToDamageDealers(Unit const* pEnemy) const;
