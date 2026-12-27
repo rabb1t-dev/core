@@ -2844,6 +2844,298 @@ bool ChatHandler::HandleRaidGuildGiveCommand(char* args)
 }
 
 // ---------------------------------------------------------------------------------------------
+// .raidguild enchant: the permanent enchant of an item you carry, put on a bot's item.
+// ---------------------------------------------------------------------------------------------
+
+namespace
+{
+// One item argument as typed: an entry, a shift-clicked link or a "quoted name", or, unquoted, the
+// rest of the line as a name. Empty when the line is used up.
+struct EnchantItemArg
+{
+    uint32 entry = 0;
+    std::string name;
+    bool Given() const { return entry || !name.empty(); }
+};
+
+EnchantItemArg ExtractEnchantItemArg(char*& args)
+{
+    EnchantItemArg arg;
+    while (args && *args == ' ')
+        ++args;
+    if (!args || !*args)
+        return arg;
+    if (*args == '|')
+    {
+        char const* h = strstr(args, "Hitem:");
+        arg.entry = h ? uint32(atoi(h + 6)) : 0;
+        char* end = strstr(args, "|r");
+        args = end ? end + 2 : args + strlen(args);
+    }
+    else if (std::isdigit((unsigned char)*args))
+        arg.entry = uint32(strtoul(args, &args, 10));
+    else if (*args == '"')
+    {
+        char* end = strchr(args + 1, '"');
+        arg.name.assign(args + 1, end ? end : args + strlen(args));
+        args = end ? end + 1 : args + strlen(args);
+    }
+    else
+    {
+        arg.name = args;
+        while (!arg.name.empty() && arg.name.back() == ' ')
+            arg.name.pop_back();
+        args += strlen(args);
+    }
+    return arg;
+}
+
+// The item among `items` that the argument names: by entry, or by name exactly first and then as a
+// part of the name. Several different items matching is an error that lists them; several copies
+// of one item is not, and the first by `better` wins.
+template <typename Better>
+Item* PickEnchantItem(std::vector<Item*> const& items, EnchantItemArg const& arg, std::string& error, Better better)
+{
+    auto const lower = [](std::string text)
+    {
+        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        return text;
+    };
+    std::vector<Item*> exact, partial;
+    std::string const needle = lower(arg.name);
+    for (Item* p : items)
+    {
+        if (arg.entry)
+        {
+            if (p->GetEntry() == arg.entry)
+                exact.push_back(p);
+            continue;
+        }
+        std::string const name = lower(p->GetProto()->Name1);
+        if (name == needle)
+            exact.push_back(p);
+        else if (name.find(needle) != std::string::npos)
+            partial.push_back(p);
+    }
+    std::vector<Item*>& hits = exact.empty() ? partial : exact;
+    if (hits.empty())
+    {
+        error = arg.entry ? "no item " + std::to_string(arg.entry) : "nothing called '" + arg.name + "'";
+        return nullptr;
+    }
+    std::vector<uint32> entries;
+    for (Item* p : hits)
+        if (std::find(entries.begin(), entries.end(), p->GetEntry()) == entries.end())
+            entries.push_back(p->GetEntry());
+    if (entries.size() > 1)
+    {
+        error = "'" + arg.name + "' matches several:";
+        for (uint32 e : entries)
+            error += std::string(" ") + sObjectMgr.GetItemPrototype(e)->Name1 + " (" + std::to_string(e) + ")";
+        return nullptr;
+    }
+    return *std::min_element(hits.begin(), hits.end(), better);
+}
+
+// Everything in the backpack and the equipped bags, not the bank.
+void CollectBagItems(Player* pPlayer, std::vector<Item*>& items)
+{
+    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+        if (Item* p = pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            items.push_back(p);
+    for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
+        if (Bag* pBag = dynamic_cast<Bag*>(pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, bag)))
+            for (uint32 i = 0; i < pBag->GetBagSize(); ++i)
+                if (Item* p = pBag->GetItemByPos(uint8(i)))
+                    items.push_back(p);
+}
+
+// The on-use spell of an item that puts a permanent enchant on another item, with its index among
+// the item's spells (for the charges) and the enchant. Null when the item has none.
+SpellEntry const* PermanentEnchantSpellOf(Item const* pItem, uint8& spellIndex, uint32& enchantId)
+{
+    ItemPrototype const* pProto = pItem->GetProto();
+    for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+    {
+        if (!pProto->Spells[i].SpellId || pProto->Spells[i].SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
+            continue;
+        SpellEntry const* pSpell = sSpellMgr.GetSpellEntry(pProto->Spells[i].SpellId);
+        if (!pSpell)
+            continue;
+        for (uint8 e = 0; e < MAX_EFFECT_INDEX; ++e)
+            if (pSpell->Effect[e] == SPELL_EFFECT_ENCHANT_ITEM && pSpell->EffectMiscValue[e] &&
+                sSpellItemEnchantmentStore.LookupEntry(pSpell->EffectMiscValue[e]))
+            {
+                spellIndex = i;
+                enchantId = uint32(pSpell->EffectMiscValue[e]);
+                return pSpell;
+            }
+    }
+    return nullptr;
+}
+}
+
+// .raidguild enchant <member> <their item> [<your enchant item>]
+// The item-use enchants (Argent Dawn mantles, Zandalar signets, librams, Lesser Arcanum) carry
+// SPELL_ATTR_EX2_ENCHANT_OWN_ITEM_ONLY, so Spell::CheckItems refuses them with
+// SPELL_FAILED_NOT_TRADEABLE on an item in the trade window's "will not be traded" slot, as 1.12
+// did: only an enchanter's spells work through a trade. This does what the spell would have done
+// had it been allowed (Spell::EffectEnchantItemPerm) and uses up the enchant item as the cast
+// would (Spell::TakeCastItem), after the same fit and item level checks.
+bool ChatHandler::HandleRaidGuildEnchantCommand(char* args)
+{
+    char* memberStr = ExtractArg(&args);
+    EnchantItemArg const targetArg = ExtractEnchantItemArg(args);
+    EnchantItemArg const enchantArg = ExtractEnchantItemArg(args);
+    Player* pSelf = m_session ? m_session->GetPlayer() : nullptr;
+    if (!memberStr || !targetArg.Given())
+    {
+        SendSysMessage("Syntax: .raidguild enchant <member> <their item> [<your enchant item>]  (items: entry, link or \"name\")");
+        SetSentErrorMessage(true);
+        return false;
+    }
+    if (!pSelf)
+    {
+        SendSysMessage("RaidGuild: enchant uses an item from your bags, so it works in game only.");
+        SetSentErrorMessage(true);
+        return false;
+    }
+    std::string memberName = memberStr;
+    normalizePlayerName(memberName);
+    Player* pBot = ObjectAccessor::FindPlayerByName(memberName.c_str());
+    if (!pBot || !pBot->IsInWorld() || !pBot->IsBot())
+    {
+        PSendSysMessage("RaidGuild: no bot called %s is in the world.", memberName.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    // What the bot wears and carries in its bags. Of several copies, a worn one is taken first, then
+    // one with no enchant yet.
+    std::vector<Item*> botItems;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        if (Item* p = pBot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            botItems.push_back(p);
+    CollectBagItems(pBot, botItems);
+    std::string error;
+    Item* pTarget = PickEnchantItem(botItems, targetArg, error, [](Item const* a, Item const* b)
+    {
+        if (a->IsEquipped() != b->IsEquipped())
+            return a->IsEquipped();
+        return !a->GetEnchantmentId(PERM_ENCHANTMENT_SLOT) && b->GetEnchantmentId(PERM_ENCHANTMENT_SLOT);
+    });
+    if (!pTarget)
+    {
+        PSendSysMessage("RaidGuild: among what %s wears and carries, %s.", pBot->GetName(), error.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    // The enchant item, from your bags. Unnamed, it is the one enchant item you carry that fits.
+    std::vector<Item*> mine;
+    CollectBagItems(pSelf, mine);
+    uint8 spellIndex = 0;
+    uint32 enchantId = 0;
+    Item* pEnchantItem = nullptr;
+    if (enchantArg.Given())
+        pEnchantItem = PickEnchantItem(mine, enchantArg, error, [](Item const*, Item const*) { return false; });
+    else
+    {
+        std::vector<uint32> fitting;
+        for (Item* p : mine)
+        {
+            SpellEntry const* pSpell = PermanentEnchantSpellOf(p, spellIndex, enchantId);
+            if (!pSpell || !pTarget->IsFitToSpellRequirements(pSpell))
+                continue;
+            if (std::find(fitting.begin(), fitting.end(), p->GetEntry()) == fitting.end())
+                fitting.push_back(p->GetEntry());
+            if (!pEnchantItem)
+                pEnchantItem = p;
+        }
+        if (fitting.empty())
+            error = "no enchant item that fits " + std::string(pTarget->GetProto()->Name1);
+        else if (fitting.size() > 1)
+        {
+            pEnchantItem = nullptr;
+            error = "several enchant items that fit it, so name one:";
+            for (uint32 e : fitting)
+                error += std::string(" ") + sObjectMgr.GetItemPrototype(e)->Name1 + " (" + std::to_string(e) + ")";
+        }
+    }
+    if (!pEnchantItem)
+    {
+        PSendSysMessage("RaidGuild: in your bags, %s.", error.c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
+    SpellEntry const* pSpell = PermanentEnchantSpellOf(pEnchantItem, spellIndex, enchantId);
+    if (!pSpell)
+    {
+        PSendSysMessage("RaidGuild: %s puts no permanent enchant on an item.", pEnchantItem->GetProto()->Name1);
+        SetSentErrorMessage(true);
+        return false;
+    }
+    if (!pTarget->IsFitToSpellRequirements(pSpell))
+    {
+        PSendSysMessage("RaidGuild: %s cannot be used on %s.", pEnchantItem->GetProto()->Name1, pTarget->GetProto()->Name1);
+        SetSentErrorMessage(true);
+        return false;
+    }
+    if (pTarget->GetProto()->ItemLevel < pSpell->baseLevel)
+    {
+        PSendSysMessage("RaidGuild: %s is below the item level %s needs (%u).", pTarget->GetProto()->Name1,
+                        pEnchantItem->GetProto()->Name1, pSpell->baseLevel);
+        SetSentErrorMessage(true);
+        return false;
+    }
+
+    // As Spell::EffectEnchantItemPerm: off with the old enchant's bonuses if worn, on with the new.
+    uint32 const oldEnchant = pTarget->GetEnchantmentId(PERM_ENCHANTMENT_SLOT);
+    SpellItemEnchantmentEntry const* pOld = oldEnchant ? sSpellItemEnchantmentStore.LookupEntry(oldEnchant) : nullptr;
+    SpellItemEnchantmentEntry const* pNew = sSpellItemEnchantmentStore.LookupEntry(enchantId);
+    std::string const enchantItemName = pEnchantItem->GetProto()->Name1;
+    if (sWorld.getConfig(CONFIG_BOOL_GM_LOG_TRADE) && m_session->GetSecurity() > SEC_PLAYER)
+        sLog.Player(m_session, LOG_GM, LOG_LVL_BASIC,
+            "GM %s (Account: %u) enchanting(perm) with .raidguild enchant: %s (Entry: %u) for player: %s (Account: %u)",
+            pSelf->GetName(), m_session->GetAccountId(), pTarget->GetProto()->Name1, pTarget->GetEntry(),
+            pBot->GetName(), pBot->GetSession()->GetAccountId());
+    pBot->ApplyEnchantment(pTarget, PERM_ENCHANTMENT_SLOT, false);
+    pTarget->SetEnchantment(PERM_ENCHANTMENT_SLOT, enchantId, 0, 0, pSelf->GetObjectGuid());
+    pBot->ApplyEnchantment(pTarget, PERM_ENCHANTMENT_SLOT, true);
+
+    // As Spell::TakeCastItem: a charge is spent, and an expendable item with none left is destroyed.
+    ItemPrototype const* pProto = pEnchantItem->GetProto();
+    int32 const protoCharges = pProto->Spells[spellIndex].SpellCharges;
+    if (protoCharges)
+    {
+        int32 charges = pEnchantItem->GetSpellCharges(spellIndex);
+        if (charges)
+        {
+            (charges > 0) ? --charges : ++charges;
+            if (pProto->Stackable < 2)
+                pEnchantItem->SetSpellCharges(spellIndex, charges);
+            pEnchantItem->SetState(ITEM_CHANGED, pSelf);
+        }
+        if (protoCharges < 0 && charges == 0)
+        {
+            uint32 one = 1;
+            pSelf->DestroyItemCount(pEnchantItem, one, true);
+        }
+    }
+    pBot->SaveInventoryAndGoldToDB();
+    pSelf->SaveInventoryAndGoldToDB();
+
+    // A better item may now win its slot, or a place in a resistance set.
+    if (CombatBotBaseAI* pAI = dynamic_cast<CombatBotBaseAI*>(pBot->AI()))
+        pAI->EquipOrUseNewItem();
+
+    PSendSysMessage("enchant: %s on %s's %s (%s)%s%s, %s used", pNew ? pNew->description[0] : "?", pBot->GetName(),
+                    pTarget->GetProto()->Name1, pTarget->IsEquipped() ? "worn" : "in bags",
+                    pOld ? ", replacing " : "", pOld ? pOld->description[0] : "", enchantItemName.c_str());
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Professions: .raidguild gather / craft / buy / offer / mats. The work itself is the bot's
 // (PartyBotOnyxia.cpp, "Professions"); these only find the bot and hand it the order.
 // ---------------------------------------------------------------------------------------------

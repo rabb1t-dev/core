@@ -156,6 +156,7 @@ ChatCommand * ChatHandler::getCommandTable()
         { "rez",        SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildRezCommand,        "", nullptr },
         { "resist",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildResistCommand,     "", nullptr },
         { "give",       SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildGiveCommand,       "", nullptr },
+        { "enchant",    SEC_ADMINISTRATOR,      false, &ChatHandler::HandleRaidGuildEnchantCommand,    "", nullptr },
         { "start",      SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildStartCommand,      "", nullptr },
         { "gather",     SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildGatherCommand,     "", nullptr },
         { "craft",      SEC_ADMINISTRATOR,      true,  &ChatHandler::HandleRaidGuildCraftCommand,      "", nullptr },

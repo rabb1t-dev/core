@@ -750,6 +750,7 @@ Replies `resetbinds members=N cleared=N`.
 | `.raidguild resist on\|off [leader]` | Put on, or take off, the resistance set this fight calls for. |
 | `.raidguild give <from> <to> <item>` | Move an item between two characters' bags. |
 | `.raidguild give <from> auto <item>` | Give it to the bot that would Need it had it dropped (a boss chest you looted). |
+| `.raidguild enchant <name> <their item> [your item]` | Put the enchant of an item you carry (an Argent Dawn mantle, a signet) on a bot's item. In game only. |
 | `.raidguild loot <name> [item]` | Send a member to an opened chest to take an item. In game only. |
 
 #### `.raidguild gear <name>`
@@ -826,6 +827,28 @@ would roll had the item dropped, by the loot rules above, and the item goes to t
 (a tie is rolled). If none would, the giver keeps it. This is how a boss chest is handed out: loot
 it yourself, then `.raidguild give Yourname auto <item>` for each piece. A bot handed an item by `give`, auto
 or not, weighs it at once and puts it on if it is better.
+
+#### `.raidguild enchant <name> <their item> [your item]`
+
+In game only. Puts the permanent enchant of an item in your bags on an item the named bot wears or
+carries, and uses up your item as using it would. It is for the enchants that come as an item to
+use, such as Flame Mantle of the Dawn, a Zandalar signet, a libram or an arcanum: these work only
+on your own items, and the server refuses them on an item in the trade window's "will not be
+traded" slot, as 1.12 did. An enchanter's own spells still work through a trade.
+
+Each item may be an entry, a shift-clicked link or a quoted name; the last one given may also be a
+name as the rest of the line, matched exactly first and then as part of the name. Leave out your
+item and the one enchant item you carry that fits the bot's item is used; if several fit, they are
+listed and nothing happens. Of several copies of the bot's item, a worn one is enchanted first,
+then one with no enchant yet. Refused when your item does not fit theirs (the same slot and armour
+or weapon type rules as using it), and an enchant already on the item is replaced. The bot then
+runs its equip pass. Replies `enchant: <enchant> on <bot>'s <item> (worn|in bags), <your item>
+used`.
+
+```
+.raidguild enchant Grav "Fireguard Shoulders"
+.raidguild enchant Grav 19139 "flame mantle"
+```
 
 #### `.raidguild loot <name> [item]`
 
