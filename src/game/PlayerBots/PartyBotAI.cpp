@@ -20914,6 +20914,7 @@ void PartyBotAI::UpdateInCombatAI()
 
     // Azuregos: begin
     StopCastIntoReflection();
+    PB_BAIL_IF(TauntSplitRingBoss(), "vacuumtaunt");
     // Azuregos: end
 
     // And in combat, for a bot the zone pulled in before its own part of the opener was done.
@@ -25792,6 +25793,28 @@ bool PartyBotAI::CoversStunnedMainTank(Unit const* pVictim) const
 
     NoteTactic("covertaunt", pBoss);
     return true;
+}
+// Azuregos: end
+
+// Azuregos: begin
+// Take him back before doing anything else. Arcane Vacuum leaves the tank standing in front of a boss
+// that has just turned to a caster, and the ordinary taunt comes after the ground hazards and after
+// StayOutOfFrontalCone, which only leaves his victim alone: the main tank would have been walked
+// round to his back, or out of a Manastorm, before it ever reached for Taunt.
+bool PartyBotAI::TauntSplitRingBoss()
+{
+    if (m_role != ROLE_TANK || me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL))
+        return false;
+    Unit* pVictim = me->GetVictim();
+    if (!GetSplitRing(pVictim) || !ShouldTauntTarget(pVictim))
+        return false;
+    for (SpellEntry const* pTaunt : m_spellListTaunt)
+        if (CanTryToCastSpell(pVictim, pTaunt) && DoCastSpell(pVictim, pTaunt) == SPELL_CAST_OK)
+        {
+            NoteTactic("vacuumtaunt", pVictim);
+            return true;
+        }
+    return false;
 }
 // Azuregos: end
 

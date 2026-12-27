@@ -310,6 +310,7 @@ public:
     void StopCastIntoReflection();
     Creature* FindNoCombatResurrectionBoss() const;
     bool CoversStunnedMainTank(Unit const* pVictim) const;
+    bool TauntSplitRingBoss();
     // Azuregos: end
     time_t m_lastPackCoverLog = 0;
     ObjectGuid m_packCoverArmed;
