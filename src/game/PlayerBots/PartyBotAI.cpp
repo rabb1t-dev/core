@@ -214,7 +214,8 @@ static constexpr uint32 PB_MARLI_STEP_OUT_MS = 2500;
 static constexpr float PB_MARLI_STANDBY_DISTANCE = 14.0f;
 static constexpr float PB_MARLI_STANDBY_MIN = 12.5f;
 static constexpr float PB_MARLI_STANDBY_MAX = 17.0f;
-// What a ranged bot may build while the next standby tank is still webbed and has nothing.
+// What a ranged bot may build while every other tank is still webbed and has nothing: about what
+// one makes in the two seconds of melee it gets between its Webs ending and the next being due.
 static constexpr float PB_MARLI_STANDBY_FLOOR = 600.0f;
 // Under this she has just wiped her threat list.
 static constexpr float PB_MARLI_WIPED_THREAT = 500.0f;
@@ -16246,6 +16247,7 @@ bool PartyBotAI::GetMarliThreatCap(Unit const* pTarget, float& cap) const
     float standby = 0.0f;
     float best = 0.0f;
     bool haveSecond = false;
+    bool haveStandby = false;
     for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
     {
         Player* pMember = itr->getSource();
@@ -16262,7 +16264,10 @@ bool PartyBotAI::GetMarliThreatCap(Unit const* pTarget, float& cap) const
         }
         haveSecond = true;
         if (!pMember->HasAura(PB_MARLI_WEBS))
+        {
+            haveStandby = true;
             standby = std::max(standby, theirs);
+        }
     }
 
     // Whichever tank has her is the reference, not the main tank by name: she changes tank with
@@ -16278,7 +16283,7 @@ bool PartyBotAI::GetMarliThreatCap(Unit const* pTarget, float& cap) const
     // The Webs clear the melee off her list, so in spider form the bots outside them stay under
     // the tank that is to be Charged. Whoever leads there takes a 2,250 swing and a Charge.
     if (haveSecond && !melee && IsMarliSpider(pBoss))
-        cap = std::min(cap, std::max(PB_MARLI_STANDBY_FLOOR, standby * (1.0f - PB_THREAT_HEADROOM_RANGED)));
+        cap = std::min(cap, haveStandby ? standby * (1.0f - PB_THREAT_HEADROOM_RANGED) : PB_MARLI_STANDBY_FLOOR);
     return true;
 }
 
@@ -16372,6 +16377,10 @@ bool PartyBotAI::UpdateMarliStandby()
     // In melee building threat until the Webs could come, then out of their reach.
     uint32 const due = m_marliWebbedOnce ? PB_MARLI_NEXT_WEBS_MS : PB_MARLI_FIRST_WEBS_MS;
     if (m_marliWebsClockMs + PB_MARLI_STEP_OUT_MS < due)
+        return false;
+
+    // Out there with nothing on her list and no bow to put something on it, this tank leads nobody.
+    if (pBoss->GetThreatManager().getThreat(me) <= 0.0f && !GetRangedAttackSpellId())
         return false;
 
     if (me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL) || me->HasUnitState(UNIT_STATE_ROOT) ||
