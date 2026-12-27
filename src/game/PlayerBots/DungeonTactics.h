@@ -618,9 +618,17 @@ std::vector<DungeonPulseAura> const& GetBossPulseAuras(uint32 mapId);
 bool IsRunOutAura(uint32 mapId, uint32 spellId);
 // A boss whose own area spell goes off round it on a timer for the whole fight, with no aura to
 // see it by: ranged and healers keep outside the radius (centre to centre), melee and tanks do not.
+// healerRadius, where it is not zero, is the ring healers keep instead: Azuregos's own spells reach
+// further than a healer can stand from his tank.
 // abovePercent ends the ring once the boss's health is under it, for a boss that only does this in
 // its first phase. Zero keeps the ring for the whole fight.
-struct DungeonBossRing { uint32 creatureEntry; float radius; float abovePercent = 0.0f; };
+struct DungeonBossRing
+{
+    uint32 creatureEntry;
+    float radius;
+    float healerRadius = 0.0f;
+    float abovePercent = 0.0f;
+};
 std::vector<DungeonBossRing> const& GetBossRings(uint32 mapId);
 // A boss that wipes its own threat list mid-fight. Nobody but a tank adds threat to it until a
 // tank holds it again.
@@ -646,6 +654,12 @@ bool IsChannelToInterrupt(uint32 spellId);
 // A short fear dispelled off a tank ahead of any heal, and off nobody else.
 bool IsTankOnlyDispelAura(uint32 spellId);
 // ZG Jeklik: end
+// Azuregos: the raid's threat is measured against whichever tank holds it rather than the main
+// tank, because two tanks trade it after every threat wipe.
+bool MeasuresThreatAgainstHolder(uint32 mapId, uint32 creatureEntry);
+// Azuregos: creatures near which nobody is brought back to life while they are fighting, because
+// whoever has died to them is stunned for the rest of the fight.
+std::vector<uint32> const& GetNoCombatResurrectionEntries(uint32 mapId);
 
 // A boss that never moves, fought from a fixed plan: where each bot stands, by role, measured on
 // the floor of the room. Ragnaros is the case. He is rooted in his pool, knocks everyone within
