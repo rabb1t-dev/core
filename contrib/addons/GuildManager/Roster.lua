@@ -161,7 +161,7 @@ function Roster:Select(name)
 end
 
 function Roster:RequestGear(name)
-    self.pendingGear[name] = { items = {}, carried = {} }
+    self.pendingGear[name] = { items = {}, carried = {}, at = GetTime() }
     GM:Send(".raidguild gear " .. name)
 end
 
@@ -1146,6 +1146,30 @@ GM:On("respec", function(text)
 end)
 
 -- Icons for items the client had not seen arrive a moment after the tooltip primer asks.
+-- The selected member's items are read again every few seconds while the panel is open and the
+-- member is in the world. They used to be read only when the member was selected or one of this
+-- panel's buttons changed them, so anything done another way -- a command typed in chat, a loot
+-- roll, the bot dressing itself -- stayed out of date until the member was clicked again: Mogrim's
+-- new main hand showed as an empty slot while he stood there wearing it. An offline member is read
+-- from the last save, which does not change while it is offline, so it is not polled.
+local GEAR_POLL_SECONDS = 4
+local gearPoll = CreateFrame("Frame")
+gearPoll:SetScript("OnUpdate", function()
+    local open = panel:IsVisible() or (GuildManagerSheet and GuildManagerSheet:IsVisible())
+    if not open or GetTime() < (Roster.nextGearPoll or 0) then
+        return
+    end
+    Roster.nextGearPoll = GetTime() + GEAR_POLL_SECONDS
+    local member = Selected()
+    -- A request whose reply never came does not stop the polling for good.
+    local pending = Roster.pendingGear[member and member.name or ""]
+    if not member or not member.provisioned or not member.online or table.getn(GM.queue) > 0 or
+       (pending and GetTime() - (pending.at or 0) < 10) then
+        return
+    end
+    Roster:RequestGear(member.name)
+end)
+
 local iconTimer = CreateFrame("Frame")
 iconTimer:SetScript("OnUpdate", function()
     if not Roster.iconRetryUntil or GetTime() > Roster.iconRetryUntil then
