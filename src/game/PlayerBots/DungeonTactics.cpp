@@ -862,9 +862,51 @@ DungeonTactics ZulGurubTactics()
     return tactics;
 }
 
-// The open world of Kalimdor, for its world boss, in the shape of EasternKingdomsTactics.
-// See docs/encounters/azuregos.md.
-void AddAzuregos(DungeonTactics& /*tactics*/) {}
+// Azuregos. EventAI and spell list 61090; he has no C++ script. See docs/encounters/azuregos.md.
+enum AzuregosData
+{
+    NPC_AZUREGOS                = 6109,
+    // A two second cast at a random attacker within sixty yards: a DynamicObject, eight yards
+    // (radius index 14), ten seconds, about 450 frost and 580 mana every two seconds.
+    SPELL_AZUREGOS_MANASTORM    = 21097,
+};
+
+// Arcane Vacuum (21147): radius index 11, forty five yards, centre to centre. Everyone inside loses
+// all threat and is put at his feet, every 30 to 45 seconds. Damage dealers at range stand outside
+// it: his combat reach is seventeen and a half, so a thirty yard spell reaches him from forty nine.
+constexpr float AZUREGOS_VACUUM_RADIUS = 45.0f;
+// Healers cannot: forty yards has to cover the tank from there. They stand outside Chill (21098,
+// twenty five yards) and Frost Breath (21099, a thirty yard cone) and are vacuumed with the melee.
+constexpr float AZUREGOS_HEALER_RADIUS = 30.0f;
+// A chase standoff is applied from his edge (PathInfo::UpdateForCaster), one and three quarter
+// yards from his centre. A yard on top of the ring leaves a caster that walks in after him at
+// forty seven and three quarters: outside the ring's clearance, inside the forty nine.
+constexpr float AZUREGOS_STANDOFF_PAST_RING = 1.0f;
+
+// Off his front: Cleave (19983) chains to ten within reach of his victim every seven seconds, and
+// Frost Breath stuns everyone in front of him for five. Net of his size, as for Kazzak; the melee
+// stand within twenty yards of his centre and the healers' ring is outside it.
+constexpr float AZUREGOS_FRONT_RANGE = 22.0f;
+constexpr float AZUREGOS_FRONT_ARC = 170.0f * float(M_PI) / 180.0f;
+
+// The open world of Kalimdor, for its world boss, in the shape of EasternKingdomsTactics. The rest
+// of the fight is in the lookups: GetBossRings, HoldsForTankAfterThreatWipe,
+// MeasuresThreatAgainstHolder and GetNoCombatResurrectionEntries.
+void AddAzuregos(DungeonTactics& tactics)
+{
+    DungeonCreatureTactic azuregos = ConeTactic(NPC_AZUREGOS, AZUREGOS_FRONT_RANGE);
+    azuregos.frontalConeArc = AZUREGOS_FRONT_ARC;
+    azuregos.rangedStandoff = AZUREGOS_VACUUM_RADIUS + AZUREGOS_STANDOFF_PAST_RING;
+    azuregos.healerStandoff = AZUREGOS_HEALER_RADIUS + AZUREGOS_STANDOFF_PAST_RING;
+    // Every Vacuum empties the list of both tanks; the second one is what he turns to when the
+    // first is stunned in his breath with its Taunt down.
+    azuregos.offTankSecondOnThreat = true;
+    // Every damaging spell he has is frost, and it lands on the melee parties as much as the tank's.
+    azuregos.wantedTotems = DT_TOTEM_FROST_RESISTANCE;
+
+    tactics.creatures.push_back(azuregos);
+    tactics.groundHazardSpellIds.push_back(SPELL_AZUREGOS_MANASTORM);
+}
 
 DungeonTactics KalimdorTactics()
 {
@@ -3792,9 +3834,16 @@ std::vector<DungeonBossRing> const& GetBossRings(uint32 mapId)
     // reach is four and a half, so a thirty yard spell reaches him from thirty six of his centre.
     static std::vector<DungeonBossRing> const moltenCore =
     {
-        { NPC_SHAZZRAH, 30.0f },
+        { NPC_SHAZZRAH, 30.0f, 0.0f },
+    };
+    // Azuregos: outside Arcane Vacuum for damage dealers, outside Chill and Frost Breath for healers.
+    static std::vector<DungeonBossRing> const kalimdor =
+    {
+        { NPC_AZUREGOS, AZUREGOS_VACUUM_RADIUS, AZUREGOS_HEALER_RADIUS },
     };
     static std::vector<DungeonBossRing> const none;
+    if (mapId == MAP_KALIMDOR)
+        return kalimdor;
     return mapId == MAP_MOLTEN_CORE ? moltenCore : none;
 }
 
@@ -3825,8 +3874,33 @@ bool HoldsForTankAfterThreatWipe(uint32 mapId, uint32 creatureEntry)
     // logs show what follows: he swings at whoever is in melee reach with any threat, which in one
     // kill was a rogue taking 2859 a second after the Wrath. Nobody but the tank touches him until
     // the tank has him back.
+    //
+    // Azuregos's Arcane Vacuum does it every 30 to 45 seconds to everyone within forty five yards,
+    // tanks included, and the casters outside it keep all of theirs.
+    if (mapId == MAP_KALIMDOR)
+        return creatureEntry == NPC_AZUREGOS;
     return mapId == MAP_MOLTEN_CORE &&
           (creatureEntry == NPC_SHAZZRAH || creatureEntry == NPC_RAGNAROS);
+}
+
+bool MeasuresThreatAgainstHolder(uint32 mapId, uint32 creatureEntry)
+{
+    // Vacuum zeroes both tanks and whichever taunts first has him, level with the top of the list.
+    // Measured against a main tank with a few hundred threat of its own, everybody else would then
+    // stand over the ceiling until it had climbed past them again, which is most of the time to the
+    // next Vacuum.
+    return mapId == MAP_KALIMDOR && creatureEntry == NPC_AZUREGOS;
+}
+
+std::vector<uint32> const& GetNoCombatResurrectionEntries(uint32 mapId)
+{
+    // Mark of Frost (23182) goes on whoever dies near him, lasts fifteen minutes and stays through
+    // death. His Aura of Frost pulses every three to five seconds over a hundred yards and stuns
+    // anyone carrying it for ninety seconds, so a soulstone, an Ankh or a Rebirth buys a stunned
+    // body for him to kill again.
+    static std::vector<uint32> const kalimdor = { NPC_AZUREGOS };
+    static std::vector<uint32> const none;
+    return mapId == MAP_KALIMDOR ? kalimdor : none;
 }
 
 // Ragnaros, measured. Combat reach 20 (creature_display_info_addon 11121), so his melee reaches a

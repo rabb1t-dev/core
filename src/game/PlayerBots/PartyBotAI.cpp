@@ -677,6 +677,33 @@ static bool IsRingBoss(Unit const* pUnit)
     return false;
 }
 
+// Azuregos: begin
+// The ring of a boss whose damage dealers and healers keep different distances, or null. Shazzrah's
+// one ring for both is not one of these and keeps every rule it had.
+static DungeonBossRing const* GetSplitRing(Unit const* pUnit)
+{
+    if (!pUnit || !pUnit->IsCreature())
+        return nullptr;
+    for (DungeonBossRing const& ring : GetBossRings(pUnit->GetMapId()))
+        if (pUnit->GetEntry() == ring.creatureEntry && ring.healerRadius > 0.0f)
+            return &ring;
+    return nullptr;
+}
+
+// How far a bot may stand from its slot on a split ring before it walks back to it. Eight degrees is
+// four and a half yards on Shazzrah's ring and nearly seven on Azuregos's, where a boss turned a few
+// yards by his tank would set the whole ring walking.
+static constexpr float PB_SPLIT_RING_SLOT_TOLERANCE = 20.0f * M_PI_F / 180.0f;
+// Walking out of Arcane Vacuum: yards added to a way out through his breath, to one out of reach of
+// the tank, and per radian away from this bot's own slot.
+static constexpr float PB_SPLIT_RING_FRONT_ARC = 65.0f * M_PI_F / 180.0f;
+static constexpr float PB_SPLIT_RING_FRONT_COST = 25.0f;
+static constexpr float PB_SPLIT_RING_REACH_COST = 40.0f;
+static constexpr float PB_SPLIT_RING_SLOT_COST = 5.0f;
+// How near a boss of GetNoCombatResurrectionEntries has to be. Aura of Frost reaches a hundred.
+static constexpr float PB_NO_COMBAT_RES_RANGE = 110.0f;
+// Azuregos: end
+
 // Whether this unit is carrying one of its instance's self-centred pulse auras right now.
 static bool IsPulsing(Unit const* pUnit)
 {
@@ -6767,6 +6794,19 @@ Player* PartyBotAI::GetThreatReferencePlayer(Unit const* pTarget) const
                     if (pHolder->GetClass() == CLASS_WARRIOR && me->IsInSameGroupWith(pHolder))
                         return pHolder;
 
+    // Azuregos: begin
+    // Two tanks trade him after every Arcane Vacuum, so the one holding him is the reference.
+    if (Creature const* pCreature = pTarget->ToCreature())
+        if (MeasuresThreatAgainstHolder(me->GetMapId(), pCreature->GetEntry()))
+            if (HostileReference const* pTop = threat.getCurrentVictim())
+                if (Player* pHolder = pTop->getTarget() ? pTop->getTarget()->ToPlayer() : nullptr)
+                    if (GetEffectiveRole(pHolder) == ROLE_TANK && me->IsInSameGroupWith(pHolder))
+                    {
+                        NoteTactic("holderthreat", pTarget);
+                        return pHolder;
+                    }
+    // Azuregos: end
+
     // On the list at all is the test, not holding it. A tank with no threat here has not engaged
     // this mob and cannot be the reference for it.
     if (Player* pTank = GetGroupMainTank())
@@ -10644,6 +10684,12 @@ float PartyBotAI::GetTacticalStandoff(Unit const* pTarget) const
     if (standoff > 0.0f)
         NoteTactic("standoff", pCreature);
 
+    // Azuregos: begin
+    // Healers stand nearer than damage dealers there, which the larger of the two cannot say.
+    if (m_role == ROLE_HEALER && GetSplitRing(pCreature))
+        return m_tactics->GetHealerStandoff(pCreature->GetEntry());
+    // Azuregos: end
+
     if (m_role == ROLE_HEALER)
         return std::max(standoff, m_tactics->GetHealerStandoff(pCreature->GetEntry()));
 
@@ -13708,8 +13754,19 @@ static bool ReadGroundHazard(WorldObject* pObject, Player const* pBot, DungeonTa
     if (pObject->GetTypeId() == TYPEID_DYNAMICOBJECT)
     {
         DynamicObject* pDynObj = static_cast<DynamicObject*>(pObject);
-        if (!pTactics->IsGroundHazard(pDynObj->GetSpellId()) || !pDynObj->IsHostileTo(pBot))
+        if (!pTactics->IsGroundHazard(pDynObj->GetSpellId()))
             return false;
+        // Azuregos: begin
+        // He is neutral, and stays neutral when he is attacked, so nothing of his is ever hostile.
+        // A creature's patch, from one that is fighting and is no friend of this bot, counts too.
+        if (!pDynObj->IsHostileTo(pBot))
+        {
+            Unit* pOwner = pDynObj->GetUnitCaster();
+            if (!pOwner || !pOwner->IsCreature() || pOwner->GetCharmerOrOwnerGuid().IsPlayer() ||
+                !pOwner->IsInCombat() || pOwner->IsFriendlyTo(pBot))
+                return false;
+        }
+        // Azuregos: end
         radius = pDynObj->GetRadius();
         spellId = pDynObj->GetSpellId();
     }
@@ -14285,7 +14342,11 @@ Unit* PartyBotAI::FindPulsingBoss(float& radius, bool* pIsRing) const
                 {
                     pBest = pEnemy;
                     bestDistance = distance;
-                    radius = ring.radius + PB_RING_MARGIN - PB_PULSE_MARGIN;
+                    // Azuregos: begin
+                    float const ringRadius = m_role == ROLE_HEALER && ring.healerRadius > 0.0f
+                        ? ring.healerRadius : ring.radius;
+                    // Azuregos: end
+                    radius = ringRadius + PB_RING_MARGIN - PB_PULSE_MARGIN;
                     bestIsRing = true;
                 }
             }
@@ -14371,8 +14432,10 @@ bool PartyBotAI::SpreadOnRing(Unit const* pBoss, float clear)
     while (diff < -M_PI_F)
         diff += 2.0f * M_PI_F;
     static float const PB_RING_SLOT_TOLERANCE = 8.0f * M_PI_F / 180.0f;
-    if (fabs(diff) <= PB_RING_SLOT_TOLERANCE)
+    // Azuregos: begin
+    if (fabs(diff) <= (GetSplitRing(pBoss) ? PB_SPLIT_RING_SLOT_TOLERANCE : PB_RING_SLOT_TOLERANCE))
         return false;
+    // Azuregos: end
 
     // A healer keeps the main tank in reach, which beside the boss it always is from the edge.
     Player* pTank = m_role == ROLE_HEALER ? GetGroupMainTank() : nullptr;
@@ -15090,6 +15153,22 @@ bool PartyBotAI::EscapeBossPulse()
     std::vector<AvoidCircle> avoid;
     CollectGroundHazards(avoid);
 
+    // Azuregos: begin
+    // Arcane Vacuum puts the whole pile at his feet in front of him. The nearest way out is then the
+    // same for all of them and runs down his breath, so each goes towards its own slot, round the
+    // front, and a healer to where the tank is still in reach.
+    bool const splitRing = isRing && GetSplitRing(pBoss) != nullptr;
+    float splitSlot = 0.0f;
+    bool const haveSplitSlot = splitRing && GetRingSlotAngle(splitSlot);
+    Player* pSplitTank = splitRing && m_role == ROLE_HEALER ? GetGroupMainTank() : nullptr;
+    float const splitReach = pSplitTank ? GetMaxHealSpellRange() - 2.0f : 0.0f;
+    auto const bearingGap = [](float a, float b)
+    {
+        float const gap = Geometry::NormalizeOrientation(a - b);
+        return gap > M_PI_F ? 2.0f * M_PI_F - gap : gap;
+    };
+    // Azuregos: end
+
     struct Candidate { float x, y, z, score; };
     std::vector<Candidate> candidates;
     static uint32 const PB_PULSE_BEARINGS = 24;
@@ -15123,6 +15202,18 @@ bool PartyBotAI::EscapeBossPulse()
             float score = me->GetDistance(x, y, z, SizeFactor::None);
             if (useHome)
                 score += 0.7f * sqrt((x - m_pulseHomeX) * (x - m_pulseHomeX) + (y - m_pulseHomeY) * (y - m_pulseHomeY));
+            // Azuregos: begin
+            if (splitRing)
+            {
+                if (bearingGap(angle, pBoss->GetOrientation()) < PB_SPLIT_RING_FRONT_ARC)
+                    score += PB_SPLIT_RING_FRONT_COST;
+                if (haveSplitSlot)
+                    score += PB_SPLIT_RING_SLOT_COST * bearingGap(angle, splitSlot);
+                if (pSplitTank && pSplitTank != me && pSplitTank->IsAlive() &&
+                    pSplitTank->GetDistance(x, y, z) > splitReach)
+                    score += PB_SPLIT_RING_REACH_COST;
+            }
+            // Azuregos: end
             candidates.push_back({ x, y, z, score });
         }
     }
@@ -16632,6 +16723,13 @@ bool PartyBotAI::HoldTacticalStandoff()
         if (!pEnemy || !pEnemy->IsAlive() || !pEnemy->IsCreature())
             continue;
 
+        // Azuregos: begin
+        // EscapeBossPulse walks a split ring out. This search stops at twenty nine yards and would
+        // fail at forty six on every tick.
+        if (GetSplitRing(pEnemy))
+            continue;
+        // Azuregos: end
+
         float const standoff = GetTacticalStandoff(pEnemy);
         if (standoff <= 0.0f)
             continue;
@@ -17492,6 +17590,20 @@ void PartyBotAI::AddSelfResurrectionReagent()
     }
 }
 
+// Azuregos: begin
+// The boss that makes a resurrection worthless while it is fighting, if one is near.
+Creature* PartyBotAI::FindNoCombatResurrectionBoss() const
+{
+    if (!me->IsInWorld())
+        return nullptr;
+    for (uint32 entry : GetNoCombatResurrectionEntries(me->GetMapId()))
+        if (Creature* pBoss = me->FindNearestCreature(entry, PB_NO_COMBAT_RES_RANGE, true))
+            if (pBoss->IsInCombat())
+                return pBoss;
+    return nullptr;
+}
+// Azuregos: end
+
 bool PartyBotAI::UseSelfResurrection()
 {
     // The engine works out which self resurrection applies at the moment of death and leaves
@@ -17513,6 +17625,15 @@ bool PartyBotAI::UseSelfResurrection()
             return false;
         }
     }
+
+    // Azuregos: begin
+    // Nor inside his Aura of Frost, which stuns whoever has died to him for the rest of the fight.
+    if (Creature* pFrost = FindNoCombatResurrectionBoss())
+    {
+        NoteTactic("noselfres", pFrost);
+        return false;
+    }
+    // Azuregos: end
 
     SpellEntry const* pSpellEntry = sSpellMgr.GetSpellEntry(spellId);
     if (!pSpellEntry)
@@ -20703,6 +20824,34 @@ bool PartyBotAI::WandIntoReflection()
     return true;
 }
 
+// Azuregos: begin
+// Drop a cast already on its way into a full reflection. Reflection (22067) is a hundred percent for
+// ten seconds every twenty to thirty five, and whether a spell comes back is settled when the cast
+// finishes, so CanTryToCastSpell refusing the next one does nothing for the Fireball half cast when
+// he raises it: that one returns to a mage at full strength. Only at a hundred percent. Half of a
+// Frostbolt still lands through Majordomo's Magic Reflection.
+void PartyBotAI::StopCastIntoReflection()
+{
+    Spell* pSpell = me->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    if (!pSpell || pSpell->getState() != SPELL_STATE_PREPARING)
+        return;
+    Unit* pTarget = pSpell->m_targets.getUnitTarget();
+    if (!pTarget || pTarget == me || pTarget->GetTotalAuraModifier(SPELL_AURA_REFLECT_SPELLS) < 100 ||
+        !pSpell->m_spellInfo->IsReflectableSpell(me, pTarget))
+        return;
+    me->InterruptSpell(CURRENT_GENERIC_SPELL, false);
+    NoteTactic("reflectstop", pTarget);
+}
+
+// Azuregos has 300 frost resistance and 126 fire: about three quarters of a Frostbolt is resisted
+// and about a third of a Fireball, talents or no talents. A hundred between the two is far more than
+// a frost mage's talents are worth.
+static bool IsFrostWastedOn(Unit const* pVictim)
+{
+    return pVictim->GetResistance(SPELL_SCHOOL_FROST) >= pVictim->GetResistance(SPELL_SCHOOL_FIRE) + 100;
+}
+// Azuregos: end
+
 void PartyBotAI::RunClassRotation()
 {
     if (WandIntoReflection())
@@ -20753,6 +20902,10 @@ void PartyBotAI::UpdateInCombatAI()
     // regularity of the looking: sampling it from inside a rotation would stop sampling on every
     // tick that rotation returned early, which is most of the interesting ones.
     SampleVictimHealth();
+
+    // Azuregos: begin
+    StopCastIntoReflection();
+    // Azuregos: end
 
     // And in combat, for a bot the zone pulled in before its own part of the opener was done.
     PB_BAIL_IF(UpdatePackOpener(), "opener");
@@ -23089,6 +23242,15 @@ void PartyBotAI::UpdateInCombatAI_Mage()
             nukes[2] = m_spells.mage.pScorch;
             nukes[3] = m_spells.mage.pFrostbolt;
         }
+        // Azuregos: begin
+        else if (IsFrostWastedOn(pVictim) && m_spells.mage.pFireball &&
+                 !pVictim->IsImmuneToSpell(m_spells.mage.pFireball, false))
+        {
+            nukes[0] = m_spells.mage.pFireball;
+            nukes[1] = m_spells.mage.pScorch;
+            NoteTactic("firenotfrost", pVictim);
+        }
+        // Azuregos: end
         else
             nukes[0] = m_spells.mage.pFrostbolt;
 
@@ -27235,7 +27397,11 @@ void PartyBotAI::UpdateInCombatAI_Druid()
     // that stands up in the middle of a pull hands the boss to whoever is next on the list.
     // Not beside Kazzak either; see UseSelfResurrection.
     Creature* pDeathHealer = FindMinionKillHealerNear();
-    if (m_spells.druid.pRebirth && m_role != ROLE_TANK && !(pDeathHealer && pDeathHealer->IsInCombat()))
+    // Azuregos: begin
+    // Nor beside him, for the reason UseSelfResurrection gives. Last, since it is a search.
+    if (m_spells.druid.pRebirth && m_role != ROLE_TANK && !(pDeathHealer && pDeathHealer->IsInCombat()) &&
+        me->IsSpellReady(m_spells.druid.pRebirth) && !FindNoCombatResurrectionBoss())
+    // Azuregos: end
     {
         if (Player* pTarget = SelectResurrectionTarget(m_spells.druid.pRebirth))
         {
