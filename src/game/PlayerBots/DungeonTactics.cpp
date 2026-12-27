@@ -839,7 +839,45 @@ void AddZGMarli(DungeonTactics& /*tactics*/) {}         // High Priestess Mar'li
 void AddZGMandokir(DungeonTactics& /*tactics*/) {}      // Bloodlord Mandokir and Ohgan
 void AddZGEdgeOfMadness(DungeonTactics& /*tactics*/) {} // Gri'lek, Hazza'rah, Renataki, Wushoolay
 void AddZGGahzranka(DungeonTactics& /*tactics*/) {}     // Gahz'ranka
-void AddZGThekal(DungeonTactics& /*tactics*/) {}        // High Priest Thekal, Zealot Lor'Khan, Zealot Zath
+
+// ZG Thekal: begin
+// High Priest Thekal, Zealot Lor'Khan, Zealot Zath. docs/encounters/zg-thekal.md.
+enum ZGThekal : uint32
+{
+    NPC_THEKAL_HIGH_PRIEST      = 14509,
+    NPC_THEKAL_LORKHAN          = 11347,
+    NPC_THEKAL_ZATH             = 11348,
+    // The two at his feet at the pull. The same entry walks the rest of the instance, so nothing
+    // here may change how the group fights one that is not beside him.
+    NPC_THEKAL_PULL_TIGER       = 11361,
+    // The two he summons in his tiger form (24183).
+    NPC_THEKAL_GUARDIAN         = 15068,
+
+    SPELL_THEKAL_BLOODLUST      = 24185,
+    SPELL_LORKHAN_SHIELD        = 20545,
+};
+
+bool IsThekalPack(uint32 creatureEntry)
+{
+    return creatureEntry == NPC_THEKAL_HIGH_PRIEST || creatureEntry == NPC_THEKAL_LORKHAN ||
+           creatureEntry == NPC_THEKAL_ZATH;
+}
+
+// The kill rule is not here: it is IsKilledTogetherPack, IsKilledBeforePack and the zealots' hold in
+// GetAddHoldStyle. What the entry itself has to say is Lor'Khan's Great Heal (24208): a four second
+// cast for 37,000 to 43,000 on whichever of the three is lowest, ten to twenty seconds in and every
+// fifteen to twenty after, at any health. That is a third of a health bar, and every logged Era kill
+// kicked every one. He is immune to silence but not to interrupts or stuns.
+void AddZGThekal(DungeonTactics& tactics)
+{
+    DungeonCreatureTactic lorkhan = {};
+    lorkhan.creatureEntry = NPC_THEKAL_LORKHAN;
+    lorkhan.healsBelowPercent = 100.0f;
+    lorkhan.interruptEveryHeal = true;
+    tactics.creatures.push_back(lorkhan);
+}
+// ZG Thekal: end
+
 void AddZGArlokk(DungeonTactics& /*tactics*/) {}        // High Priestess Arlokk
 void AddZGJindo(DungeonTactics& /*tactics*/) {}         // Jin'do the Hexxer
 void AddZGHakkar(DungeonTactics& /*tactics*/) {}        // Hakkar
@@ -3563,11 +3601,36 @@ bool IsFreeAreaDamageTarget(uint32 mapId, uint32 creatureEntry)
 
 bool IsKilledTogetherPack(uint32 mapId, uint32 creatureEntry)
 {
+    // ZG Thekal: begin
+    // Thekal and his two zealots, in both forms. Brought to one health point each lies down, and
+    // once more than ten seconds have passed since the last of them did, one still standing raises
+    // one at full (creature_ai_events 1450904, 1134704, 1134804; condition 2 of
+    // instance_zulgurub.cpp). With all three down he stands up as a tiger. Levelled, the last two
+    // are inside ten percent when the first goes down, four seconds of the raid's damage each.
+    if (mapId == MAP_ZUL_GURUB && IsThekalPack(creatureEntry))
+        return true;
+    // ZG Thekal: end
     return mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_CORE_HOUND;
 }
 
+// ZG Thekal: begin
+bool IsKilledBeforePack(uint32 mapId, uint32 creatureEntry)
+{
+    return mapId == MAP_ZUL_GURUB &&
+           (creatureEntry == NPC_THEKAL_PULL_TIGER || creatureEntry == NPC_THEKAL_GUARDIAN);
+}
+// ZG Thekal: end
+
 DungeonAddHold GetAddHoldStyle(uint32 mapId, uint32 creatureEntry)
 {
+    // ZG Thekal: begin
+    // The main tank on Thekal, another tank on each zealot, piled on him so that a cleave and the
+    // melee's switches between the three cost no walking. His summoned guardians the same way.
+    // Not the two tigers of the pull: the entry is ordinary trash everywhere else.
+    if (mapId == MAP_ZUL_GURUB && (creatureEntry == NPC_THEKAL_LORKHAN || creatureEntry == NPC_THEKAL_ZATH ||
+        creatureEntry == NPC_THEKAL_GUARDIAN))
+        return DT_ADD_HOLD_SPREAD;
+    // ZG Thekal: end
     if (mapId != MAP_MOLTEN_CORE)
         return DT_ADD_HOLD_NONE;
     // Ragnaros's Sons of Flame too: each one opens on a random raid member and burns 150 mana every
@@ -3611,6 +3674,11 @@ DungeonAddHold GetAddHoldStyle(uint32 mapId, uint32 creatureEntry)
 
 uint32 GetAddHoldBoss(uint32 mapId, uint32 creatureEntry)
 {
+    // ZG Thekal: begin
+    if (mapId == MAP_ZUL_GURUB && (creatureEntry == NPC_THEKAL_LORKHAN || creatureEntry == NPC_THEKAL_ZATH ||
+        creatureEntry == NPC_THEKAL_GUARDIAN))
+        return NPC_THEKAL_HIGH_PRIEST;
+    // ZG Thekal: end
     if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FIRESWORN)
         return NPC_GARR;
     if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FLAMEWAKER_PRIEST)
@@ -3809,6 +3877,13 @@ bool IsSeekDecurseAura(uint32 mapId, uint32 spellId)
 
 bool IsPurgeableBossBuff(uint32 mapId, uint32 spellId)
 {
+    // ZG Thekal: begin
+    // Thekal's Bloodlust (24185): three quarters more attack speed on one of the three for thirty
+    // seconds. Lor'Khan's Lightning Shield (20545): twenty charges, a quarter of the hits on
+    // him answered with about 490 nature, and 8,000 to 18,000 raid damage in each logged Era kill. Both dispel type magic.
+    if (mapId == MAP_ZUL_GURUB && (spellId == SPELL_THEKAL_BLOODLUST || spellId == SPELL_LORKHAN_SHIELD))
+        return true;
+    // ZG Thekal: end
     // Deaden Magic: half of all magic damage taken, thirty seconds, recast every 6.5 to 8.5, and
     // dispel type magic, so a shaman's Purge takes it off. Half the raid's damage is frost and
     // shadow.
