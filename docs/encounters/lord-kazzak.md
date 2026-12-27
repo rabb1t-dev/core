@@ -1,6 +1,6 @@
 # Lord Kazzak (Blasted Lands, world boss)
 
-Status: server audited, two decisions pending (see Server defects and decisions).
+Status: server audited; Mark of Kazzak targeting corrected. Strategy next.
 
 ## Identity
 
@@ -19,7 +19,7 @@ Server values from the spell lists, the AI events, and the newest `spell_templat
 
 | Mechanic | Spell (id, effect) | Server | Classic Era | Period sources | Verdict |
 |---|---|---|---|---|---|
-| Shadow Bolt Volley | 21341, school damage, all enemies within 100 yd (radius index 12) | Instant (triggered, cannot be interrupted). 638-862 shadow. First at 8-12 s, then every 4-6 s | No data | wiki: 800-1000, ignores line of sight, "anything it can target in distance", irregular 5-30 s | Damage: sources conflict (one source). Range and repeat: match |
+| Shadow Bolt Volley | 21341, school damage, all enemies within 100 yd (radius index 12) | Instant (triggered, cannot be interrupted). 638-862 shadow. First at 8-12 s, then every 4-6 s | No data | wiki: 800-1000, ignores line of sight, "anything it can target in distance", irregular 5-30 s | Damage: matches TenTonHammer's 600-800 (the wiki's 800-1000 is the outlier). Range and repeat: match |
 | Cleave | 16044, weapon damage +50, chain 10 | On his victim and up to 10 in front of him. 3 s, then every 7-10 s | No data | wiki: 1000-2000 to each player in melee range in front | Matches |
 | Thunderclap | 8078, 24-26 damage, 10 yd, attack speed -35%, movement -40%, 10 s | Instant. 4-8 s, then every 7-12 s | No data | wiki: unsure of the damage, slows movement | Matches |
 | Void Bolt | 21066, 3,500-4,500 shadow + 50% snare, 1.5 s cast | On his victim (the tank). 10 s, then every 9-12 s | No data | wiki: 3000 "or more", on the player with aggro | Matches |
@@ -37,14 +37,17 @@ Sources:
 
 - https://warcraft.wiki.gg/wiki/Lord_Kazzak_(tactics) -- abilities and strategy, pre-2.0.3 fight.
 - https://warcraft.wiki.gg/wiki/Lord_Kazzak_(Anniversary) -- confirms the Anniversary version is a different fight.
+- https://www.strangelyironic.net/world-boss-lord-kazzak/ -- Proudmoore guild guide, September 2005. Mark 400/s (the spell data says 250), 4,000 in 15 yd, decursed from mana users; Twisted Reflection dispelled "from all melee"; Void Bolt 2,000 (4,000 crit).
+- https://www.tentonhammer.com/guides/tentonhammers-guide-to-kazzak-outdoor-raid-01d60c5c-8375-42f2-8bbf-892efc4eab80 -- April 2005. Volley "roughly six to eight hundred" (matches the server's 638-862); Mark "targets casters". It swaps the dispel types of Mark and Twisted Reflection, against the spell data.
+- The deleted C++ script (`src/scripts/world/boss_lord_kazzak.cpp` before 0b8ccb6af, 2019) copies the wiki's wording, so it is not an independent source. Its notes: an elite Felguard stands at his feet beside the warlock quest NPC and joins a bad pull, and he evades if dragged too far.
 - icy-veins and warcrafttavern Classic guides refused the fetch (403). A search summary of them said: 3-minute enrage, a 40-player raid advised, Mark and Twisted Reflection dispelled the moment they land, Capture Soul on players, pets and totems.
 
 ## Server defects and decisions
 
 | Defect | Evidence | User decision | Commit |
 |---|---|---|---|
-| Mark of Kazzak targets any player, not only mana users | `creature_spells` 123970/123971 slot 5: castTarget 4 (random), targetParam1 0. `SELECT_FLAG_POWER_MANA` (4) would restrict it. wiki: "random player in range with mana". On a non-mana target it does nothing, so the server is easier than the source | pending | |
-| Twisted Reflection can land on the tank | Slot 6: castTarget 4 (random, top threat included); `TARGET_T_HOSTILE_RANDOM_NOT_TOP` (5) excludes the tank. wiki: "other than the tank". On the tank, every melee swing is 25,000 healing until dispelled, so the server is harder than the source | pending | |
+| Mark of Kazzak targets any player, not only mana users | `creature_spells` 123970/123971 slot 5: castTarget 4 (random), targetParam1 0. `SELECT_FLAG_POWER_MANA` (4) would restrict it. wiki: "random player in range with mana". On a non-mana target it does nothing, so the server is easier than the source | Correct (user, 2026-12-26: if the sources agree). They do: wiki, TenTonHammer (Apr 2005) "targets casters", Strangely Ironic (Sep 2005) "from mana users"; none disagrees | `sql/migrations/20261226230000_world.sql`, applied to the Pi DB; live after the next restart |
+| Twisted Reflection can land on the tank | Slot 6: castTarget 4 (random, top threat included); `TARGET_T_HOSTILE_RANDOM_NOT_TOP` (5) excludes the tank. wiki: "other than the tank". On the tank, every melee swing is 25,000 healing until dispelled, so the server is harder than the source | Leave (user: only if the sources agree). They do not: Strangely Ironic (2005) has it dispelled "from all melee", which includes the tank | |
 | Volley 638-862 against the wiki's 800-1000 | 1.12 spell data. One period source, no logs | not proposed: the sources conflict and the wiki number may be before resistance | |
 
 ## Strategy
