@@ -768,6 +768,27 @@ public:
 
     // The tank that holds a boss the tactics want a tank kept on: the one with most threat on it.
     bool IsBossTankFor(Unit* pBoss) const;
+
+    // ZG Mar'li: begin
+    // In spider form she webs everyone within ten yards, which takes them off her threat list, and
+    // a second later Charges whoever leads it and wipes it. The tanks she is not on stand outside
+    // the Webs, inside the Charge, when one is due, so that the leader is a tank.
+    bool UpdateMarliStandby();
+    void TrackMarliWebs(Creature const* pBoss);
+    // Whether this tank is out of melee on purpose, so nothing else sends it back in.
+    bool StandsOutForMarli(Unit const* pVictim) const;
+    // The threat a bot that is not her tank keeps under. False when nobody is there to measure by.
+    bool GetMarliThreatCap(Unit const* pTarget, float& cap) const;
+    ObjectGuid m_marliGuid;
+    uint32 m_marliTickMs = 0;
+    // Time spent in spider form since the last Webs, which is what her own timer counts.
+    uint32 m_marliWebsClockMs = 0;
+    uint32 m_marliWalkMs = 0;
+    bool m_marliWebbedOnce = false;
+    bool m_marliStandOut = false;
+    bool m_marliHomeSet = false;
+    float m_marliHomeX = 0.0f, m_marliHomeY = 0.0f;
+    // ZG Mar'li: end
     // Whether an attack order for something else should leave this tank on the boss it holds.
     bool KeepsBossOverOrder(Unit const* pOrdered) const;
     // Or on the mob it holds, when the ordered one is already on another tank.

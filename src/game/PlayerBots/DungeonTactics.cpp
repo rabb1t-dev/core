@@ -887,7 +887,40 @@ void AddZGJeklik(DungeonTactics& tactics)
 }
 
 void AddZGVenoxis(DungeonTactics& /*tactics*/) {}       // High Priest Venoxis
-void AddZGMarli(DungeonTactics& /*tactics*/) {}         // High Priestess Mar'li
+// High Priestess Mar'li. See docs/encounters/zg-marli.md.
+enum MarliTactics : uint32
+{
+    NPC_MARLI          = 14510,
+    NPC_SPAWN_OF_MARLI = 15041,
+    // Magic, +50% physical damage for a minute, cast on herself on this server.
+    SPELL_MARLI_ENLARGE = 24109,
+};
+
+// Casters stand outside Poison Bolt Volley (24099), thirty yards from her centre to theirs. The
+// standoff is measured net of both combat reaches (hers 2.1 in troll form, 1.5 in spider form, a
+// player's 1.5), so 28 is 31 to 31.6 yards from her centre and still inside a thirty yard spell.
+constexpr float MARLI_CASTER_STANDOFF = 28.0f;
+// SpreadOnRing's slots are three yards outside this figure and its inner edge one yard outside it:
+// slots at 32, out of the Volley and in spell range of both her forms, and a walk out from
+// anywhere under 30.
+constexpr float MARLI_RING_RADIUS = 29.0f;
+
+void AddZGMarli(DungeonTactics& tactics)
+{
+    DungeonCreatureTactic marli = {};
+    marli.creatureEntry = NPC_MARLI;
+    marli.rangedStandoff = MARLI_CASTER_STANDOFF;
+    marli.healerStandoff = MARLI_CASTER_STANDOFF;
+    // Enveloping Webs takes her tank off the threat list. PartyBotAI::UpdateMarliStandby keeps the
+    // next tank out of the Webs in spider form; this keeps one on her the rest of the time.
+    marli.offTankSecondOnThreat = true;
+    tactics.creatures.push_back(marli);
+
+    // A Spawn hits a quarter harder every four seconds it lives, so it dies first. She is on the
+    // list behind it because a boss in hand is only left for an entry ranked above it.
+    tactics.focusFirst.push_back(NPC_SPAWN_OF_MARLI);
+    tactics.focusFirst.push_back(NPC_MARLI);
+}
 void AddZGMandokir(DungeonTactics& /*tactics*/) {}      // Bloodlord Mandokir and Ohgan
 
 // ZG Thekal: begin
@@ -3980,6 +4013,11 @@ bool IsFreeAreaDamageTarget(uint32 mapId, uint32 creatureEntry)
     if (IsSplitKillAdd(mapId, creatureEntry))
         return true;
     // ZG Edge of Madness: end
+    // ZG Mar'li: begin
+    // Six thousand health, up to four at a time, on random players: no tank holds them.
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_SPAWN_OF_MARLI)
+        return true;
+    // ZG Mar'li: end
     return mapId == MAP_MOLTEN_CORE && (creatureEntry == NPC_FLAME_IMP || creatureEntry == NPC_CORE_HOUND);
 }
 
@@ -4180,6 +4218,10 @@ uint32 GetKillFirstAddBoss(uint32 mapId, uint32 creatureEntry)
     if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_JEKLIK_BLOODSEEKER_BAT)
         return NPC_JEKLIK;
     // ZG Jeklik: end
+    // ZG Mar'li: begin
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_SPAWN_OF_MARLI)
+        return NPC_MARLI;
+    // ZG Mar'li: end
     if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FLAMEWAKER_PRIEST)
         return NPC_SULFURON_HARBINGER;
     // Majordomo cannot be killed (static flag UNKILLABLE, and Aegis of Ragnaros below half); the
@@ -4355,6 +4397,14 @@ std::vector<DungeonBossRing> const& GetBossRings(uint32 mapId)
     };
     if (mapId == MAP_ZUL_GURUB)
         return zulGurub;
+    // ZG Mar'li: begin
+    static std::vector<DungeonBossRing> const zulGurub =
+    {
+        { NPC_MARLI, MARLI_RING_RADIUS },
+    };
+    if (mapId == MAP_ZUL_GURUB)
+        return zulGurub;
+    // ZG Mar'li: end
     static std::vector<DungeonBossRing> const none;
     if (mapId == MAP_KALIMDOR)
         return kalimdor;
@@ -4409,6 +4459,10 @@ bool IsPurgeableBossBuff(uint32 mapId, uint32 spellId)
     if (mapId == MAP_ZUL_GURUB && (spellId == SPELL_THEKAL_BLOODLUST || spellId == SPELL_LORKHAN_SHIELD))
         return true;
     // ZG Thekal: end
+    // ZG Mar'li: begin
+    if (mapId == MAP_ZUL_GURUB && spellId == SPELL_MARLI_ENLARGE)
+        return true;
+    // ZG Mar'li: end
     // Deaden Magic: half of all magic damage taken, thirty seconds, recast every 6.5 to 8.5, and
     // dispel type magic, so a shaman's Purge takes it off. Half the raid's damage is frost and
     // shadow.
@@ -4422,6 +4476,11 @@ bool HoldsForTankAfterThreatWipe(uint32 mapId, uint32 creatureEntry)
     if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_ZG_ARLOKK)
         return true;
     // ZG Arlokk: end
+    // ZG Mar'li: begin
+    // DoResetThreat on every change to spider form and again on every Charge.
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_MARLI)
+        return true;
+    // ZG Mar'li: end
     // Gate of Shazzrah: every 41 to 50 seconds (first at 30 to 34) he zeroes his whole threat
     // list, teleports to a random player and attacks them. From zero, whoever does damage first
     // owns him; a raid that keeps casting through the Gate hands him to a mage.
