@@ -841,7 +841,39 @@ void AddZGEdgeOfMadness(DungeonTactics& /*tactics*/) {} // Gri'lek, Hazza'rah, R
 void AddZGGahzranka(DungeonTactics& /*tactics*/) {}     // Gahz'ranka
 void AddZGThekal(DungeonTactics& /*tactics*/) {}        // High Priest Thekal, Zealot Lor'Khan, Zealot Zath
 void AddZGArlokk(DungeonTactics& /*tactics*/) {}        // High Priestess Arlokk
-void AddZGJindo(DungeonTactics& /*tactics*/) {}         // Jin'do the Hexxer
+// ZG Jin'do: begin
+enum JindoEncounter
+{
+    NPC_JINDO                  = 11380,
+    NPC_JINDO_SHADE            = 14986,
+    NPC_JINDO_HEALING_WARD     = 14987,
+    NPC_JINDO_BRAIN_WASH_TOTEM = 15112,
+
+    SPELL_JINDO_HEX            = 17172,
+    SPELL_JINDO_DELUSIONS      = 24306,
+};
+
+// Jin'do the Hexxer. The ward (1,000 health, 10,000 healing on him every three seconds) and then
+// the Brain Wash Totem (4,000 health, a player charmed for as long as it stands) die before
+// anything else is hit, by order of whoever sees one first; the tanks stay where they are, because
+// Hex takes the holder off the top of his threat list and the other tank has to be next on it. His
+// shades are visible to, and can be hurt by, only a player carrying Delusions, so the group as a
+// whole leaves them alone and the carriers hunt them: see PartyBotAI::SelectCursedShade.
+void AddZGJindo(DungeonTactics& tactics)
+{
+    DungeonCreatureTactic jindo = {};
+    jindo.creatureEntry = NPC_JINDO;
+    jindo.offTankSecondOnThreat = true;
+    tactics.creatures.push_back(jindo);
+
+    tactics.focusFirst.push_back(NPC_JINDO_HEALING_WARD);
+    tactics.focusFirst.push_back(NPC_JINDO_BRAIN_WASH_TOTEM);
+    tactics.interceptEntries.push_back(NPC_JINDO_HEALING_WARD);
+    tactics.interceptEntries.push_back(NPC_JINDO_BRAIN_WASH_TOTEM);
+    tactics.interceptSparesTank = true;
+    tactics.selfDefenceOnlyEntries.push_back(NPC_JINDO_SHADE);
+}
+// ZG Jin'do: end
 void AddZGHakkar(DungeonTactics& /*tactics*/) {}        // Hakkar
 void AddZGTrash(DungeonTactics& /*tactics*/) {}         // every pack and patrol between them
 
@@ -4385,6 +4417,12 @@ bool IsUrgentDispelAura(uint32 spellId)
     // it is 25,000 healing a swing, and every Volley it sits through on anyone else is 25,000 more.
     // The ordinary dispel waits for nobody to be under the emergency line, and in a fight where a
     // Volley takes the whole raid down 750 every five seconds somebody nearly always is.
+    // ZG Jin'do: begin
+    // Hex takes his tank out of the fight for five seconds with its threat at zero, and the threat
+    // comes back the moment the aura goes.
+    if (spellId == SPELL_JINDO_HEX)
+        return true;
+    // ZG Jin'do: end
     return spellId == SPELL_TWISTED_REFLECTION;
 }
 
@@ -4394,6 +4432,12 @@ bool IsNeverDispelAura(uint32 casterEntry, uint32 spellId)
     // every such debuff takes it -- on every melee, every seven to twelve seconds, for the whole
     // fight. That is Garr's Magma Shackles again, the priests' mana spent on a slow, and a Dispel
     // Magic cast at the tank may take it instead of a Twisted Reflection next to it.
+    // ZG Jin'do: begin
+    // Delusions of Jin'do is what lets its carrier see his shades and do them damage. Every mage
+    // and druid would take it off at once, and the shades would then pile up unkillable.
+    if (casterEntry == NPC_JINDO && spellId == SPELL_JINDO_DELUSIONS)
+        return true;
+    // ZG Jin'do: end
     return casterEntry == NPC_LORD_KAZZAK && spellId == SPELL_KAZZAK_THUNDERCLAP;
 }
 
@@ -4404,11 +4448,16 @@ uint8 GetResistBuffSchool(uint32 creatureEntry)
     // off each of those at level 63, some 43,000 of healing over a minute's fight.
     if (creatureEntry == NPC_LORD_KAZZAK)
         return SPELL_SCHOOL_SHADOW;
+    // ZG Jin'do: begin
+    // Delusions and the shades' Shadow Shock are shadow, half or more of what his raids take.
+    if (creatureEntry == NPC_JINDO)
+        return SPELL_SCHOOL_SHADOW;
+    // ZG Jin'do: end
     return SPELL_SCHOOL_NORMAL;
 }
 
 std::vector<uint32> const& GetResistBuffEntries()
 {
-    static std::vector<uint32> const entries = { NPC_LORD_KAZZAK };
+    static std::vector<uint32> const entries = { NPC_LORD_KAZZAK, NPC_JINDO };
     return entries;
 }

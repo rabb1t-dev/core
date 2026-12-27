@@ -3588,6 +3588,12 @@ bool CombatBotBaseAI::IsFreeablyDominatedPlayer(Unit const* pUnit)
         for (Aura const* pAura : pUnit->GetAurasByType(auraType))
         {
             SpellEntry const* pProto = pAura->GetSpellProto();
+            // ZG Jin'do: begin
+            // Brain Wash (24261) is neither dispellable nor a charm by mechanic, but it ends with
+            // the totem that channels it, so the member is still not the thing to kill.
+            if (pProto && pProto->Id == 24261)
+                return true;
+            // ZG Jin'do: end
             if (pProto && (pProto->Dispel == DISPEL_MAGIC || pProto->Mechanic == MECHANIC_CHARM ||
                            pProto->EffectMechanic[pAura->GetEffIndex()] == MECHANIC_CHARM))
                 return true;
@@ -8374,6 +8380,14 @@ bool CombatBotBaseAI::IsAheadOfTankOnPull(Unit const* pVictim) const
 {
     if (m_role == ROLE_TANK || !pVictim || pVictim->IsInCombat())
         return false;
+
+    // ZG Jin'do: begin
+    // His Healing Ward and Brain Wash Totem never enter combat, so this read them as unpulled and
+    // held every bot nearer to one than the tank, while the ward healed him 10,000 every three
+    // seconds. There is no pull to wait for: he is already fighting when he drops them.
+    if (pVictim->GetEntry() == 14987 || pVictim->GetEntry() == 15112)
+        return false;
+    // ZG Jin'do: end
 
     Player* pTank = GetGroupMainTank();
     if (!pTank || pTank == me || !pTank->IsAlive() || pTank->GetMapId() != me->GetMapId())
