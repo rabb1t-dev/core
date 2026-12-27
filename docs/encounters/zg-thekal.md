@@ -50,7 +50,7 @@ then repeat, in seconds.
 | Kick, Sinister Strike, Sweeping Strikes (Zath) | 15614, 15581, 18765 | short timers | yes; Sweeping hits 673 average | | matches |
 | Silence (Thekal) | 22666, random mana user, 6 s, dispel magic | 6-18, 6-24 | every 8-26 | | matches |
 | Mortal Cleave (Thekal) | 22859, victim, 150% weapon, -50% healing 5 s | 12-24, 12-24 | 2,786 average, every 12-21 | | matches |
-| Bloodlust (Thekal) | 24185, +75% attack speed on an ally, 30 s, dispel magic | 20-40, 20-40 | 13-32 apart | | matches |
+| Bloodlust (Thekal) | 24185, +75% attack speed on an ally, 30 s, dispel magic | 20-40, 20-40 | first at 13-29, then every 23-32 | | matches |
 | Tiger form starts | 24169, heals to full, +100% attack speed | 4-7 s after the last fall | first hit 1.0-11.6 s after | wiki: full health | matches |
 | Zulian Guardians | 24183, two | 2-3, every 50 | 0-17 | wiki: on transforming, then each minute | matches |
 | Charge | 24193, random player 8-25 yd, stun 2 s, weapon damage | 12, 15-22 | not in the cast log | wiki: yes | unknown timer |
@@ -61,7 +61,8 @@ then repeat, in seconds.
 The wiki's lost threat on Force Punch is not in the spell (effects 98 and 2) and not in the logs: in
 all four fights that saw one, the same tank took every logged melee swing in the seconds after it.
 
-Era fights used (all 20-player kills, speed ranking pages 5 and 20, slowest of them):
+Era fights used (kills with 16 to 20 players, from damage ranking pages 5 and 20, the slowest whose events
+are still served; still quicker raids than ours):
 
 | Report | Fight | Phase 1 | Tiger form | Raid damage taken per s (phase 1, tiger) |
 |---|---|---|---|---|
