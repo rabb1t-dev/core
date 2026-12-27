@@ -648,6 +648,9 @@ static constexpr float PB_RING_MARGIN = 1.5f;
 // Living Bomb's carrier. It walks until nobody in the group is within the explosion's reach plus
 // this, and everybody else holds still for the first part of the fuse so that only one body is
 // moving. Past PB_BOMB_OTHERS_WAIT_MS of fuse remaining they step regardless.
+// Adrenaline Rush goes up once the rogue cannot afford its builder (Sinister Strike is 40 with
+// Improved Sinister Strike, 45 without).
+static constexpr uint32 PB_ADRENALINE_RUSH_BELOW_ENERGY = 40;
 static constexpr float PB_BOMB_MARGIN = 3.0f;
 // CloseOnUrgentDispel: a carrier inside this is the dispel's to reach (Dispel Magic's thirty, less
 // a margin); one past PB_URGENT_CLOSE_MAX is somewhere else in the world; and the priest stops this
@@ -26783,8 +26786,13 @@ void PartyBotAI::UpdateInCombatAI_Rogue()
         // energy. Gated to an elite or boss with a long time to live rather than fired the moment
         // the bar hit empty, which on trash spent the cooldown on a mob that died inside its first
         // few seconds.
+        //
+        // When the bar is too low for a Sinister Strike, not when it is exactly empty. Energy comes
+        // back in steps of twenty and goes out in forties and thirty fives, so it is almost never
+        // zero at a tick: on the Molten Core run of 2026-12-26 one rogue in five used it per boss,
+        // where every Classic Era rogue who has it opens with it.
         if (m_spells.rogue.pAdrenalineRush &&
-           !me->GetPower(POWER_ENERGY) &&
+            me->GetPower(POWER_ENERGY) < PB_ADRENALINE_RUSH_BELOW_ENERGY &&
             IsFightWorthCooldowns(pVictim) &&
             !OnyxiaSavesDamageCooldowns() &&
             CanTryToCastSpell(me, m_spells.rogue.pAdrenalineRush))
