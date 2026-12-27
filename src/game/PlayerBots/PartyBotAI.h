@@ -475,6 +475,8 @@ public:
 
     // The carrier of a run-out aura (Geddon's Living Bomb) walking clear of the raid. True while
     // walking or standing clear.
+    // A mana-gated spread aura's carrier drinks while its mana is short. See DungeonSpreadAura.
+    bool DrinkForManaBomb();
     bool CarryBombAway();
     bool m_bombSpotValid = false;
     float m_bombX = 0.0f, m_bombY = 0.0f, m_bombZ = 0.0f;
@@ -861,6 +863,8 @@ public:
     // Dispel Magic or Purge on a member a creature has charmed. See SelectDominatedMember.
     // CheckForDispelTargets for the debuffs IsUrgentDispelAura names and nothing else.
     bool DispelUrgentDebuff();
+    // The nearest priest walks to an urgent-debuff carrier no priest can reach. See the .cpp.
+    bool CloseOnUrgentDispel();
     bool FreeDominatedMember();
     void UpdateInCombatAI() final;
     void UpdateOutOfCombatAI() final;

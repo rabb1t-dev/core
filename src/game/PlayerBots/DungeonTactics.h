@@ -234,6 +234,11 @@ struct DungeonSpreadAura
 {
     uint32 spellId;
     float radius;
+    // Zero: the aura is dangerous for as long as it is there. Otherwise only while its carrier has
+    // less mana than this. Mark of Kazzak goes off when its leech finds the carrier empty, so the
+    // carrier is no danger to anyone until its mana is nearly gone, and walking out at once would
+    // cost a cast every ten seconds for an explosion that a decurse usually prevents.
+    uint32 belowMana;
 };
 
 // A patch of ground worth holding, and the bounds of it.

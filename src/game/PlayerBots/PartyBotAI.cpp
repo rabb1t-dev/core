@@ -649,6 +649,12 @@ static constexpr float PB_RING_MARGIN = 1.5f;
 // this, and everybody else holds still for the first part of the fuse so that only one body is
 // moving. Past PB_BOMB_OTHERS_WAIT_MS of fuse remaining they step regardless.
 static constexpr float PB_BOMB_MARGIN = 3.0f;
+// CloseOnUrgentDispel: a carrier inside this is the dispel's to reach (Dispel Magic's thirty, less
+// a margin); one past PB_URGENT_CLOSE_MAX is somewhere else in the world; and the priest stops this
+// far from it.
+static constexpr float PB_URGENT_DISPEL_REACH = 28.0f;
+static constexpr float PB_URGENT_CLOSE_MAX = 60.0f;
+static constexpr float PB_URGENT_CLOSE_TO = 22.0f;
 static constexpr uint32 PB_BOMB_OTHERS_WAIT_MS = 3500;
 static constexpr uint32 PB_BOMB_WALK_MS = 6000;
 
@@ -2634,7 +2640,10 @@ bool PartyBotAI::ShieldBombCarrier()
             priests.push_back(pMember);
         for (DungeonSpreadAura const& spread : m_tactics->spreadAuras)
         {
-            if (IsRunOutAura(me->GetMapId(), spread.spellId) && pMember->HasAura(spread.spellId))
+            // Not a mana-gated one: Mark of Kazzak's blast is on the carrier's allies, and a
+            // shield on the carrier takes none of it.
+            if (IsRunOutAura(me->GetMapId(), spread.spellId) && !spread.belowMana &&
+                pMember->HasAura(spread.spellId))
             {
                 carriers.push_back(pMember);
                 break;
@@ -13991,6 +14000,16 @@ bool PartyBotAI::StepOutOfGroundHazard()
     return true;
 }
 
+// Whether this carrier's spread aura is a danger to its allies yet. See DungeonSpreadAura::belowMana.
+static bool IsSpreadAuraLive(Unit const* pUnit, DungeonSpreadAura const& spread)
+{
+    if (!pUnit->HasAura(spread.spellId))
+        return false;
+    if (!spread.belowMana)
+        return true;
+    return pUnit->GetPowerType() == POWER_MANA && pUnit->GetPower(POWER_MANA) < spread.belowMana;
+}
+
 float PartyBotAI::SpreadRadiusCarriedBy(Unit const* pUnit) const
 {
     if (!m_tactics || !pUnit || !pUnit->IsAlive())
@@ -13998,7 +14017,7 @@ float PartyBotAI::SpreadRadiusCarriedBy(Unit const* pUnit) const
 
     float widest = 0.0f;
     for (DungeonSpreadAura const& spread : m_tactics->spreadAuras)
-        if (pUnit->HasAura(spread.spellId))
+        if (IsSpreadAuraLive(pUnit, spread))
             widest = std::max(widest, spread.radius);
 
     return widest;
@@ -15160,6 +15179,31 @@ bool PartyBotAI::EscapeBossPulse()
 //
 // Once clear the carrier stands still until it goes off. Every rule below this one would walk it
 // back towards its target, which is the raid.
+// A carrier of a mana-gated spread aura drinks before it gets there. Mark of Kazzak leeches 250 a
+// second and goes off on the carrier's allies at none, so mana is the fuse, and a potion or a rune
+// at two thousand puts it back by five to nine seconds, which is about the time a mage takes to
+// decurse it. Below the gate CarryBombAway walks the carrier out regardless.
+bool PartyBotAI::DrinkForManaBomb()
+{
+    if (!m_tactics || m_tactics->spreadAuras.empty() || me->GetPowerType() != POWER_MANA)
+        return false;
+
+    for (DungeonSpreadAura const& spread : m_tactics->spreadAuras)
+    {
+        if (!spread.belowMana || !me->HasAura(spread.spellId))
+            continue;
+        if (me->GetPower(POWER_MANA) >= spread.belowMana * 2)
+            return false;
+        if (TryUseRestorePotion(CB_POTION_HEALTH_PERCENT, 100.0f) || TryUseRecoveryStone())
+        {
+            NoteTactic("bombdrink", me);
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
 bool PartyBotAI::CarryBombAway()
 {
     if (!m_tactics || m_tactics->spreadAuras.empty() || !me->IsAlive())
@@ -15171,7 +15215,7 @@ bool PartyBotAI::CarryBombAway()
     float radius = 0.0f;
     for (DungeonSpreadAura const& spread : m_tactics->spreadAuras)
     {
-        if (IsRunOutAura(me->GetMapId(), spread.spellId) && me->HasAura(spread.spellId))
+        if (IsRunOutAura(me->GetMapId(), spread.spellId) && IsSpreadAuraLive(me, spread))
         {
             radius = spread.radius;
             break;
@@ -17451,6 +17495,18 @@ bool PartyBotAI::UseSelfResurrection()
     if (!spellId)
         return false;
 
+    // Not up beside a creature that every death heals. Reincarnation and a soulstone stand the bot
+    // up at a fraction of its health, unbuffed, inside Kazzak's hundred-yard Volley, and the second
+    // death is another 70,000. The charge keeps for after the fight.
+    if (Creature* pHealer = FindMinionKillHealerNear())
+    {
+        if (pHealer->IsInCombat())
+        {
+            NoteTactic("noselfres", pHealer);
+            return false;
+        }
+    }
+
     SpellEntry const* pSpellEntry = sSpellMgr.GetSpellEntry(spellId);
     if (!pSpellEntry)
         return false;
@@ -19320,6 +19376,23 @@ void PartyBotAI::UpdateAI(uint32 const diff)
     if (me->GetClass() == CLASS_WARLOCK)
         StopUnsafeHellfire();
 
+    // A cast is not finished on a mana fuse. Mark of Kazzak at two thousand mana is eight seconds
+    // from 4,000 shadow on everyone within fifteen yards, and the casting gate below would hold the
+    // carrier through a whole Frostbolt before it could drink or walk out.
+    if (m_tactics && me->IsNonMeleeSpellCasted(false, false, true) && me->GetPowerType() == POWER_MANA)
+    {
+        for (DungeonSpreadAura const& spread : m_tactics->spreadAuras)
+        {
+            if (spread.belowMana && me->HasAura(spread.spellId) &&
+                me->GetPower(POWER_MANA) < spread.belowMana * 2)
+            {
+                me->InterruptNonMeleeSpells(false);
+                NoteTactic("bombbreak", me);
+                break;
+            }
+        }
+    }
+
     if (me->IsNonMeleeSpellCasted(false, false, true))
     {
         // Come back exactly when the cast ends rather than on the next point of the tick grid.
@@ -20561,6 +20634,7 @@ void PartyBotAI::UpdateInCombatAI()
     // carrying a bomb. See CarryBombAway, SpreadFromMarkedAlly and EscapeBossPulse.
     PB_BAIL_IF(ShieldBombCarrier(), "bombshield");
     PB_BAIL_IF(PurgeBossBuff(), "purge");
+    PB_BAIL_IF(DrinkForManaBomb(), "bombdrink");
     PB_BAIL_IF(CarryBombAway(), "bombcarry");
     PB_BAIL_IF(SpreadFromMarkedAlly(), "spread");
     PB_BAIL_IF(EscapeBossPulse(), "pulse");
@@ -20873,6 +20947,7 @@ void PartyBotAI::UpdateInCombatAI()
     // 25,000 a swing on the tank, and his Volley keeps somebody under the emergency line nearly
     // all fight, so the dispel that waits for nobody to be there would rarely go out at all.
     PB_BAIL_IF(m_role == ROLE_HEALER && DispelUrgentDebuff(), "dispelurgent");
+    PB_BAIL_IF(m_role == ROLE_HEALER && CloseOnUrgentDispel(), "urgentclose");
 
     // Behind the interrupt, which is the better answer to the same cast, and ahead of everything
     // that would rather stand still. See TakeCoverFromCast.
@@ -21029,6 +21104,61 @@ bool PartyBotAI::CheckForDispelTargets()
     }
 
     return false;
+}
+
+// The priest nearest an urgent debuff that no priest can reach walks into dispel range of it.
+//
+// Dispel Magic reaches thirty yards and heals forty, and nothing else moves a healer for a dispel:
+// in past fights one to three raid members stood more than thirty yards from every priest, and on
+// Horde a priest is the only class that can take magic off a friend. Kazzak's Twisted Reflection
+// left on a ranged bot out there is 25,000 healing to him for every Volley it takes, for 45 seconds.
+// One priest goes, the nearest, so the healing does not stop everywhere at once.
+bool PartyBotAI::CloseOnUrgentDispel()
+{
+    SpellEntry const* pDispel = me->GetClass() == CLASS_PRIEST ? m_spells.priest.pDispelMagic : nullptr;
+    if (!pDispel || !me->IsInCombat() || me->IsNonMeleeSpellCasted())
+        return false;
+    if (me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL) || me->HasUnitState(UNIT_STATE_ROOT))
+        return false;
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return false;
+
+    Player* pCarrier = nullptr;
+    float carrierDist = PB_URGENT_CLOSE_MAX;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || !pMember->IsAlive() || !pMember->IsInMap(me) || !CarriesUrgentDispel(pMember, pDispel))
+            continue;
+        float const dist = me->GetDistance(pMember);
+        if (dist <= PB_URGENT_DISPEL_REACH)
+            return false;
+        if (dist < carrierDist)
+        {
+            carrierDist = dist;
+            pCarrier = pMember;
+        }
+    }
+    if (!pCarrier)
+        return false;
+
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pPriest = itr->getSource();
+        if (!pPriest || pPriest == me || !pPriest->IsAlive() || !pPriest->IsInMap(me) ||
+            pPriest->GetClass() != CLASS_PRIEST || !pPriest->AI() || !dynamic_cast<PartyBotAI*>(pPriest->AI()))
+            continue;
+        float const theirs = pPriest->GetDistance(pCarrier);
+        if (theirs < carrierDist || (theirs == carrierDist && pPriest->GetGUIDLow() < me->GetGUIDLow()))
+            return false;
+    }
+
+    float x, y, z;
+    pCarrier->GetClosePoint(x, y, z, me->GetObjectBoundingRadius(), PB_URGENT_CLOSE_TO, pCarrier->GetAngle(me));
+    TagMove(__func__)->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+    NoteTactic("urgentclose", pCarrier);
+    return true;
 }
 
 bool PartyBotAI::DispelUrgentDebuff()
@@ -26904,7 +27034,9 @@ void PartyBotAI::UpdateInCombatAI_Druid()
     // common case rather than the exception, so the form goes. It costs a global cooldown and
     // is paid back by EnterCombatDruidForm further down on a later tick. Not for a tank: a bear
     // that stands up in the middle of a pull hands the boss to whoever is next on the list.
-    if (m_spells.druid.pRebirth && m_role != ROLE_TANK)
+    // Not beside Kazzak either; see UseSelfResurrection.
+    Creature* pDeathHealer = FindMinionKillHealerNear();
+    if (m_spells.druid.pRebirth && m_role != ROLE_TANK && !(pDeathHealer && pDeathHealer->IsInCombat()))
     {
         if (Player* pTarget = SelectResurrectionTarget(m_spells.druid.pRebirth))
         {

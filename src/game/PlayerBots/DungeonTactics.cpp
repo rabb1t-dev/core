@@ -364,6 +364,8 @@ enum LordKazzakData
     // His Thunderclap: a ten yard slow and -35% attack speed on the melee every 7-12 seconds, and
     // dispel type magic.
     SPELL_KAZZAK_THUNDERCLAP    = 8078,
+    // Curse, a 250 mana a second leech on a mana user; at no mana, 21058 on the carrier's allies.
+    SPELL_MARK_OF_KAZZAK        = 21056,
 };
 
 // Shadow Bolt Volley (21341) is radius index 12, a hundred yards. Pets and totems inside that die
@@ -373,6 +375,11 @@ constexpr float KAZZAK_MINION_KILL_RANGE = 110.0f;
 // Cleave (16044) chains to ten targets in front of him. Twelve yards net of his size, as for
 // Kirtonos, keeps everyone but his victim behind his shoulders.
 constexpr float KAZZAK_CLEAVE_CONE_RANGE = 12.0f;
+
+// Mark of Kazzak's explosion, 21058: radius index 18, fifteen yards. The carrier walks out with
+// about four leech ticks left, which at a run is twenty five yards.
+constexpr float KAZZAK_MARK_BLAST_RADIUS = 15.0f;
+constexpr uint32 KAZZAK_MARK_RUN_MANA = 1000;
 
 // The raids whose only entry so far is the totems their fights want. See GetTotemTactics.
 enum RaidTotemCreatures
@@ -801,6 +808,21 @@ constexpr float SCHOLO_KIRTONOS_CONE_RANGE = 12.0f;
 
 DungeonTactics MakeTotemOnlyTactics(uint32 mapId, char const* name,
                                     std::vector<DungeonCreatureTactic> creatures);
+
+// The open world of map 0, for its world boss. Lord Kazzak's whole entry: his Cleave cone; a second
+// tank on his threat list, because a tank death is 70,000 healing to him and his Void Bolt then
+// goes to whoever is next, which is a 3,300 health caster unless another tank is there; and his
+// Mark as a run-out aura once its carrier is nearly empty, since at no mana its leech becomes
+// 4,000 shadow on every ally within fifteen yards (spell 21058, radius index 18).
+DungeonTactics EasternKingdomsTactics()
+{
+    DungeonCreatureTactic kazzak = ConeTactic(NPC_LORD_KAZZAK, KAZZAK_CLEAVE_CONE_RANGE);
+    kazzak.offTankSecondOnThreat = true;
+
+    DungeonTactics tactics = MakeTotemOnlyTactics(MAP_EASTERN_KINGDOMS, "Eastern Kingdoms", { kazzak });
+    tactics.spreadAuras = { { SPELL_MARK_OF_KAZZAK, KAZZAK_MARK_BLAST_RADIUS, KAZZAK_MARK_RUN_MANA } };
+    return tactics;
+}
 
 DungeonTactics const g_dungeonTactics[] =
 {
@@ -3226,10 +3248,7 @@ DungeonTactics const g_dungeonTactics[] =
     // the code that reads m_tactics finds nothing to apply anywhere but next to Kazzak. His other
     // rules -- no pets or totems, the dispels, Shadow Protection -- are keyed on his entry and
     // spells, not on this entry; see IsMinionKillHealer and the functions after it.
-    MakeTotemOnlyTactics(MAP_EASTERN_KINGDOMS, "Eastern Kingdoms",
-    {
-        ConeTactic(NPC_LORD_KAZZAK, KAZZAK_CLEAVE_CONE_RANGE),
-    }),
+    EasternKingdomsTactics(),
 };
 
 // Raids with nothing written down for them yet but the resistances their fights call for. Every
@@ -3885,7 +3904,8 @@ DungeonBossFormation const* FindBossFormationByName(char const* name)
 
 bool IsRunOutAura(uint32 mapId, uint32 spellId)
 {
-    return mapId == MAP_MOLTEN_CORE && spellId == SPELL_GEDDON_LIVING_BOMB;
+    return (mapId == MAP_MOLTEN_CORE && spellId == SPELL_GEDDON_LIVING_BOMB) ||
+           (mapId == MAP_EASTERN_KINGDOMS && spellId == SPELL_MARK_OF_KAZZAK);
 }
 
 float GetPullClearance(uint32 mapId, uint32 creatureEntry, std::vector<uint32>& keepClearOf)
