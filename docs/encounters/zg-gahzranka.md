@@ -1,6 +1,6 @@
 # Gahz'ranka (Zul'Gurub)
 
-Status: server audited, strategy; bot logic in progress.
+Status: logic written, not compiled or run; awaiting the merged build, the independent review and the first pull.
 
 ## Identity
 
@@ -68,3 +68,112 @@ Era raids fought him **in the lake**, mostly round (-11704, -1757), where a Slam
 | Slam comes every 12-20 s, against Era's 24-48 s | 17 Era gaps, none under 22.8 s | **open** | |
 | Frost Breath does 128-172, against Era's 508-697 | 130 Era hits | **open** (server is the easier one) | |
 | His kill is not saved: `GenSaveData` and `LoadSaveData` are given 11 entries and `TYPE_GAHZRANKA` is the twelfth (index 11), so once the instance unloads he can be summoned and looted again | `instance_zulgurub.cpp`, `SetData` / `Load` | **open** (in the raid's favour) | |
+
+## Strategy
+
+**Era raids** (the six fights above) fight him in the lake where he surfaces, everyone close, one tank with a second ready. The water is there for the player's sake: Slam throws the raid 24-40 yards up. Slam itself is a 250 damage nuisance to them, so nobody keeps out of it, and the deaths are people he turned on after a Geyser. No 2005-2006 guide was found or read for this fight; the logs, the script's own notes and the spell data are the sources.
+
+**Here** two things are different, and they decide the plan:
+
+- **Slam is the fight.** At ~2,810 before armour every 12-20 s, it takes ~2,100 off a rogue and ~2,400 off a mage (3,000-3,500 health), and everyone inside 30 yd takes it together. Ranged and healers have no reason to be inside: his combat reach is 15, so a 30 yd spell reaches him from 46.5 yd of his centre, and a 40 yd heal reaches a tank beside him from the ring.
+- **Bots are not thrown,** so they gain nothing from the water, and lose from it (pathing, the Hooktooth Frenzies). They fight him on the beach.
+
+So: the raid waits on the ramp, he comes ashore, the tanks go down to him, and everyone with a ranged spell stays more than 30 yd out on the ramp.
+
+**Recommended twenty:** 2 tanks (Grav and Patch or Vexa), 5 healers (3 priests, 2 shamans), 13 ranged (Nox, mages, warlocks, hunters). Leave rogues and damage warriors out of this one while Slam is as it is; two or three can be carried, more cannot (Budgets). If the user corrects Slam, any composition works.
+
+## Threats to the raid
+
+| Threat | Who it hits | Cost if ignored | What a player does | What our bots did before | Now |
+|---|---|---|---|---|---|
+| Slam | Everyone within 30 yd of his centre | ~2,400 on cloth every 12-20 s: two in a row kill, twenty people is ~40,000 at a time | Stands out of it | Casters settle 20-45 yd out, many inside | Ring of 30 yd for ranged and healers (`GetBossRings`, `EscapeBossPulse`); standoff 17 |
+| Threat reset | Whoever is first back on the list | He runs at a caster and Slams the ramp | Stops until the tank has him | Nothing here | `HoldsForTankAfterThreatWipe`: nobody but a tank casts or swings at him until a tank has threat; second tank keeps threat too |
+| He is moved up the ramp | Ranged and healers | They back away in front of him to the upper ground and its packs | Tank takes him back | Nothing: with 15 yd of reach he does not follow a tank within 17.8 | `LeadRingBossHome` |
+| Massive Geyser | A random player and everyone within 10 yd of them | ~500 each, a cancelled cast | Loosely spread | Heals it | Accepted, within budget: the dry ground is too narrow (about 20 by 11 yd) to spread ten yards apart |
+| Frost Breath | Tank, anyone in his front within 20 yd | ~150 and a slow | Ignores it | Priests would dispel the slow (world boss rule) | Never dispelled (`IsNeverDispelAura`). No frontal cone entry: melee stand behind him already, and walking round him costs more than 150 damage |
+| Melee | Tank | ~240 per second on Grav | Heals | Heals | Same |
+| Falling | The player only | 20-48 percent of health when Slam is taken inside 20 yd | Stays out, lands in water, or Slow Fall | - | In the guide |
+| Hooktooth Frenzies | Swimmers | An elite on the raid | Kills them first or stays dry | - | Bots leave the ring to dry ground only |
+
+## Budgets
+
+**Damage.** 333,100 health. Damage dealers did about 250 per second each on Lord Kazzak (39 attackers, ~6,500 in all, 55 s). Thirteen make ~3,250: 102 s, and ~130 s with a fifth lost to waiting after each Geyser. There is no enrage. Planned for **140 s**; the slowest Era kill read was 158 s.
+
+**Healing**, over 140 s.
+
+| Source | Basis | Per second |
+|---|---|---|
+| Melee on Grav | Kazzak's swings averaged 426 on him over 43 swings, misses included; x 2,560/2,300, every 2.0 s | 237 |
+| Slam on two tanks | 2,810 x ~0.32, every 16 s | 114 |
+| Geyser | 4-8 people x 500 every 20 s | 100-200 |
+| Frost Breath | | 10 |
+| **With no melee damage dealers** | | **~510** |
+| Each rogue or fury warrior | ~2,080 every 16 s | +130 |
+
+At 3.3 healing per mana (Kazzak): 510 per second is ~71,000 healing, **~22,000 mana, against ~35,000 in five healers** plus potions and runes. It closes with a third to spare. Three melee damage dealers make it ~38,000, which is break even. Six do not fit. With Slam at Era's 250 every 24-48 s, a melee damage dealer costs ~6 per second and none of this matters.
+
+**Threat.** Reset at 25 s and every 16-24 s after. The cast takes 1.5 s and he does not move during it, which is the tanks' head start: two of them, against heals already in flight and damage over time already ticking.
+
+**Tank spike.** Crushing blow ~1,350 + Slam ~900 + Geyser 500 + Breath 150 inside two seconds is ~2,900 of Grav's 6,330.
+
+**Resistances.** Under a tenth of the damage is frost. No set.
+
+## Bot logic
+
+Tactics entry, `AddZGGahzranka` in `DungeonTactics.cpp`: `rangedStandoff` and `healerStandoff` 17 (net of both combat reaches: 33.5 yd from his centre), `offTankSecondOnThreat`.
+
+| What | Where | Log line |
+|---|---|---|
+| 30 yd ring, dry ground only, up to 14 yd of climb, no spreading round the circle | `GetBossRings` and the new `DungeonBossRing` fields; `EscapeBossPulse`, `SpreadOnRing` in `PartyBotAI.cpp` | `tactic` rule `pulse`; `pulsestuck` when nowhere was found |
+| Hold for the tank after each Geyser | `HoldsForTankAfterThreatWipe` (existing behaviour, his entry added) | as Shazzrah |
+| Tank brings him home, then stands on the raid's side of him | `PartyBotAI::LeadRingBossHome`, after `coneturn` in the combat loop | rules `ringlead`, `ringstance`; the `ringlead` line has how far off his spot he was |
+| Frost Breath not dispelled | `IsNeverDispelAura` | - |
+
+`LeadRingBossHome` in numbers: more than 11 yd off (-11689, -1777), the tank holding him walks to (-11696, -1782) if that is more than 18 yd from him, which is out of his reach, and he follows. Back within 11 yd, a tank more than 6 yd out on the far side steps to 5 yd from his centre on the raid's side (bearing 35 degrees), because from the ring to the far edge of his reach is 50 yd and a heal is 40.
+
+A ring without the new fields, Shazzrah's, behaves as before.
+
+**Positions**, from the map files. `.harness ground` and `.harness path` need a character standing on the map and nobody is in Zul'Gurub, so **the walk itself is not verified on the navigation mesh**:
+
+| Spot | Height | Dry | Slope |
+|---|---|---|---|
+| Raid waits, (-11656, -1758) | 23.8 | yes | 22 degrees; 38 yd from his home, 34 (flat) from where he appears |
+| His home, (-11689, -1777) | 12.6 | yes | flat |
+| Lead spot, (-11696, -1782) | 12.6 | yes | flat |
+| Ring at 33 yd, bearings 20-50 | 21-22 | yes | under 45, he is in sight from all of it |
+
+Dry ground on the ring runs only from about bearing 10 to 55. A route with no step steeper than 40 degrees joins the upper ground, the waiting spot and his home, 71 yd from top to bottom.
+
+## Timeline walk
+
+From the code, raid waiting at (-11656, -1758), ordered in with `.partybot attackstart` once he is standing on the beach.
+
+- **-20 s.** Lure used. He appears on the lake bottom 46 yd away through the slope, outside his 23 yd aggro range, and walks to the beach. Nobody has an order, so nobody moves.
+- **0 s.** Order. Grav and the second tank run down, 20 yd to his reach. Ranged are already inside 46.5 yd of him and stay where they are, holding fire through the opening.
+- **2-5 s.** Grav hits from the north, at the edge of his reach, on the raid's side: 16 yd from the nearest healers. No `ringstance` needed. Damage opens.
+- **8 s.** Frost Breath on Grav, 20 yd of cone up the ramp; the nearest caster is past 30.
+- **17 s.** Slam: two tanks, ~900 each. Any caster it hits is a caster the ring failed to move.
+- **25 s.** Geyser starts: threat to zero, damage stops. Grav's next swing or Sunder is inside the 1.5 s cast, and damage resumes against his new total. The Geyser lands on a random player: 4-8 casters lose ~500 and a cast.
+- **If a healer beats Grav to it:** he runs at the healer once the cast ends, about 16 yd up the ramp. The healer runs to Grav (`RunToTankFrom`); the others walk out of the new ring, up the ramp. Grav taunts. He is now more than 11 yd off, so Grav walks to the lead spot, he follows, and Grav steps back to the raid's side.
+- **28-37 s.** Second Breath. **29-37 s.** Second Slam. **41-49 s.** Second Geyser, as the first.
+- **100-140 s.** Dead. Healers at about 40 percent mana if no melee damage dealers came.
+
+## Review
+
+Independent review and build are the integrator's, on the merged result. In my own walk: a frontal cone entry was tried and dropped (it turns the tank to the emptiest side, against `ringstance`, for 150 damage); a fixed tank anchor was dropped (the tank would walk back to it while he was on somebody else, and with his reach it cannot move him).
+
+## Residual risks
+
+| Risk | What would show it in the first pull's data |
+|---|---|
+| The ramp is not walkable on the navigation mesh | Bots standing at the top, `path`/`pathshort` lines. Test before the lure: walk the raid down to the beach and back |
+| A caster beats the tanks after a Geyser more than once or twice | His melee on anyone but the two tanks; `ringlead` lines; Slam hits on casters |
+| Ring finds nowhere dry | `pulsestuck` for him |
+| Pets: hunters' and warlocks' pets stand in Slam and die | Pet deaths; damage only, he gains nothing |
+| Healer mana with melee along | `fightsum` mana at zero before he is under 30 percent |
+| The player is thrown | Falling damage on Nox |
+
+## Pulls
+
+| Date | Result | Length | Deaths | Root cause or what worked | Change made |
+|---|---|---|---|---|---|
