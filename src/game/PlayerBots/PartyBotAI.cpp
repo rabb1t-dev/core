@@ -651,6 +651,9 @@ static constexpr float PB_RING_MARGIN = 1.5f;
 // Adrenaline Rush goes up once the rogue cannot afford its builder (Sinister Strike is 40 with
 // Improved Sinister Strike, 45 without).
 static constexpr uint32 PB_ADRENALINE_RUSH_BELOW_ENERGY = 40;
+// Soul Shards a warlock keeps out of combat; the rest are destroyed. See UpdateOutOfCombatAI_Warlock.
+static constexpr uint32 PB_SOUL_SHARD_ITEM = 6265;
+static constexpr uint32 PB_SOUL_SHARD_KEEP = 20;
 static constexpr float PB_BOMB_MARGIN = 3.0f;
 // CloseOnUrgentDispel: a carrier inside this is the dispel's to reach (Dispel Magic's thirty, less
 // a margin); one past PB_URGENT_CLOSE_MAX is somewhere else in the world; and the priest stops this
@@ -18086,6 +18089,73 @@ static bool IsResistSetReason(char const* reason)
 // relative is the upgrade as a share of what the item is worth to this bot. Raw deltas from two
 // different weight rows are not comparable -- a healer's intellect and a warlock's shadow damage are
 // on unrelated scales -- but the fraction of the item that is improvement is.
+// The slot a single-slot item goes in, with a robe counted as a chest and every ranged kind as one.
+// Zero for rings, trinkets and hand weapons, whose two slots and dual wielding make "the slot"
+// more than one question; those keep the comparison against what is worn.
+static uint32 SingleSlotOf(ItemPrototype const* pProto)
+{
+    switch (pProto->InventoryType)
+    {
+        case INVTYPE_ROBE: return INVTYPE_CHEST;
+        case INVTYPE_RANGEDRIGHT:
+        case INVTYPE_THROWN: return INVTYPE_RANGED;
+        case INVTYPE_HEAD: case INVTYPE_NECK: case INVTYPE_SHOULDERS: case INVTYPE_CHEST:
+        case INVTYPE_WAIST: case INVTYPE_LEGS: case INVTYPE_FEET: case INVTYPE_WRISTS:
+        case INVTYPE_HANDS: case INVTYPE_CLOAK: case INVTYPE_SHIELD: case INVTYPE_HOLDABLE:
+        case INVTYPE_RANGED: case INVTYPE_2HWEAPON:
+            return pProto->InventoryType;
+        default:
+            return 0;
+    }
+}
+
+// Whether something this bot already carries, or is already rolling Need on, beats the drop in the
+// same single slot. The drop is scored against what is worn, which says nothing about a better one
+// in the bags waiting for the equip pass, or one on the next roll over. Two necklaces fell off
+// Lord Kazzak two seconds apart on 2026-12-27: Vexa needed both against her old one, won both,
+// wore Blazefury and put Medallion of Grand Marshal Morris in her bags, where it was no use to
+// anybody. UpgradeDelta measures each against the same worn item, so comparing the two deltas
+// compares the items.
+bool PartyBotAI::HasBetterForSlot(ItemPrototype const* pProto, StatWeights const& weights, float delta) const
+{
+    uint32 const slot = SingleSlotOf(pProto);
+    if (!slot)
+        return false;
+
+    auto const beats = [&](ItemPrototype const* pOther, Item const* pItem)
+    {
+        if (!pOther || pOther->ItemId == pProto->ItemId || SingleSlotOf(pOther) != slot ||
+            me->CanUseItem(pOther) != EQUIP_ERR_OK)
+            return false;
+        if (m_role != ROLE_HEALER && !ItemEvaluator::IsUsableArmorClass(me, pOther))
+            return false;
+        return sItemEvaluator.UpgradeDelta(me, pOther, pItem, weights) >= delta;
+    };
+
+    for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
+        if (Item* pItem = me->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
+            if (beats(pItem->GetProto(), pItem))
+                return true;
+    for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
+        if (Bag* pBag = dynamic_cast<Bag*>(me->GetItemByPos(INVENTORY_SLOT_BAG_0, b)))
+            for (uint32 i = 0; i < pBag->GetBagSize(); ++i)
+                if (Item* pItem = pBag->GetItemByPos(uint8(i)))
+                    if (beats(pItem->GetProto(), pItem))
+                        return true;
+
+    if (Group* pGroup = me->GetGroup())
+    {
+        for (Roll const* pOther : pGroup->GetRolls())
+        {
+            auto const vote = pOther->playerVote.find(me->GetObjectGuid());
+            if (vote != pOther->playerVote.end() && vote->second == ROLL_NEED &&
+                beats(sObjectMgr.GetItemPrototype(pOther->itemid), nullptr))
+                return true;
+        }
+    }
+    return false;
+}
+
 bool PartyBotAI::WantsLootItem(ItemPrototype const* pProto, char const*& reason, float& delta,
                                float& relative) const
 {
@@ -18186,6 +18256,13 @@ bool PartyBotAI::WantsLootItem(ItemPrototype const* pProto, char const*& reason,
         // since the instance does not exist until somebody wins it: random-property enchantments
         // are invisible here, which understates a few drops and never overstates one.
         delta = pairJudged ? pairDelta : sItemEvaluator.UpgradeDelta(me, pProto, nullptr, *pWeights);
+
+        if (delta > 0.0f && !pairJudged && HasBetterForSlot(pProto, *pWeights, delta))
+        {
+            reason = "already has or is rolling on a better one for that slot";
+            delta = 0.0f;
+            return false;
+        }
 
         if (delta > 0.0f && pairJudged)
         {
@@ -18472,6 +18549,20 @@ RollVote PartyBotAI::DecideLootRoll(Roll const* pRoll) const
     ItemPrototype const* pProto = sObjectMgr.GetItemPrototype(pRoll->itemid);
     if (!pProto)
         return ROLL_PASS;
+
+    // No roll for what it has no room for. A winner whose bags are full does not get the item:
+    // CountTheRoll leaves it on the corpse, unblocked, and nobody is told. Moxy, carrying sixty nine
+    // Soul Shards, won Fel Infused Leggings off Lord Kazzak on 2026-12-27 and they were never seen
+    // again. A pass hands the roll to whoever wanted it next.
+    {
+        ItemPosCountVec dest;
+        if (me->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, pProto->ItemId, 1) != EQUIP_ERR_OK)
+        {
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] roll bot='%s' passes on '%s' (%u): "
+                     "no room in its bags", me->GetName(), pProto->Name1, pProto->ItemId);
+            return ROLL_PASS;
+        }
+    }
 
     // Thunderfury's parts go to the guild's main tank and nobody else: both Bindings of the
     // Windseeker (Garr, Baron Geddon) and the Essence of the Firelord (Ragnaros). The Bindings are
@@ -23833,6 +23924,18 @@ void PartyBotAI::UpdateInCombatAI_Priest()
 
 void PartyBotAI::UpdateOutOfCombatAI_Warlock()
 {
+    // Shadowburn gives a Soul Shard for every target that dies inside five seconds of it, and a
+    // warlock that finishes trash with it collects them without end: Moxy carried sixty nine,
+    // Grime sixty six and Void forty eight on 2026-12-27, which filled their bags and lost Moxy a
+    // won epic. A summon, a soulstone and a healthstone between fights need a handful.
+    uint32 const shards = me->GetItemCount(PB_SOUL_SHARD_ITEM, false);
+    if (shards > PB_SOUL_SHARD_KEEP)
+    {
+        me->DestroyItemCount(PB_SOUL_SHARD_ITEM, shards - PB_SOUL_SHARD_KEEP, true);
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] shards bot='%s' destroyed %u Soul Shards, kept %u",
+                 me->GetName(), shards - PB_SOUL_SHARD_KEEP, PB_SOUL_SHARD_KEEP);
+    }
+
     if (m_spells.warlock.pDetectInvisibility)
     {
         if (Player* pTarget = SelectBuffTarget(m_spells.warlock.pDetectInvisibility))

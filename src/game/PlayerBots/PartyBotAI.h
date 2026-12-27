@@ -821,6 +821,7 @@ public:
     void UpdateLootRolls();
     bool ShouldDeferRollToPlayers(Roll const* pRoll) const;
     bool DidPlayerNeedRoll(Roll const* pRoll) const;
+    bool HasBetterForSlot(ItemPrototype const* pProto, StatWeights const& weights, float delta) const;
     bool WantsLootItem(ItemPrototype const* pProto, char const*& reason, float& delta,
                        float& relative) const;
     Player const* FindBetterLootFit(Roll const* pRoll, ItemPrototype const* pProto,
