@@ -854,6 +854,11 @@ float const PB_SWARM_RADIUS = 40.0f;
 uint32 const PB_SWARM_MAP_ID = 230;
 uint32 const PB_SPELL_WEAKENED_SOUL = 6788;
 uint32 const PB_SWARM_MIN_FODDER = 4;
+// ZG Arlokk: begin
+// They come two at a time and die in about six seconds, so four at once would be a raid already
+// behind. Two on one mage are worth an Arcane Explosion.
+uint32 const PB_STREAMED_SWARM_MIN = 2;
+// ZG Arlokk: end
 
 // The Lyceum is won on one spot. Every Reservist walks to the group, so standing together turns
 // each of them into a target for every area spell at once, and a bot that drifts off is a lone
@@ -1440,6 +1445,13 @@ bool PartyBotAI::RunAwayFromTarget(Unit* pEnemy)
     if (pEnemy->GetEntry() == 14986)
         return false;
     // ZG Jin'do: end
+
+    // ZG Arlokk: begin
+    // A Prowler outruns everybody and dies where it stands. Backing off it takes it out from under
+    // the area spells and leads it through the rest of the raid.
+    if (IsStreamedAddUnit(pEnemy))
+        return false;
+    // ZG Arlokk: end
 
     // In the Lyceum stack the pile on the bot is what the area spells are for, and running from
     // it drags the stream out of them.
@@ -6777,6 +6789,13 @@ bool PartyBotAI::IsOverThreatCeiling(Unit const* pTarget) const
     if (OnyxiaRangedIgnoresThreat(pTarget))
         return false;
 
+    // ZG Arlokk: begin
+    // Nobody tanks these, so there is no lead to stay under. A tank that is on a Prowler's list
+    // from a shout is there with next to nothing, and measured against that every nuke is refused.
+    if (IsStreamedAddUnit(pTarget))
+        return false;
+    // ZG Arlokk: end
+
     // Leave the opening to whoever is tanking it. The ratio below cannot govern the first
     // seconds of a fight, because it is a share of the tank's threat and the tank has almost
     // none yet, so a single nuke steps over any ceiling drawn from it; and casting into a mob
@@ -6899,6 +6918,19 @@ Player* PartyBotAI::GetThreatReferencePlayer(Unit const* pTarget) const
                         return pHolder;
                     }
     // Azuregos: end
+
+    // ZG Arlokk: begin
+    // Her Gouge takes four fifths of the main tank's threat and hands her to the second tank.
+    // Measured against the main tank by name, the whole raid is then over the ceiling until it has
+    // built all of that back, which is most of her panther form.
+    if (Creature const* pCutter = pTarget->ToCreature())
+        if (IsThreatCutBoss(me->GetMapId(), pCutter->GetEntry()))
+            if (Unit* pOn = pTarget->GetVictim())
+                if (Player* pHolder = pOn->ToPlayer())
+                    if (me->IsInSameGroupWith(pHolder) && GetEffectiveRole(pHolder) == ROLE_TANK &&
+                        threat.getThreat(pHolder) > 0.0f)
+                        return pHolder;
+    // ZG Arlokk: end
 
     // On the list at all is the test, not holding it. A tank with no threat here has not engaged
     // this mob and cannot be the reference for it.
@@ -7300,6 +7332,15 @@ bool PartyBotAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* pSpell
                 // it, and the area spell is what kills it.
                 if (swarm && IsSwarmFodder(pEnemy))
                     continue;
+
+                // ZG Arlokk: begin
+                // Vanished, she is still in this list, still has a victim and has no threat on
+                // anybody, so she reads as a boss about to be pulled off its tank and forbids every
+                // area spell near her, for the forty seconds there is nothing to hit but Prowlers.
+                if (pEnemy->IsCreature() && pEnemy->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE) &&
+                    IsThreatCutBoss(me->GetMapId(), pEnemy->GetEntry()))
+                    continue;
+                // ZG Arlokk: end
 
                 // Trash the instance says to burn down with area damage whoever it is on.
                 if (pEnemy->IsCreature() && IsFreeAreaDamageTarget(me->GetMapId(), pEnemy->GetEntry()))
@@ -7873,6 +7914,14 @@ uint32 PartyBotAI::ScoreFocusCandidate(Unit const* pEnemy) const
                 return PB_FOCUS_ORDERED;
         }
     }
+
+    // ZG Arlokk: begin
+    // Below everything else in the fight, a nearly dead one included: the focus is what the melee
+    // read, and they stay on Arlokk whenever she is there to hit. She is not a valid target while
+    // she is vanished, and the Prowlers are then all there is to pick from.
+    if (IsStreamedAddUnit(pEnemy))
+        return PB_FOCUS_NONE;
+    // ZG Arlokk: end
 
     if (m_tactics)
     {
@@ -12416,6 +12465,12 @@ Unit* PartyBotAI::SelectPeelTarget() const
             if (IsLeftToDamageDealers(pAttacker))
                 continue;
 
+            // ZG Arlokk: begin
+            // Nor for one that is back on its mark two seconds later. The taunt is for her.
+            if (IsStreamedAddUnit(pAttacker))
+                continue;
+            // ZG Arlokk: end
+
             // One peel per target per cooldown. A mob taunted a moment ago is already running at
             // the tank and has not arrived, so its victim is still whoever it was hitting and it
             // reads as needing the taunt again: one capture taunts a single Deviate Adder five
@@ -13080,6 +13135,13 @@ void PartyBotAI::CollectLooseEnemies(std::vector<Unit*>& out) const
             // and the boss and his thirty yard aura followed the tank across the room.
             if (m_role == ROLE_TANK && IsLeftToDamageDealers(pAttacker))
                 continue;
+
+            // ZG Arlokk: begin
+            // Two more every five seconds, none of which stays fetched: a warrior that collects
+            // these does nothing else for the whole fight. The ranged have them.
+            if (IsStreamedAddUnit(pAttacker))
+                continue;
+            // ZG Arlokk: end
 
             if ((pAttacker->GetLevel() + PB_PEEL_LEVEL_FLOOR) < me->GetLevel())
                 continue;
@@ -17276,6 +17338,14 @@ bool PartyBotAI::HoldTacticalStandoff()
         if (standoff <= 0.0f)
             continue;
 
+        // ZG Arlokk: begin
+        // Not from one that has vanished. She goes on following her victim about while she is
+        // invisible, does nothing to it, and the raid would spend those seconds walking away from
+        // something it cannot see.
+        if (pEnemy->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE))
+            continue;
+        // ZG Arlokk: end
+
         // Only what the group is already fighting. Walking away from something nobody has
         // pulled is how a retreat becomes the next pull.
         if (!IsEngagedWithGroup(pEnemy))
@@ -17434,6 +17504,12 @@ bool PartyBotAI::KeepCasterStandoff()
             continue;
         // ZG Jin'do: end
 
+        // ZG Arlokk: begin
+        // The next two are five seconds behind it; see RunAwayFromTarget.
+        if (IsStreamedAddUnit(pEnemy))
+            continue;
+        // ZG Arlokk: end
+
         float const distance = me->GetDistance(pEnemy);
         if (!pCrowder || distance < closest)
         {
@@ -17508,6 +17584,13 @@ bool PartyBotAI::RunToTankFrom(Unit* pChaser)
     if (m_role == ROLE_TANK || IsMovementPinned() || me->IsNonMeleeSpellCasted() ||
        !CanIssueCombatMovement())
         return false;
+
+    // ZG Arlokk: begin
+    // The tank does not take a Prowler, and it is standing in her Whirlwind: the standoff would
+    // walk the bot straight back out. Nor is a vanished Arlokk hitting whoever she is following.
+    if (IsStreamedAddUnit(pChaser) || pChaser->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE))
+        return false;
+    // ZG Arlokk: end
 
     // A spare guard to the tank holding the other guard, not to the main tank beside the boss. Run
     // to Drakkisath's tank, a shaman with a guard on him went from two thirds health to dead in
@@ -20547,6 +20630,10 @@ void PartyBotAI::UpdateAI(uint32 const diff)
             pDesired = pShade;
         // ZG Jin'do: end
 
+        // ZG Arlokk: begin
+        pDesired = SelectStreamedFightTarget(pDesired, pVictim);
+        // ZG Arlokk: end
+
         // In the Lyceum stack the target is whatever has reached the stack, not the group focus.
         // A target outside it is let go rather than held, because holding it is what made the
         // melee walk out to it.
@@ -21692,6 +21779,13 @@ void PartyBotAI::UpdateInCombatAI()
                         !m_tactics->IsSecondOnThreatWanted(pWanted->GetEntry()))
                         continue;
 
+                    // ZG Arlokk: begin
+                    // Vanished, she is still in combat, still in this list and still has a victim.
+                    // Every tank would drop its target each tick to attack what it cannot.
+                    if (pWanted->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE))
+                        continue;
+                    // ZG Arlokk: end
+
                     Unit* pHolder = pWanted->GetVictim();
 
                     // Holding it means hitting it. A tank that has the boss on it while it swings
@@ -21798,7 +21892,11 @@ void PartyBotAI::UpdateInCombatAI()
             // does not buy a second ability, it only spends the attempt and logs the refusal. The
             // ability is cast on the following tick instead, which is what was already happening
             // underneath the failures.
-            if (pVictim && ShouldTauntTarget(pVictim))
+            // ZG Arlokk: begin
+            // While she is vanished a tank hits Prowlers, and a taunt spent on one is not there
+            // when she comes back on a random player.
+            if (pVictim && !IsStreamedAddUnit(pVictim) && ShouldTauntTarget(pVictim))
+            // ZG Arlokk: end
             {
                 for (const auto& pSpellEntry : m_spellListTaunt)
                 {
@@ -22796,6 +22894,7 @@ void PartyBotAI::UpdateInCombatAI_Hunter()
             Unit* pAttacker = *me->GetAttackers().begin();
 
             if (m_spells.hunter.pScareBeast &&
+               !IsStreamedAddUnit(pAttacker) && // ZG Arlokk
                !WouldFearPullExtraEnemies() &&
                 CanTryToCastSpell(pAttacker, m_spells.hunter.pScareBeast))
             {
@@ -23318,8 +23417,123 @@ void PartyBotAI::ResupplyForSwarm()
     }
 }
 
+// ZG Arlokk: begin
+bool PartyBotAI::IsStreamedAddUnit(Unit const* pUnit)
+{
+    Creature const* pCreature = pUnit ? pUnit->ToCreature() : nullptr;
+    return pCreature && IsStreamedAdd(pCreature->GetMapId(), pCreature->GetEntry());
+}
+
+// How far from a bot a streamed add may be for it to be this bot's to kill: thirty yard spells.
+static constexpr float PB_STREAMED_ADD_REACH = 30.0f;
+// A hunter cannot shoot closer than this and has nothing worth doing in melee.
+static constexpr float PB_STREAMED_ADD_HUNTER_FLOOR = 8.0f;
+
+// Arlokk and her Prowlers. The group focus alone puts all the damage on one thing, and either
+// answer loses: on her, two more Prowlers join the pile on the marked player every five seconds,
+// twelve hundred health a second that only area spells touch; on them, she is never killed.
+//
+// Ranged damage dealers take the Prowlers and go back to the focus when none is up. Each keeps the
+// one it has, since they live for a cast or two, and otherwise takes the nearest to it, so the
+// casters do not all put a Frostbolt into the same three thousand health.
+//
+// A tank is on the boss whenever there is a boss to be on. The leader's target and whatever is
+// hitting the group both come ahead of her in a tank's own pick, and one that took a Prowler from
+// there would go from Prowler to Prowler and never be second on her threat list.
+//
+// Melee and healers keep what they were given; ScoreFocusCandidate has the melee on her.
+Unit* PartyBotAI::SelectStreamedFightTarget(Unit* pDesired, Unit* pCurrent) const
+{
+    if (!m_tactics || (m_role != ROLE_RANGE_DPS && m_role != ROLE_TANK) ||
+        !HasStreamedAdds(me->GetMapId()) || !me->IsInCombat() || IsInDuel() || IsPulling())
+        return pDesired;
+
+    // A mark on it is the player saying so.
+    if (pDesired)
+        for (auto markId : m_marksToFocus)
+            if (GetMarkedTarget(markId) == pDesired)
+                return pDesired;
+
+    bool const tank = m_role == ROLE_TANK;
+    bool const hunter = me->GetClass() == CLASS_HUNTER;
+
+    std::list<Unit*> nearby;
+    me->GetEnemyListInRadiusAround(me, tank ? PB_FLEEING_SCAN : PB_STREAMED_ADD_REACH, nearby);
+
+    Unit* pBoss = nullptr;
+    Unit* pNearest = nullptr;
+    float nearest = 0.0f;
+    bool anyAdd = false;
+    for (Unit* pUnit : nearby)
+    {
+        Creature const* pCreature = pUnit ? pUnit->ToCreature() : nullptr;
+        if (!pCreature || !pCreature->IsInCombat() || !IsValidHostileTarget(pUnit))
+            continue;
+
+        if (tank && m_tactics->IsSecondOnThreatWanted(pCreature->GetEntry()))
+        {
+            pBoss = pUnit;
+            continue;
+        }
+
+        if (!IsStreamedAddUnit(pUnit))
+            continue;
+        anyAdd = true;
+
+        if (tank || !IsEngagedWithGroup(pUnit) || !me->IsWithinLOSInMap(pUnit))
+            continue;
+
+        float const distance = me->GetDistance(pUnit);
+        if (hunter && distance < PB_STREAMED_ADD_HUNTER_FLOOR)
+            continue;
+
+        if (pUnit == pCurrent)
+            return pUnit;
+
+        if (!pNearest || distance < nearest)
+        {
+            pNearest = pUnit;
+            nearest = distance;
+        }
+    }
+
+    if (tank)
+    {
+        if (!anyAdd || !pBoss)
+            return pDesired;
+        if (pBoss != pCurrent)
+            NoteTactic("streamtank", pBoss);
+        return pBoss;
+    }
+
+    if (!pNearest)
+        return pDesired;
+
+    NoteTactic("streamedadd", pNearest);
+    return pNearest;
+}
+// ZG Arlokk: end
+
 bool PartyBotAI::IsSwarmFight() const
 {
+    // ZG Arlokk: begin
+    // A stream of adds is a swarm as well, for what is asked of this: a mage with two of them on
+    // it explodes them rather than kiting, the priests shield whoever has the most on them, and
+    // nobody spends a crowd control on one. Only the named adds count, so no other pack in the
+    // instance is handled this way, and the Lyceum's stacking on the leader is not part of it.
+    if (!IsInSwarmArea() && HasStreamedAdds(me->GetMapId()) && !IsInDuel())
+    {
+        std::list<Unit*> around;
+        me->GetEnemyListInRadiusAround(me, PB_SWARM_RADIUS, around);
+        uint32 streamed = 0;
+        for (Unit* pUnit : around)
+            if (IsStreamedAddUnit(pUnit) && IsValidHostileTarget(pUnit) && IsEngagedWithGroup(pUnit) &&
+                ++streamed >= PB_STREAMED_SWARM_MIN)
+                return true;
+        return false;
+    }
+    // ZG Arlokk: end
+
     if (!IsInSwarmArea())
         return false;
 
@@ -25438,6 +25652,7 @@ void PartyBotAI::UpdateInCombatAI_Warlock()
 
         if (m_spells.warlock.pFear &&
             pVictim->GetVictim() == me &&
+           !IsStreamedAddUnit(pVictim) && // ZG Arlokk
            !WouldFearPullExtraEnemies() &&
            !IsSpareControlFight() &&
             CanTryToCastSpell(pVictim, m_spells.warlock.pFear))

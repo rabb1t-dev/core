@@ -957,7 +957,6 @@ void AddZGGahzranka(DungeonTactics& tactics)
     tactics.creatures.push_back(gahzranka);
 }
 // ZG Gahz'ranka: end
-void AddZGArlokk(DungeonTactics& /*tactics*/) {}        // High Priestess Arlokk
 // ZG Jin'do: begin
 enum JindoEncounter
 {
@@ -991,6 +990,38 @@ void AddZGJindo(DungeonTactics& tactics)
     tactics.selfDefenceOnlyEntries.push_back(NPC_JINDO_SHADE);
 }
 // ZG Jin'do: end
+// ZG Arlokk: begin
+// High Priestess Arlokk (boss_arlokk.cpp; docs/encounters/zg-arlokk.md). Thirty five seconds as a
+// troll, thirty five to fifty invisible with her whole threat list at zero, then back behind a
+// random player as a panther for forty five and a troll for thirty, and round again. Two Zulian
+// Prowlers arrive every five seconds throughout, and all of them go for whoever carries her Mark.
+enum ZGArlokkCreatures
+{
+    NPC_ZG_ARLOKK               = 14515,
+    NPC_ZG_ZULIAN_PROWLER       = 15101,
+};
+
+// Outside her Whirlwind (15589), radius index 14, eight yards. HoldTacticalStandoff only walks a
+// bot out once it is three yards inside its band, so twelve is what keeps one from settling at
+// under nine.
+constexpr float ZG_ARLOKK_WHIRLWIND_STANDOFF = 12.0f;
+
+void AddZGArlokk(DungeonTactics& tactics)
+{
+    DungeonCreatureTactic arlokk = {};
+    arlokk.creatureEntry = NPC_ZG_ARLOKK;
+    arlokk.rangedStandoff = ZG_ARLOKK_WHIRLWIND_STANDOFF;
+    arlokk.healerStandoff = ZG_ARLOKK_WHIRLWIND_STANDOFF;
+    // Gouge (12540) stuns her victim for four seconds and the script takes eighty percent of its
+    // threat with it. She turns to whoever is next, which has to be a tank.
+    arlokk.offTankSecondOnThreat = true;
+    tactics.creatures.push_back(arlokk);
+
+    // Three thousand health, dead in six seconds in Era. A polymorphed one heals to full and holds
+    // every area spell within fifteen yards of it.
+    tactics.neverControlEntries.push_back(NPC_ZG_ZULIAN_PROWLER);
+}
+// ZG Arlokk: end
 void AddZGHakkar(DungeonTactics& /*tactics*/) {}        // Hakkar
 
 // Every pack and patrol between the bosses. docs/encounters/zg-trash.md has the evidence for each
@@ -3860,8 +3891,34 @@ bool IsFreeAreaDamageTarget(uint32 mapId, uint32 creatureEntry)
        (creatureEntry == NPC_ZG_BAT || creatureEntry == NPC_ZG_CUB || creatureEntry == NPC_ZG_SKITTERER))
         return true;
     // ZG trash: end
+    // ZG Arlokk: begin
+    if (IsStreamedAdd(mapId, creatureEntry))
+        return true;
+    // ZG Arlokk: end
     return mapId == MAP_MOLTEN_CORE && (creatureEntry == NPC_FLAME_IMP || creatureEntry == NPC_CORE_HOUND);
 }
+
+// ZG Arlokk: begin
+// mob_prowlerAI::UpdateAI: every two seconds a Prowler's threat on its victim goes to zero and it
+// attacks the player with her Mark again, so a taunt or a shout on one lasts two seconds and the
+// tank that spent it has nothing left for her Gouge or her return from Vanish. Era raids killed
+// them with area damage where they arrived: a third of all the raid's damage went into them, and
+// the median Prowler lived 5.8 seconds.
+bool IsStreamedAdd(uint32 mapId, uint32 creatureEntry)
+{
+    return mapId == MAP_ZUL_GURUB && creatureEntry == NPC_ZG_ZULIAN_PROWLER;
+}
+
+bool HasStreamedAdds(uint32 mapId)
+{
+    return mapId == MAP_ZUL_GURUB;
+}
+
+bool IsThreatCutBoss(uint32 mapId, uint32 creatureEntry)
+{
+    return mapId == MAP_ZUL_GURUB && creatureEntry == NPC_ZG_ARLOKK;
+}
+// ZG Arlokk: end
 
 bool IsKilledTogetherPack(uint32 mapId, uint32 creatureEntry)
 {
@@ -4265,6 +4322,11 @@ bool IsPurgeableBossBuff(uint32 mapId, uint32 spellId)
 
 bool HoldsForTankAfterThreatWipe(uint32 mapId, uint32 creatureEntry)
 {
+    // ZG Arlokk: begin
+    // Vanish zeroes her list (ScriptedAI::EnterVanish), and she comes back on a random player.
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_ZG_ARLOKK)
+        return true;
+    // ZG Arlokk: end
     // Gate of Shazzrah: every 41 to 50 seconds (first at 30 to 34) he zeroes his whole threat
     // list, teleports to a random player and attacks them. From zero, whoever does damage first
     // owns him; a raid that keeps casting through the Gate hands him to a mage.
