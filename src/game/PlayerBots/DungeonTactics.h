@@ -606,6 +606,11 @@ struct DungeonPulseAura
     float radius;
 };
 std::vector<DungeonPulseAura> const& GetBossPulseAuras(uint32 mapId);
+// ZG trash: begin
+// The same circle, for a burst that is a cast rather than an aura: everyone walks out while the
+// creature is casting it, and the radius is where it lands. The Bat Rider's Unstable Concoction.
+std::vector<DungeonPulseAura> const& GetBurstCasts(uint32 mapId);
+// ZG trash: end
 
 // A spread aura whose carrier walks out of the raid rather than waiting for the raid to step away
 // from it, unless the carrier is holding an enemy. Baron Geddon's Living Bomb.

@@ -677,6 +677,25 @@ static bool IsRingBoss(Unit const* pUnit)
     return false;
 }
 
+// ZG trash: begin
+// The radius of the burst this unit is casting round itself right now, or 0 (GetBurstCasts).
+static float GetBurstCastRadius(Unit const* pUnit)
+{
+    if (!pUnit || !pUnit->IsAlive() || !pUnit->IsCreature())
+        return 0.0f;
+    std::vector<DungeonPulseAura> const& bursts = GetBurstCasts(pUnit->GetMapId());
+    if (bursts.empty())
+        return 0.0f;
+    Spell const* pSpell = pUnit->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    if (!pSpell || !pSpell->m_spellInfo || pSpell->getState() != SPELL_STATE_PREPARING)
+        return 0.0f;
+    for (DungeonPulseAura const& burst : bursts)
+        if (pSpell->m_spellInfo->Id == burst.spellId)
+            return burst.radius;
+    return 0.0f;
+}
+// ZG trash: end
+
 // Whether this unit is carrying one of its instance's self-centred pulse auras right now.
 static bool IsPulsing(Unit const* pUnit)
 {
@@ -685,6 +704,10 @@ static bool IsPulsing(Unit const* pUnit)
     for (DungeonPulseAura const& pulse : GetBossPulseAuras(pUnit->GetMapId()))
         if (pUnit->HasAura(pulse.spellId))
             return true;
+    // ZG trash: begin
+    if (GetBurstCastRadius(pUnit) > 0.0f)
+        return true;
+    // ZG trash: end
     return false;
 }
 
@@ -13842,6 +13865,22 @@ void PartyBotAI::CollectGroundHazards(std::vector<AvoidCircle>& out) const
     if (Unit* pPulse = FindPulsingBoss(pulseRadius))
         out.push_back({ pPulse->GetPositionX(), pPulse->GetPositionY(), pulseRadius + PB_PULSE_MARGIN });
 
+    // ZG trash: begin
+    // Any other creature casting a burst, not only the nearest: Bat Riders stand in groups, and a
+    // walk out of one Concoction must not end inside the next.
+    if (!GetBurstCasts(me->GetMapId()).empty())
+    {
+        std::list<Unit*> casters;
+        me->GetEnemyListInRadiusAround(me, PB_PULSE_SCAN, casters);
+        for (Unit const* pCaster : casters)
+        {
+            float const burst = GetBurstCastRadius(pCaster);
+            if (burst > 0.0f)
+                out.push_back({ pCaster->GetPositionX(), pCaster->GetPositionY(), burst + PB_PULSE_MARGIN });
+        }
+    }
+    // ZG trash: end
+
     if (m_tactics->groundHazardSpellIds.empty())
         return;
 
@@ -14242,7 +14281,10 @@ Unit* PartyBotAI::FindPulsingBoss(float& radius, bool* pIsRing) const
     // stand in Arcane Explosion because that is where Shazzrah is.
     bool const ringsApply = m_role == ROLE_RANGE_DPS || m_role == ROLE_HEALER;
     std::vector<DungeonBossRing> const& rings = GetBossRings(me->GetMapId());
-    if (pulses.empty() && (!ringsApply || rings.empty()))
+    // ZG trash: begin
+    bool const burstsApply = !GetBurstCasts(me->GetMapId()).empty();
+    // ZG trash: end
+    if (pulses.empty() && !burstsApply && (!ringsApply || rings.empty()))
         return nullptr;
 
     // Asked by several rules in the same tick; the scan is the expensive part.
@@ -14290,6 +14332,22 @@ Unit* PartyBotAI::FindPulsingBoss(float& radius, bool* pIsRing) const
                 }
             }
         }
+
+        // ZG trash: begin
+        // A burst being cast, handled as the pulse it is about to be.
+        if (burstsApply)
+        {
+            float const burst = GetBurstCastRadius(pEnemy);
+            float const distance = me->GetDistance(pEnemy, SizeFactor::None);
+            if (burst > 0.0f && (!pBest || distance < bestDistance))
+            {
+                pBest = pEnemy;
+                bestDistance = distance;
+                radius = burst;
+                bestIsRing = false;
+            }
+        }
+        // ZG trash: end
 
         for (DungeonPulseAura const& pulse : pulses)
         {

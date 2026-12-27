@@ -843,7 +843,106 @@ void AddZGThekal(DungeonTactics& /*tactics*/) {}        // High Priest Thekal, Z
 void AddZGArlokk(DungeonTactics& /*tactics*/) {}        // High Priestess Arlokk
 void AddZGJindo(DungeonTactics& /*tactics*/) {}         // Jin'do the Hexxer
 void AddZGHakkar(DungeonTactics& /*tactics*/) {}        // Hakkar
-void AddZGTrash(DungeonTactics& /*tactics*/) {}         // every pack and patrol between them
+
+// Every pack and patrol between the bosses. docs/encounters/zg-trash.md has the evidence for each
+// number here. The adds that only a boss fight uses are that boss's.
+enum ZulGurubTrash : uint32
+{
+    NPC_ZG_SHADOWCASTER         = 11338,
+    NPC_ZG_SHADOW_HUNTER        = 11339,
+    NPC_ZG_BLOOD_PRIEST         = 11340,
+    NPC_ZG_AXE_THROWER          = 11350,
+    NPC_ZG_HEADHUNTER           = 11351,
+    NPC_ZG_BERSERKER            = 11352,
+    NPC_ZG_BLOOD_DRINKER        = 11353,
+    NPC_ZG_CHAMPION             = 11356,
+    NPC_ZG_SON_OF_HAKKAR        = 11357,
+    NPC_ZG_SOULFLAYER           = 11359,
+    NPC_ZG_CUB                  = 11360,
+    NPC_ZG_TIGER                = 11361,
+    NPC_ZG_PANTHER              = 11365,
+    NPC_ZG_BAT                  = 11368,
+    NPC_ZG_BROODWIDOW           = 11370,
+    NPC_ZG_SERPENT              = 11371,
+    NPC_ZG_ADDER                = 11372,
+    NPC_ZG_HAKKARI_PRIEST       = 11830,
+    NPC_ZG_WITCH_DOCTOR         = 11831,
+    NPC_ZG_VENOMBROOD           = 14532,
+    NPC_ZG_BAT_RIDER            = 14750,
+    NPC_ZG_RAPTOR               = 14821,
+    NPC_ZG_WITHERED_MISTRESS    = 14825,
+    NPC_ZG_SKITTERER            = 14880,
+    NPC_ZG_ATALAI_MISTRESS      = 14882,
+    NPC_ZG_VOODOO_SLAVE         = 14883,
+    NPC_ZG_MAD_SERVANT          = 15111,
+    NPC_ZG_MAD_VOIDWALKER       = 15146,
+
+    SPELL_ZG_VOLLEY             = 22908,    // Shadow Hunter: 300 a second for 6 s, 8 yards
+    SPELL_ZG_CONCOCTION         = 24024,    // Bat Rider: 3 s cast, then 4,375-5,625 fire
+    SPELL_ZG_RAIN_OF_FIRE       = 24669,    // Voodoo Slave: 500 every 2 s for 10 s, 8 yards
+};
+
+// Blood Leech (24437) reaches twenty yards round the Drinker and heals it for every player caught:
+// Era raids fed it a median of twelve players a cast. A caster at twenty one still reaches it.
+constexpr float ZG_BLOOD_LEECH_STANDOFF = 21.0f;
+// Outside a ten yard spell round the creature: Knock Away, Thunderclap, Whirling Trip.
+constexpr float ZG_TEN_YARD_STANDOFF = 12.0f;
+// Unstable Concoction, radius index 13, from the Rider's centre.
+constexpr float ZG_CONCOCTION_RADIUS = 10.0f;
+
+void AddZGTrash(DungeonTactics& tactics)
+{
+    // What dies first in a mixed pack. Healers of the pack, then the Drinker that heals itself off
+    // the raid, then the casters and cursers, then the rest by how hard they hit. The ones that
+    // leave something behind when they die (Broodwidow) go last. The bosses' entries were added
+    // first and so stay ahead of all of these.
+    for (uint32 entry : { NPC_ZG_HAKKARI_PRIEST, NPC_ZG_BLOOD_PRIEST, NPC_ZG_BLOOD_DRINKER,
+                          NPC_ZG_VOODOO_SLAVE, NPC_ZG_WITCH_DOCTOR, NPC_ZG_SHADOWCASTER,
+                          NPC_ZG_WITHERED_MISTRESS, NPC_ZG_ATALAI_MISTRESS, NPC_ZG_SOULFLAYER,
+                          NPC_ZG_SHADOW_HUNTER, NPC_ZG_HEADHUNTER, NPC_ZG_MAD_SERVANT,
+                          NPC_ZG_MAD_VOIDWALKER, NPC_ZG_RAPTOR, NPC_ZG_AXE_THROWER,
+                          NPC_ZG_CHAMPION, NPC_ZG_ADDER, NPC_ZG_SERPENT, NPC_ZG_BAT_RIDER,
+                          NPC_ZG_PANTHER, NPC_ZG_TIGER, NPC_ZG_SON_OF_HAKKAR, NPC_ZG_VENOMBROOD,
+                          NPC_ZG_BROODWIDOW })
+        if (!tactics.IsFocusFirst(entry))
+            tactics.focusFirst.push_back(entry);
+
+    DungeonCreatureTactic drinker = {};
+    drinker.creatureEntry = NPC_ZG_BLOOD_DRINKER;
+    drinker.rangedStandoff = ZG_BLOOD_LEECH_STANDOFF;
+    drinker.healerStandoff = ZG_BLOOD_LEECH_STANDOFF;
+    tactics.creatures.push_back(drinker);
+
+    // Knock Away every ten seconds and Intimidating Roar at fifteen and then every twenty five to
+    // thirty each zero his whole threat list (npc_gurubashi_berserker), so a second tank stays on
+    // it; and the Roar fears everyone within eight yards for eight seconds, which is the melee.
+    DungeonCreatureTactic berserker = TotemTactic(NPC_ZG_BERSERKER, 0, true);
+    berserker.rangedStandoff = ZG_TEN_YARD_STANDOFF;
+    berserker.healerStandoff = ZG_TEN_YARD_STANDOFF;
+    berserker.offTankSecondOnThreat = true;
+    berserker.tremorForTankParty = true;
+    tactics.creatures.push_back(berserker);
+
+    // Whirling Trip: a two second stun on everyone within ten yards, every seven or eight.
+    DungeonCreatureTactic headhunter = {};
+    headhunter.creatureEntry = NPC_ZG_HEADHUNTER;
+    headhunter.rangedStandoff = ZG_TEN_YARD_STANDOFF;
+    headhunter.healerStandoff = ZG_TEN_YARD_STANDOFF;
+    tactics.creatures.push_back(headhunter);
+
+    // Psychic Scream, eight yards; Fear on whoever is tanking it, every seven or eight seconds.
+    for (uint32 entry : { NPC_ZG_HAKKARI_PRIEST, NPC_ZG_SOULFLAYER })
+    {
+        DungeonCreatureTactic fearer = TotemTactic(entry, 0, true);
+        fearer.tremorForTankParty = true;
+        tactics.creatures.push_back(fearer);
+    }
+
+    // Not the Son of Hakkar's Poisonous Cloud (24320): the Hakkar fight needs the raid poisoned
+    // by it before each Blood Siphon.
+    tactics.groundHazardSpellIds.push_back(SPELL_ZG_VOLLEY);
+    tactics.groundHazardSpellIds.push_back(SPELL_ZG_RAIN_OF_FIRE);
+}
 
 DungeonTactics ZulGurubTactics()
 {
@@ -3558,6 +3657,13 @@ DungeonTactics const* GetDungeonTactics(uint32 mapId)
 // hounds from standing back up.
 bool IsFreeAreaDamageTarget(uint32 mapId, uint32 creatureEntry)
 {
+    // ZG trash: begin
+    // Bloodseeker Bats (up to a dozen in a pack), tiger cubs and the Skitterers a Broodwidow
+    // leaves: 3,000 to 5,000 health each and more of them than tanks.
+    if (mapId == MAP_ZUL_GURUB &&
+       (creatureEntry == NPC_ZG_BAT || creatureEntry == NPC_ZG_CUB || creatureEntry == NPC_ZG_SKITTERER))
+        return true;
+    // ZG trash: end
     return mapId == MAP_MOLTEN_CORE && (creatureEntry == NPC_FLAME_IMP || creatureEntry == NPC_CORE_HOUND);
 }
 
@@ -3568,6 +3674,44 @@ bool IsKilledTogetherPack(uint32 mapId, uint32 creatureEntry)
 
 DungeonAddHold GetAddHoldStyle(uint32 mapId, uint32 creatureEntry)
 {
+    // ZG trash: begin
+    // Packs of four to ten elites that hit for 1,000 and more: one to each off-tank and shield
+    // carrier, the kill target to the main tank, as in Molten Core below. The Berserker is left
+    // out, because a second tank belongs on him with the first (offTankSecondOnThreat).
+    if (mapId == MAP_ZUL_GURUB)
+    {
+        switch (creatureEntry)
+        {
+            case NPC_ZG_SHADOWCASTER:
+            case NPC_ZG_SHADOW_HUNTER:
+            case NPC_ZG_BLOOD_PRIEST:
+            case NPC_ZG_AXE_THROWER:
+            case NPC_ZG_HEADHUNTER:
+            case NPC_ZG_BLOOD_DRINKER:
+            case NPC_ZG_CHAMPION:
+            case NPC_ZG_SON_OF_HAKKAR:
+            case NPC_ZG_SOULFLAYER:
+            case NPC_ZG_TIGER:
+            case NPC_ZG_PANTHER:
+            case NPC_ZG_BROODWIDOW:
+            case NPC_ZG_SERPENT:
+            case NPC_ZG_ADDER:
+            case NPC_ZG_HAKKARI_PRIEST:
+            case NPC_ZG_WITCH_DOCTOR:
+            case NPC_ZG_VENOMBROOD:
+            case NPC_ZG_BAT_RIDER:
+            case NPC_ZG_RAPTOR:
+            case NPC_ZG_WITHERED_MISTRESS:
+            case NPC_ZG_ATALAI_MISTRESS:
+            case NPC_ZG_VOODOO_SLAVE:
+            case NPC_ZG_MAD_SERVANT:
+            case NPC_ZG_MAD_VOIDWALKER:
+                return DT_ADD_HOLD_TANKS;
+            default:
+                break;
+        }
+    }
+    // ZG trash: end
     if (mapId != MAP_MOLTEN_CORE)
         return DT_ADD_HOLD_NONE;
     // Ragnaros's Sons of Flame too: each one opens on a random raid member and burns 150 mana every
@@ -3784,6 +3928,21 @@ std::vector<DungeonPulseAura> const& GetBossPulseAuras(uint32 mapId)
     return mapId == MAP_MOLTEN_CORE ? moltenCore : none;
 }
 
+// ZG trash: begin
+std::vector<DungeonPulseAura> const& GetBurstCasts(uint32 mapId)
+{
+    // Unstable Concoction: below forty percent the Bat Rider stands still for three seconds and
+    // blows himself up for about 5,000 fire. He is immune to stuns and silences, so nothing stops
+    // it. Twenty seven of the 154 trash deaths traced in Classic Era logs.
+    static std::vector<DungeonPulseAura> const zulGurub =
+    {
+        { SPELL_ZG_CONCOCTION, ZG_CONCOCTION_RADIUS },
+    };
+    static std::vector<DungeonPulseAura> const none;
+    return mapId == MAP_ZUL_GURUB ? zulGurub : none;
+}
+// ZG trash: end
+
 std::vector<DungeonBossRing> const& GetBossRings(uint32 mapId)
 {
     // Shazzrah's Arcane Explosion (19712): radius index 10, thirty yards, measured from his centre
@@ -3825,6 +3984,11 @@ bool HoldsForTankAfterThreatWipe(uint32 mapId, uint32 creatureEntry)
     // logs show what follows: he swings at whoever is in melee reach with any threat, which in one
     // kill was a rogue taking 2859 a second after the Wrath. Nobody but the tank touches him until
     // the tank has him back.
+    // ZG trash: begin
+    // The Gurubashi Berserker: Knock Away every ten seconds and each Intimidating Roar.
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_ZG_BERSERKER)
+        return true;
+    // ZG trash: end
     return mapId == MAP_MOLTEN_CORE &&
           (creatureEntry == NPC_SHAZZRAH || creatureEntry == NPC_RAGNAROS);
 }
