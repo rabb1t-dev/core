@@ -1620,7 +1620,9 @@ bool ChatHandler::HandleRaidGuildRespecCommand(char* args)
 // .raidguild gear <name>
 // What a member wears and carries, read off the character when it is summoned and off the
 // database when it is not. One gearitem line per equipped slot, slots 0 to 18 for gear and 19
-// to 22 for bags, then one carried line per item entry in the backpack and bags.
+// to 22 for bags, then one carried line per item entry and permanent enchant in the backpack and
+// bags. The enchant is part of the key so an enchanted copy in the bags shows as enchanted: an
+// enchant put on a resist piece with .raidguild enchant was otherwise invisible until it was worn.
 bool ChatHandler::HandleRaidGuildGearCommand(char* args)
 {
     char* nameStr = ExtractArg(&args);
@@ -1649,7 +1651,7 @@ bool ChatHandler::HandleRaidGuildGearCommand(char* args)
             return;
 
         std::vector<std::string> lines;
-        std::map<uint32, uint32> carried;
+        std::map<std::pair<uint32, uint32>, uint32> carried;
         uint32 equipped = 0;
 
         if (Player* pPlayer = sRaidGuildMgr.FindSummonedMember(*pMember))
@@ -1668,7 +1670,7 @@ bool ChatHandler::HandleRaidGuildGearCommand(char* args)
 
             for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
                 if (Item* pItem = pPlayer->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-                    carried[pItem->GetEntry()] += pItem->GetCount();
+                    carried[{ pItem->GetEntry(), pItem->GetEnchantmentId(PERM_ENCHANTMENT_SLOT) }] += pItem->GetCount();
 
             for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
             {
@@ -1679,7 +1681,7 @@ bool ChatHandler::HandleRaidGuildGearCommand(char* args)
 
                 for (uint32 slot = 0; slot < pBag->GetBagSize(); ++slot)
                     if (Item* pItem = pBag->GetItemByPos(uint8(slot)))
-                        carried[pItem->GetEntry()] += pItem->GetCount();
+                        carried[{ pItem->GetEntry(), pItem->GetEnchantmentId(PERM_ENCHANTMENT_SLOT) }] += pItem->GetCount();
             }
 
             uint32 spellDamage = 0;
@@ -1748,7 +1750,7 @@ bool ChatHandler::HandleRaidGuildGearCommand(char* args)
                 }
                 else if ((row.bag == 0 && row.slot >= INVENTORY_SLOT_ITEM_START && row.slot < INVENTORY_SLOT_ITEM_END) ||
                          std::find(equippedBags.begin(), equippedBags.end(), row.bag) != equippedBags.end())
-                    carried[row.itemId] += row.count;
+                    carried[{ row.itemId, row.enchant }] += row.count;
             }
 
             // What the character had when it was last saved on logout, which is only there when
@@ -1788,7 +1790,8 @@ bool ChatHandler::HandleRaidGuildGearCommand(char* args)
         }
 
         for (auto const& itr : carried)
-            lines.push_back(Format("carried name=%s item=%u count=%u", name.c_str(), itr.first, itr.second));
+            lines.push_back(Format("carried name=%s item=%u count=%u enchant=%u", name.c_str(),
+                itr.first.first, itr.second, itr.first.second));
 
         lines.push_back(Format("gear name=%s equipped=%u carried=%u", name.c_str(), equipped, uint32(carried.size())));
         ReplyTo(replyGuid, lines);

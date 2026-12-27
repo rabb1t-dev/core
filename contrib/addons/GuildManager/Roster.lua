@@ -190,6 +190,7 @@ GM:Handle("carried", function(text)
     table.insert(pending.carried, {
         id = tonumber(GM.Field(text, "item") or "") or 0,
         count = tonumber(GM.Field(text, "count") or "") or 1,
+        enchant = tonumber(GM.Field(text, "enchant") or "") or 0,
     })
 end)
 
@@ -350,7 +351,7 @@ function Roster:DrawGear()
     local carried = gear and gear.carried or {}
     for n = 1, CARRIED_SLOTS do
         local item = carried[n]
-        SetItem(detail.carried[n], item and item.id, 0, 0, item and item.count, nil, nil)
+        SetItem(detail.carried[n], item and item.id, item and item.enchant, 0, item and item.count, nil, nil)
         if item then
             detail.carried[n]:Show()
         else
