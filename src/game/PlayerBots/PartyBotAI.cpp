@@ -4921,6 +4921,15 @@ bool PartyBotAI::ShouldBreakHold() const
     if (!pTarget || !pTarget->IsAlive())
         return true;
 
+    // Azuregos: begin
+    // He stops twenty yards from whoever he is chasing, because he can hit them from there, so nobody
+    // need ever be within the twelve below and the raid would stand held until the timeout. He has
+    // arrived once he is close enough to hit whoever he is on.
+    if (GetSplitRing(pTarget) && pTarget->IsInCombat() && pTarget->GetVictim() &&
+        pTarget->CanReachWithMeleeAutoAttack(pTarget->GetVictim()))
+        return true;
+    // Azuregos: end
+
     // Measured against the whole party rather than against this bot alone. A pull is over once the
     // mob reaches the people waiting for it, and the member it walks up to is rarely the one at the
     // back: a hunter standing thirty yards behind the tank is never approached, so on a per-bot test
