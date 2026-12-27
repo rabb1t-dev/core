@@ -214,9 +214,9 @@ static constexpr uint32 PB_MARLI_STEP_OUT_MS = 2500;
 static constexpr float PB_MARLI_STANDBY_DISTANCE = 14.0f;
 static constexpr float PB_MARLI_STANDBY_MIN = 12.5f;
 static constexpr float PB_MARLI_STANDBY_MAX = 17.0f;
-// What a ranged bot may build while every other tank is still webbed and has nothing: about what
-// one makes in the two seconds of melee it gets between its Webs ending and the next being due.
-static constexpr float PB_MARLI_STANDBY_FLOOR = 600.0f;
+// What a ranged bot may build while every other tank is still webbed and has nothing. Low, because
+// with only two tanks the one just freed has a shot or two before the next Webs and no melee.
+static constexpr float PB_MARLI_STANDBY_FLOOR = 250.0f;
 // Under this she has just wiped her threat list.
 static constexpr float PB_MARLI_WIPED_THREAT = 500.0f;
 // ZG Mar'li: end

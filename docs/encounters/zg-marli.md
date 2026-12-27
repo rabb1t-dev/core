@@ -67,7 +67,7 @@ Season of Mastery, not Era.
 
 **What she does after Webs in Era.** In all six web casts that could be followed she went to an
 unwebbed player she had not hit before, for two to four swings. Three of the six died (5,877 taken in
-one case), two survived 2,359 and 2,236, and one could not be followed to an end. Era raids mostly
+one case), two survived 2,359 and 2,236, and the outcome for the sixth was not recorded. Era raids mostly
 absorb this. Their kills are 50 to 98 seconds and see it once; ours will see it three or four times.
 
 No period web source was read. The behaviour above rests on the script, the database and the nine
@@ -103,7 +103,8 @@ easier and needs no change to it: the Webs timers in `PartyBotAI.cpp` are the ea
 - **Raid (20, the user's choice).** Three tanks (Grav, Vexa, Patch), five healers of whom two are
   shamans (Purge, Poison Cleansing Totem) and one Token (Abolish Poison), three rogues for Kick, and
   the rest mages, warlocks and a hunter or two. Three tanks rather than two: with two, the next
-  standby has just spent eight seconds webbed and has about two seconds to build a lead.
+  standby is freed about three seconds before the next Webs can come, so its whole lead is a shot or
+  two from its gun.
 
 ## Threats to the raid
 
@@ -132,8 +133,8 @@ Estimates, not measurements.
   ~20,000 if nobody is cured, every 10-20 s. Kazzak's healers were dry at 70 s on a wipe, and this
   is twice as long: healer mana is the thinnest margin here.
 - **Threat.** Zeroed at 35 s, at every Charge and at 105 s. Ranged stay under 90% of the standby tank,
-  or under 600 while every other tank is webbed. Melee stay under 105% of the tank that has her.
-- **Resistances.** Nature is roughly a third of raid damage. No resistance set and no Nature
+  or under 250 while every other tank is webbed. Melee stay under 105% of the tank that has her.
+- **Resistances.** Volley, Corrosive Poison and the Spawns' poison are nature. No resistance set and no Nature
   Resistance Totem: it would take the air slot from Windfury for about 15% of the poison.
 
 ## Bot logic
@@ -173,8 +174,8 @@ Read from the script against the code, not observed.
 | 37.5 | | Other tanks step out to 14 yd and shoot |
 | 40 | Webs: tank and melee rooted, off the list | Standby leads |
 | 41 | Charge on the standby, threat zeroed | It taunts. Raid waits, then builds under the cap |
-| 48 | Webs end | Webbed tanks walk to her and build |
-| 48.5 | | A tank that was not webbed steps out; one just freed goes straight out and shoots |
+| 48 | Webs end | Webbed tanks free |
+| 49 | | A tank that was not webbed has fought in melee since 41 and steps out; one just freed goes straight out and shoots |
 | 51-61 | Webs again, Charge a second later | As above |
 | 70 | Troll form, **no** threat wipe | Every tank back in melee; ordinary ceilings |
 | 105 | Spider form, threat zeroed | Webs may be due at once, since her timer carried over: standby tanks go out immediately |
