@@ -21,5 +21,6 @@ log it under "extra migrations" at startup. That is a warning, not an error.
 | `20261205084019_world.sql` | Argent Dawn Valor Token gives 75 reputation | 25 |
 | `20261224000000_world.sql` | Head of Onyxia turn-ins are repeatable, so every kill gives the trinket or ring choice and Rallying Cry of the Dragonslayer | Once per character |
 | `20261224010000_world.sql` | Eternal Quintessence (Douse Rune) on a five minute cooldown | One hour |
+| `20261227000000_world.sql` | Zandalar Tribe reputation tripled from every source: Zul'Gurub kills, coin, bijou and other quest turn-ins, and spells | Normal |
 
 Each file's header comment says what it changes and why.
