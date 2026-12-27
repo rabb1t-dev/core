@@ -833,7 +833,59 @@ DungeonTactics EasternKingdomsTactics()
 // field its fight needs (ground hazards, spread auras, focus order, ignored entries). The
 // reasoning for each is in docs/encounters/zg-<slug>.md. A function left empty adds nothing, and
 // the instance then behaves as it did with no entry at all.
-void AddZGJeklik(DungeonTactics& /*tactics*/) {}        // High Priestess Jeklik
+
+// High Priestess Jeklik. Everything here is read off boss_jeklik.cpp; the reasoning, the Classic Era
+// comparison and the timeline are in docs/encounters/zg-jeklik.md.
+enum ZGJeklikData
+{
+    NPC_JEKLIK                      = 14517,
+    // Six at forty seconds, each sent at a random raid member. Also trash in and below her room.
+    NPC_JEKLIK_BLOODSEEKER_BAT      = 11368,
+    // Phase one, over half health.
+    SPELL_JEKLIK_SCREECH            = 6605,
+    // Phase two.
+    SPELL_JEKLIK_MIND_FLAY          = 23953,
+    // Plus two physical damage taken, and a curse: nothing to spend a mage's global cooldown on.
+    SPELL_JEKLIK_CURSE_OF_BLOOD     = 16098,
+    // What trap gameobject 177764 casts, the fire her bombers leave: 750 to everyone in ten yards.
+    SPELL_JEKLIK_LIQUID_FIRE_GROUND = 19628,
+};
+
+constexpr float JEKLIK_PHASE_TWO_PERCENT = 50.0f;
+// Sonic Burst (23918), radius index 9: 1,750 to 2,250 and ten seconds of silence, centre to centre.
+constexpr float JEKLIK_SONIC_BURST_RADIUS = 20.0f;
+// Swoop (23919) is a five yard cone; three more for her size.
+constexpr float JEKLIK_SWOOP_CONE_RANGE = 8.0f;
+// Net of both bounding radii, so a yard or so outside the ring and inside every thirty yard spell.
+constexpr float JEKLIK_STANDOFF = 22.0f;
+// Screech reaches five yards. Twelve and a half is clear of it, and is also just past the ten yards
+// (net) her Charge needs, which goes to the nearest target beyond that: a tank there takes it in
+// plate instead of a caster in cloth.
+constexpr float JEKLIK_SPARE_TANK_RANGE = 12.5f;
+
+void AddZGJeklik(DungeonTactics& tactics)
+{
+    DungeonCreatureTactic jeklik = ConeTactic(NPC_JEKLIK, JEKLIK_SWOOP_CONE_RANGE);
+    jeklik.rangedStandoff = JEKLIK_STANDOFF;
+    jeklik.healerStandoff = JEKLIK_STANDOFF;
+    // Screech fears whoever holds her, and she turns to the next name on her threat list that is
+    // not afraid. That has to be a tank. Tremor for the melee parties: it reaches five yards.
+    jeklik.wantsTremorTotem = true;
+    jeklik.tremorForTankParty = true;
+    jeklik.offTankSecondOnThreat = true;
+    // Great Heal (23954): four seconds, 92,500 to 107,500, every 20 to 25 seconds below half.
+    jeklik.healsBelowPercent = JEKLIK_PHASE_TWO_PERCENT;
+    jeklik.interruptEveryHeal = true;
+    tactics.creatures.push_back(jeklik);
+
+    tactics.groundHazardSpellIds.push_back(SPELL_JEKLIK_LIQUID_FIRE_GROUND);
+
+    // The bats before her. Both are listed because a target as heavy as she is gives way only to an
+    // add that outranks it on this list.
+    tactics.focusFirst.push_back(NPC_JEKLIK_BLOODSEEKER_BAT);
+    tactics.focusFirst.push_back(NPC_JEKLIK);
+}
+
 void AddZGVenoxis(DungeonTactics& /*tactics*/) {}       // High Priest Venoxis
 void AddZGMarli(DungeonTactics& /*tactics*/) {}         // High Priestess Mar'li
 void AddZGMandokir(DungeonTactics& /*tactics*/) {}      // Bloodlord Mandokir and Ohgan
@@ -3596,6 +3648,11 @@ DungeonTactics const* GetDungeonTactics(uint32 mapId)
 // hounds from standing back up.
 bool IsFreeAreaDamageTarget(uint32 mapId, uint32 creatureEntry)
 {
+    // ZG Jeklik: begin
+    // Six bats of 5,341 health, one on each of six random raid members.
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_JEKLIK_BLOODSEEKER_BAT)
+        return true;
+    // ZG Jeklik: end
     return mapId == MAP_MOLTEN_CORE && (creatureEntry == NPC_FLAME_IMP || creatureEntry == NPC_CORE_HOUND);
 }
 
@@ -3732,6 +3789,10 @@ bool GetAddHoldAwayBand(uint32 mapId, uint32 creatureEntry, float& clear, float&
 // outranks the focus rule: without this the raid would stay on him the whole fight.
 uint32 GetKillFirstAddBoss(uint32 mapId, uint32 creatureEntry)
 {
+    // ZG Jeklik: begin
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_JEKLIK_BLOODSEEKER_BAT)
+        return NPC_JEKLIK;
+    // ZG Jeklik: end
     if (mapId == MAP_MOLTEN_CORE && creatureEntry == NPC_FLAMEWAKER_PRIEST)
         return NPC_SULFURON_HARBINGER;
     // Majordomo cannot be killed (static flag UNKILLABLE, and Aegis of Ragnaros below half); the
@@ -3862,9 +3923,49 @@ std::vector<DungeonBossRing> const& GetBossRings(uint32 mapId)
     {
         { NPC_SHAZZRAH, 30.0f },
     };
+    // ZG Jeklik: begin
+    // Sonic Burst, only while she is a bat. Below half she has no area spell round her, and the ring
+    // would only hold the raid still for the fire her bombers drop.
+    static std::vector<DungeonBossRing> const zulGurub =
+    {
+        { NPC_JEKLIK, JEKLIK_SONIC_BURST_RADIUS, JEKLIK_PHASE_TWO_PERCENT },
+    };
+    if (mapId == MAP_ZUL_GURUB)
+        return zulGurub;
+    // ZG Jeklik: end
     static std::vector<DungeonBossRing> const none;
     return mapId == MAP_MOLTEN_CORE ? moltenCore : none;
 }
+
+// ZG Jeklik: begin
+DungeonTimedFear const* GetTimedFear(uint32 mapId, uint32 creatureEntry)
+{
+    static std::vector<DungeonTimedFear> const fears =
+    {
+        // Twelve seconds after the pull and every thirty after that, until half health.
+        { MAP_ZUL_GURUB, NPC_JEKLIK, SPELL_JEKLIK_SCREECH, 12, 30, JEKLIK_SPARE_TANK_RANGE, JEKLIK_PHASE_TWO_PERCENT },
+    };
+    for (DungeonTimedFear const& fear : fears)
+        if (fear.mapId == mapId && fear.creatureEntry == creatureEntry)
+            return &fear;
+    return nullptr;
+}
+
+bool IsChannelToInterrupt(uint32 spellId)
+{
+    // Jeklik's Mind Flay: 750 shadow a second for ten seconds on up to five people. It is only a
+    // periodic aura, which the interrupt scoring otherwise reads as nothing worth stopping. Every
+    // Era kill broke it within four ticks.
+    return spellId == SPELL_JEKLIK_MIND_FLAY;
+}
+
+bool IsTankOnlyDispelAura(uint32 spellId)
+{
+    // Jeklik's Screech: four seconds, dispel type magic. On the tank each second is one she spends
+    // on somebody else. On a rogue it is over before the dispel has paid for itself.
+    return spellId == SPELL_JEKLIK_SCREECH;
+}
+// ZG Jeklik: end
 
 bool IsSeekDecurseAura(uint32 mapId, uint32 spellId)
 {
@@ -3900,6 +4001,11 @@ bool HoldsForTankAfterThreatWipe(uint32 mapId, uint32 creatureEntry)
     // logs show what follows: he swings at whoever is in melee reach with any threat, which in one
     // kill was a rogue taking 2859 a second after the Wrath. Nobody but the tank touches him until
     // the tank has him back.
+    // ZG Jeklik: begin
+    // DoResetThreat as she drops out of bat form at half health.
+    if (mapId == MAP_ZUL_GURUB && creatureEntry == NPC_JEKLIK)
+        return true;
+    // ZG Jeklik: end
     return mapId == MAP_MOLTEN_CORE &&
           (creatureEntry == NPC_SHAZZRAH || creatureEntry == NPC_RAGNAROS);
 }
@@ -4465,6 +4571,10 @@ bool IsUrgentDispelAura(uint32 spellId)
 
 bool IsNeverDispelAura(uint32 casterEntry, uint32 spellId)
 {
+    // ZG Jeklik: begin
+    if (casterEntry == NPC_JEKLIK && spellId == SPELL_JEKLIK_CURSE_OF_BLOOD)
+        return true;
+    // ZG Jeklik: end
     // Kazzak's Thunderclap is dispellable and comes from a world boss, so the rule that accepts
     // every such debuff takes it -- on every melee, every seven to twelve seconds, for the whole
     // fight. That is Garr's Magma Shackles again, the priests' mana spent on a slow, and a Dispel

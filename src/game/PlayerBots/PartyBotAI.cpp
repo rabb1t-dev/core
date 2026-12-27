@@ -3132,6 +3132,13 @@ bool PartyBotAI::CoverPackBoss()
         return false;
     }
 
+    // ZG Jeklik: begin
+    // Not her: when Screech sends the main tank running it is the spare tank that has her
+    // (StepClearOfTimedFear), and a damage warrior covering would taunt her off it.
+    if (GetTimedFear(me->GetMapId(), pBoss->GetEntry()))
+        return false;
+    // ZG Jeklik: end
+
     // Armed once the main tank has reached the boss this fight. Before that the boss is simply
     // not picked up yet: on the Majordomo pull Grav was 17 to 21 yards out at the first tick, and
     // Ziggy and Rattle both ran in to cover a boss he was a second from taking.
@@ -10919,6 +10926,11 @@ static uint32 ScoreSpellForInterrupt(SpellEntry const* pSpellEntry, Unit const* 
     if (!pSpellEntry)
         return PB_INTERRUPT_NONE;
 
+    // ZG Jeklik: begin
+    if (IsChannelToInterrupt(pSpellEntry->Id))
+        return PB_INTERRUPT_HEAL;
+    // ZG Jeklik: end
+
     // Crowd control first, ahead of healing. A landed sleep on the healer loses the fight; a
     // landed heal only makes it longer. Asked of the mechanic rather than of a list of spell ids,
     // so it covers Sleep, Druid's Slumber and Naralex's Nightmare without naming any of them, and
@@ -13984,6 +13996,112 @@ bool PartyBotAI::StepClearOfDyingBurst()
     return false;
 }
 
+// ZG Jeklik: begin
+// The spare tank out of a boss's timed area fear before it lands (DungeonTimedFear).
+//
+// Jeklik's Screech fears everyone within five yards for four seconds, at twelve seconds and every
+// thirty after, and she turns to the highest name on her threat list that is not afraid. With both
+// tanks beside her that is a healer or a mage, and her Sonic Burst comes a second later, on top of
+// them. So a tank she is not on steps out just before, and is there to take her.
+//
+// Predicted from the boss's own combat time until the fear has been seen once, and from the last
+// one after that. It can only come late, never early: she casts one thing a second and the others
+// may go first. A window that passes unseen rolls on by the repeat, a little wider each time.
+bool PartyBotAI::StepClearOfTimedFear()
+{
+    static uint32 const PB_TIMED_FEAR_LEAD = 3;
+    static uint32 const PB_TIMED_FEAR_SLACK = 3;
+
+    if (m_role != ROLE_TANK || !me->IsInCombat() || !me->IsAlive())
+        return false;
+
+    // Its own target, or the main tank's when it is on one of her bats.
+    Unit* pVictim = me->GetVictim();
+    Creature* pBoss = pVictim ? pVictim->ToCreature() : nullptr;
+    DungeonTimedFear const* pFear = pBoss ? GetTimedFear(me->GetMapId(), pBoss->GetEntry()) : nullptr;
+    if (!pFear)
+    {
+        Player* pMainTank = GetGroupMainTank();
+        pVictim = pMainTank && pMainTank != me && pMainTank->IsInMap(me) ? pMainTank->GetVictim() : nullptr;
+        pBoss = pVictim ? pVictim->ToCreature() : nullptr;
+        pFear = pBoss ? GetTimedFear(me->GetMapId(), pBoss->GetEntry()) : nullptr;
+    }
+    Group* pGroup = me->GetGroup();
+    if (!pFear || !pGroup || !pBoss->IsAlive() || !pBoss->IsInCombat() ||
+        pBoss->GetHealthPercent() < pFear->abovePercent)
+        return false;
+
+    uint32 const combat = uint32(pBoss->GetCombatTime(false));
+    if (m_timedFearBoss != pBoss->GetObjectGuid() || combat < m_timedFearSeen)
+    {
+        m_timedFearBoss = pBoss->GetObjectGuid();
+        m_timedFearSeen = 0;
+    }
+
+    // Seen on anybody, this bot included. Four seconds long, so the first sight of it is the cast.
+    if (!m_timedFearSeen || combat - m_timedFearSeen > pFear->repeatSeconds / 2)
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player const* pMember = itr->getSource();
+            if (pMember && pMember->IsAlive() && pMember->IsInMap(me) && pMember->HasAura(pFear->spellId))
+            {
+                m_timedFearSeen = combat ? combat : 1;
+                break;
+            }
+        }
+
+    uint32 due = m_timedFearSeen ? m_timedFearSeen + pFear->repeatSeconds : pFear->firstSeconds;
+    uint32 slack = PB_TIMED_FEAR_SLACK;
+    while (combat > due + slack)
+    {
+        due += pFear->repeatSeconds;
+        slack += PB_TIMED_FEAR_SLACK;
+    }
+    if (combat + PB_TIMED_FEAR_LEAD < due)
+        return false;
+
+    // Only with another tank holding her, on its feet. Whoever has her stays.
+    Unit const* pHolder = pBoss->GetVictim();
+    Player const* pTank = pHolder ? pHolder->ToPlayer() : nullptr;
+    if (!pTank || pTank == me || GetEffectiveRole(pTank) != ROLE_TANK ||
+        pTank->HasAuraType(SPELL_AURA_MOD_FEAR))
+        return false;
+
+    if (me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL) || me->HasUnitState(UNIT_STATE_ROOT))
+        return false;
+
+    if (me->GetDistance2d(pBoss, SizeFactor::None) >= pFear->clearRange - 1.0f)
+    {
+        // There. Wait rather than chase back in.
+        if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE)
+        {
+            me->GetMotionMaster()->Clear(false, true);
+            me->GetMotionMaster()->MoveIdle();
+            me->StopMoving();
+        }
+        return true;
+    }
+
+    if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE &&
+        m_timedFearStepMs && WorldTimer::getMSTimeDiff(m_timedFearStepMs, WorldTimer::getMSTime()) < 2000)
+        return true;
+
+    float x, y, z;
+    if (!FindSpotClearOfPoint(pBoss->GetPositionX(), pBoss->GetPositionY(), pFear->clearRange, 14.0f,
+                              x, y, z, pFear->clearRange + 7.0f))
+        return false;
+
+    if (IsCombatLogged())
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[BotCombat] fearstep bot='%s' left '%s' (hp=%.0f, on '%s') at %us for the fear due at %us",
+                 me->GetName(), pBoss->GetName(), pBoss->GetHealthPercent(), pTank->GetName(), combat, due);
+    NoteTactic("fearstep", pBoss);
+    m_timedFearStepMs = WorldTimer::getMSTime();
+    TagMove(__func__)->MovePoint(0, x, y, z, MOVE_PATHFINDING | MOVE_RUN_MODE);
+    return true;
+}
+// ZG Jeklik: end
+
 bool PartyBotAI::StepOutOfGroundHazard()
 {
     if (!m_tactics || m_tactics->groundHazardSpellIds.empty())
@@ -14328,6 +14446,10 @@ Unit* PartyBotAI::FindPulsingBoss(float& radius, bool* pIsRing) const
             {
                 if (pEnemy->GetEntry() != ring.creatureEntry)
                     continue;
+                // ZG Jeklik: begin
+                if (ring.abovePercent > 0.0f && pEnemy->GetHealthPercent() < ring.abovePercent)
+                    continue;
+                // ZG Jeklik: end
                 float const distance = me->GetDistance(pEnemy, SizeFactor::None);
                 if (!pBest || distance < bestDistance)
                 {
@@ -16182,6 +16304,13 @@ bool PartyBotAI::IsBossTankFor(Unit* pBoss) const
         if (!pMember || pMember == me || !pMember->IsAlive() || pMember->GetMap() != me->GetMap() ||
             GetEffectiveRole(pMember) != ROLE_TANK || SpreadRadiusCarriedBy(pMember) > 0.0f)
             continue;
+
+        // ZG Jeklik: begin
+        // Nor one that is running in fear: it keeps the most threat and can do nothing with it, and
+        // waiting for it leaves the boss on a healer for the length of the fear.
+        if (pMember->HasAuraType(SPELL_AURA_MOD_FEAR))
+            continue;
+        // ZG Jeklik: end
 
         float const theirs = threat.getThreat(pMember);
         if (theirs > mine || (theirs == mine && pMember->GetGUIDLow() < me->GetGUIDLow()))
@@ -20855,6 +20984,9 @@ void PartyBotAI::UpdateInCombatAI()
     PB_BAIL_IF(SeekDecurse(), "seekdecurse");
     PB_BAIL_IF(StepOutOfGroundHazard(), "groundhazard");
     PB_BAIL_IF(StepClearOfDyingBurst(), "deathburst");
+    // ZG Jeklik: begin
+    PB_BAIL_IF(StepClearOfTimedFear(), "timedfear");
+    // ZG Jeklik: end
     PB_BAIL_IF(SpreadFromAllies(), "allyspread");
 
     // Before the rotation, because standing in the swing radius of something that has been frozen

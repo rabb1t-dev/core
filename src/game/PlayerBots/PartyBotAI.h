@@ -301,6 +301,13 @@ public:
     // A set piece for this bot's class, and nobody else in the group is of a class that wears it.
     bool IsOnlyWearerOfSetPiece(ItemPrototype const* pProto) const;
     bool StepClearOfDyingBurst();
+    // ZG Jeklik: begin
+    // A tank the boss is not on, out of its timed area fear before it lands (DungeonTimedFear).
+    bool StepClearOfTimedFear();
+    ObjectGuid m_timedFearBoss;
+    uint32 m_timedFearSeen = 0;     // the boss's combat time, in seconds, when the last one landed
+    uint32 m_timedFearStepMs = 0;
+    // ZG Jeklik: end
     Creature* GetPackBossHold() const;
     bool HoldPackBoss();
     bool CoverPackBoss();

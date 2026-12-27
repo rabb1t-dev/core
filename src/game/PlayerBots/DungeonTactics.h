@@ -618,11 +618,34 @@ std::vector<DungeonPulseAura> const& GetBossPulseAuras(uint32 mapId);
 bool IsRunOutAura(uint32 mapId, uint32 spellId);
 // A boss whose own area spell goes off round it on a timer for the whole fight, with no aura to
 // see it by: ranged and healers keep outside the radius (centre to centre), melee and tanks do not.
-struct DungeonBossRing { uint32 creatureEntry; float radius; };
+// abovePercent ends the ring once the boss's health is under it, for a boss that only does this in
+// its first phase. Zero keeps the ring for the whole fight.
+struct DungeonBossRing { uint32 creatureEntry; float radius; float abovePercent = 0.0f; };
 std::vector<DungeonBossRing> const& GetBossRings(uint32 mapId);
 // A boss that wipes its own threat list mid-fight. Nobody but a tank adds threat to it until a
 // tank holds it again.
 bool HoldsForTankAfterThreatWipe(uint32 mapId, uint32 creatureEntry);
+// ZG Jeklik: begin
+// An instant area fear on a timer that a spare tank can walk out of beforehand, so that one tank
+// is on its feet when it lands. Seconds are from the pull; clearRange is centre to centre; the rule
+// stops below abovePercent health. nullptr for every other creature.
+struct DungeonTimedFear
+{
+    uint32 mapId;
+    uint32 creatureEntry;
+    uint32 spellId;
+    uint32 firstSeconds;
+    uint32 repeatSeconds;
+    float clearRange;
+    float abovePercent;
+};
+DungeonTimedFear const* GetTimedFear(uint32 mapId, uint32 creatureEntry);
+// A channelled spell worth an interrupt though it neither heals nor controls: it damages several
+// raid members for as long as it runs.
+bool IsChannelToInterrupt(uint32 spellId);
+// A short fear dispelled off a tank ahead of any heal, and off nobody else.
+bool IsTankOnlyDispelAura(uint32 spellId);
+// ZG Jeklik: end
 
 // A boss that never moves, fought from a fixed plan: where each bot stands, by role, measured on
 // the floor of the room. Ragnaros is the case. He is rooted in his pool, knocks everyone within

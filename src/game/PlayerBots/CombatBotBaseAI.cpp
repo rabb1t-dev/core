@@ -4125,6 +4125,27 @@ bool CombatBotBaseAI::IsWorthDispelling(Unit const* pTarget, SpellEntry const* p
                 continue;
         }
 
+        // ZG Jeklik: begin
+        // Nor is a silence on a body with no mana: Jeklik's Sonic Burst silences every warrior and
+        // rogue round her for ten seconds, every twenty, and none of them notices.
+        if (pTarget->GetPowerType() != POWER_MANA)
+        {
+            bool silenceOnly = false;
+            for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                if (pProto->EffectApplyAuraName[i] == SPELL_AURA_MOD_SILENCE)
+                    silenceOnly = true;
+            for (uint8 i = 0; i < MAX_EFFECT_INDEX && silenceOnly; ++i)
+                if (pProto->EffectApplyAuraName[i] != 0 && pProto->EffectApplyAuraName[i] != SPELL_AURA_MOD_SILENCE)
+                    silenceOnly = false;
+            if (silenceOnly)
+                continue;
+        }
+
+        // A tank's gets the urgent road (CarriesUrgentDispel); nobody else's is worth a cast.
+        if (IsTankOnlyDispelAura(pProto->Id))
+            continue;
+        // ZG Jeklik: end
+
         // A movement slow and nothing else is never worth it, a boss's included. Garr's Magma
         // Shackles is one, recast over everyone near him for the whole fight: on 2026-12-24 the
         // five priests cast Dispel Magic 164 times in the first two minutes, 172 Shackles removed,
@@ -4248,6 +4269,12 @@ bool CombatBotBaseAI::CarriesUrgentDispel(Unit const* pTarget, SpellEntry const*
         SpellEntry const* pProto = pHolder->GetSpellProto();
         if (pProto && ((1 << pProto->Dispel) & dispelMask) && IsUrgentDispelAura(pProto->Id))
             return true;
+        // ZG Jeklik: begin
+        if (pProto && ((1 << pProto->Dispel) & dispelMask) && IsTankOnlyDispelAura(pProto->Id))
+            if (Player const* pMember = pTarget->ToPlayer())
+                if (GetEffectiveRole(pMember) == ROLE_TANK)
+                    return true;
+        // ZG Jeklik: end
     }
     return false;
 }
