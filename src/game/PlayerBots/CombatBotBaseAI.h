@@ -376,6 +376,11 @@ public:
     // A creature within reach whose every kill of a pet or totem heals it (IsMinionKillHealer), or
     // null. Answered from a one second cache: the search walks a hundred yards of grid.
     Creature* FindMinionKillHealerNear() const;
+    // ZG Hakkar: begin
+    // Hakkar while somebody is fighting him within 150 yards of this bot, or null. Cached for half
+    // a second. Poison is kept, pets stay away and the raid follows the siphon plan while it answers.
+    Creature* FindFightingHakkar() const;
+    // ZG Hakkar: end
     // A shaman next to such a creature takes back every totem it has down. True when it is near
     // one, whether or not there was anything to take back.
     bool RecallTotemsNearMinionKillHealer();
@@ -1257,6 +1262,10 @@ public:
     bool m_dispelUrgentOnly = false;
     mutable uint32 m_minionKillHealerCheckMs = 0;
     mutable ObjectGuid m_minionKillHealerGuid;
+    // ZG Hakkar: begin
+    mutable uint32 m_hakkarCheckMs = 0;
+    mutable ObjectGuid m_hakkarGuid;
+    // ZG Hakkar: end
     // Told to hold a spot and wait for the fight to arrive, rather than closing on it. Lives here
     // rather than with the rest of the party bot's pull state so that BeginChasing, which every
     // class rotation reaches for and which is defined on this class, can decline. A battleground bot

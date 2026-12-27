@@ -1185,7 +1185,6 @@ void AddZGEdgeOfMadness(DungeonTactics& tactics)
     tactics.groundHazardSpellIds.push_back(SPELL_WUSHOOLAY_CLOUD);
 }
 // ZG Edge of Madness: end
-void AddZGHakkar(DungeonTactics& /*tactics*/) {}        // Hakkar
 
 // Every pack and patrol between the bosses. docs/encounters/zg-trash.md has the evidence for each
 // number here. The adds that only a boss fight uses are that boss's.
@@ -1286,6 +1285,34 @@ void AddZGTrash(DungeonTactics& tactics)
     tactics.groundHazardSpellIds.push_back(SPELL_ZG_VOLLEY);
     tactics.groundHazardSpellIds.push_back(SPELL_ZG_RAIN_OF_FIRE);
 }
+// ZG Hakkar: begin
+enum ZGHakkarIds
+{
+    NPC_ZG_HAKKAR               = 14834,
+};
+
+// Hakkar. The siphon cycle -- a Son of Hakkar fetched, held and killed in the middle of the raid --
+// is PartyBotAI::UpdateHakkarPlan; the table carries the two things it has fields for.
+//
+// Cause Insanity (24327) charms his tank for ten seconds every twenty to twenty five, so a second
+// tank stays on his threat list all fight. He cannot be taunted: see GetHakkarThreatReference for
+// how the damage dealers are kept under that second tank.
+//
+// Corrupted Blood (24328) is 875 to 1,125 shadow and 200 every two seconds for ten in ten yards
+// (radius index 13) round a random target, every 14 to 16 seconds, and no dispel removes it. Eleven
+// yards between ranged and healers keeps each cast to one of them. The raid stands together only
+// for the ten seconds round each Son's death.
+//
+// No Tremor Totem: it skips a charmed tank, who is its enemy for as long as the charm lasts.
+void AddZGHakkar(DungeonTactics& tactics)
+{
+    DungeonCreatureTactic hakkar = {};
+    hakkar.creatureEntry = NPC_ZG_HAKKAR;
+    hakkar.offTankSecondOnThreat = true;
+    hakkar.allySpreadRadius = 11.0f;
+    tactics.creatures.push_back(hakkar);
+}
+// ZG Hakkar: end
 
 DungeonTactics ZulGurubTactics()
 {
