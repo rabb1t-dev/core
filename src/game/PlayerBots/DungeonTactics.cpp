@@ -828,6 +828,51 @@ DungeonTactics EasternKingdomsTactics()
     return tactics;
 }
 
+// Zul'Gurub, built from one function per encounter so that each can be written, reviewed and
+// merged on its own. Each function appends to the entry: its creatures, and any instance-wide
+// field its fight needs (ground hazards, spread auras, focus order, ignored entries). The
+// reasoning for each is in docs/encounters/zg-<slug>.md. A function left empty adds nothing, and
+// the instance then behaves as it did with no entry at all.
+void AddZGJeklik(DungeonTactics& /*tactics*/) {}        // High Priestess Jeklik
+void AddZGVenoxis(DungeonTactics& /*tactics*/) {}       // High Priest Venoxis
+void AddZGMarli(DungeonTactics& /*tactics*/) {}         // High Priestess Mar'li
+void AddZGMandokir(DungeonTactics& /*tactics*/) {}      // Bloodlord Mandokir and Ohgan
+void AddZGEdgeOfMadness(DungeonTactics& /*tactics*/) {} // Gri'lek, Hazza'rah, Renataki, Wushoolay
+void AddZGGahzranka(DungeonTactics& /*tactics*/) {}     // Gahz'ranka
+void AddZGThekal(DungeonTactics& /*tactics*/) {}        // High Priest Thekal, Zealot Lor'Khan, Zealot Zath
+void AddZGArlokk(DungeonTactics& /*tactics*/) {}        // High Priestess Arlokk
+void AddZGJindo(DungeonTactics& /*tactics*/) {}         // Jin'do the Hexxer
+void AddZGHakkar(DungeonTactics& /*tactics*/) {}        // Hakkar
+void AddZGTrash(DungeonTactics& /*tactics*/) {}         // every pack and patrol between them
+
+DungeonTactics ZulGurubTactics()
+{
+    DungeonTactics tactics = MakeTotemOnlyTactics(MAP_ZUL_GURUB, "Zul'Gurub", {});
+    AddZGJeklik(tactics);
+    AddZGVenoxis(tactics);
+    AddZGMarli(tactics);
+    AddZGMandokir(tactics);
+    AddZGEdgeOfMadness(tactics);
+    AddZGGahzranka(tactics);
+    AddZGThekal(tactics);
+    AddZGArlokk(tactics);
+    AddZGJindo(tactics);
+    AddZGHakkar(tactics);
+    AddZGTrash(tactics);
+    return tactics;
+}
+
+// The open world of Kalimdor, for its world boss, in the shape of EasternKingdomsTactics.
+// See docs/encounters/azuregos.md.
+void AddAzuregos(DungeonTactics& /*tactics*/) {}
+
+DungeonTactics KalimdorTactics()
+{
+    DungeonTactics tactics = MakeTotemOnlyTactics(MAP_KALIMDOR, "Kalimdor", {});
+    AddAzuregos(tactics);
+    return tactics;
+}
+
 DungeonTactics const g_dungeonTactics[] =
 {
     {
@@ -3253,6 +3298,11 @@ DungeonTactics const g_dungeonTactics[] =
     // rules -- no pets or totems, the dispels, Shadow Protection -- are keyed on his entry and
     // spells, not on this entry; see IsMinionKillHealer and the functions after it.
     EasternKingdomsTactics(),
+
+    // Zul'Gurub and the open world of Kalimdor, each assembled from per-encounter functions; see
+    // ZulGurubTactics and KalimdorTactics.
+    ZulGurubTactics(),
+    KalimdorTactics(),
 };
 
 // Raids with nothing written down for them yet but the resistances their fights call for. Every
