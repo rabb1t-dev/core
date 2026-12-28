@@ -228,6 +228,11 @@ Every bot with stat weights chooses what to wear with the same engine (`ItemEval
 - **Armour class.** Except for healers, a bot only wears the heaviest armour class it is trained
   in, or one step below it. Costume pieces (dresses, shirts) are never worn.
 - **Shields.** A tank of a class that can use a shield always wears one.
+- **Weapons a class only carries.** A hunter's melee weapon, and a warrior's or rogue's bow or gun, count
+  for their stats and a tenth of their damage. When one drops, the classes that fight with it come first:
+  a hunter needs a dagger only if nobody else does, and gets a gun ahead of any warrior.
+- **One hand against a two-hander.** A bot holding a two-hander weighs a one-hander together with the best
+  other one it carries, or alone if it carries none, never against its empty off hand.
 - **Nothing is destroyed by the equip pass.** Displaced gear goes to the bags.
 
 The equip pass runs when a member is summoned, after it wins or is given an item, after a trade,

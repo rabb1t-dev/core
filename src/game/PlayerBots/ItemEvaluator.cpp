@@ -462,8 +462,20 @@ static float SetEffectWorth(StatWeights const& w)
     return SET_EFFECT_STAT_POINTS * best;
 }
 
+// What a weapon's own damage is worth in the hand a class does not fight with: a hunter's melee
+// weapon, a warrior's or rogue's bow. Those are carried for their stats. Weighed in full, Fang of the
+// Faceless was worth 803 to Thorn, a hunter who swung ten times in the whole Hakkar fight, and took it
+// from both rogues; and the gun off the same kill went to a warrior ahead of him.
+static float const IDLE_WEAPON_SHARE = 0.1f;
+
 float ItemEvaluator::Score(ResolvedStats const& s, StatWeights const& w) const
 {
+    float const meleeShare = w.classId == CLASS_HUNTER ? IDLE_WEAPON_SHARE : 1.0f;
+    float const rangedShare = w.classId == CLASS_WARRIOR || w.classId == CLASS_ROGUE ? IDLE_WEAPON_SHARE : 1.0f;
+    float const avgHit = (s.avg_hit - s.ranged_avg_hit) * meleeShare + s.ranged_avg_hit * rangedShare;
+    float const dps = (s.dps - s.ranged_dps) * meleeShare + s.ranged_dps * rangedShare;
+    float const speed = (s.speed - s.ranged_speed) * meleeShare + s.ranged_speed * rangedShare;
+
     // The best of the spec's schools rather than their sum: a spec casting two schools
     // spends each cast in one of them.
     int32 schoolDamage = 0;
@@ -472,9 +484,9 @@ float ItemEvaluator::Score(ResolvedStats const& s, StatWeights const& w) const
             schoolDamage = std::max(schoolDamage, s.spdmg_school[school]);
 
     return float(schoolDamage) * w.spdmg
-         + s.avg_hit * w.avg_hit
-         + s.dps * w.dps
-         + s.speed * w.speed
+         + avgHit * w.avg_hit
+         + dps * w.dps
+         + speed * w.speed
          + float(s.armor) * w.armor
          + float(s.stam) * w.stam
          + float(s.spi) * w.spi
@@ -551,6 +563,9 @@ namespace
         dest.avg_hit += src.avg_hit;
         dest.dps += src.dps;
         dest.speed += src.speed;
+        dest.ranged_avg_hit += src.ranged_avg_hit;
+        dest.ranged_dps += src.ranged_dps;
+        dest.ranged_speed += src.ranged_speed;
     }
 
     void ApplyCaps(ResolvedStats& total, StatWeights const& w)
@@ -714,6 +729,14 @@ void ItemEvaluator::ApplyWeaponShape(ResolvedStats& stats, ItemPrototype const* 
     stats.speed = pProto->Delay > 0 ? (float(pProto->Delay) / 1000.0f) : 0.0f;
     if (stats.speed > 0.0f)
         stats.dps = stats.avg_hit / stats.speed;
+
+    if (pProto->InventoryType == INVTYPE_RANGED || pProto->InventoryType == INVTYPE_RANGEDRIGHT ||
+        pProto->InventoryType == INVTYPE_THROWN)
+    {
+        stats.ranged_avg_hit = stats.avg_hit;
+        stats.ranged_dps = stats.dps;
+        stats.ranged_speed = stats.speed;
+    }
 }
 
 void ItemEvaluator::ApplySpell(ResolvedStats& stats, SpellEntry const* pSpell) const

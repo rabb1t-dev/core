@@ -5711,6 +5711,8 @@ static void AddWeaponMastery(Player const* pPlayer, ItemPrototype const* pProto,
             damagePct += pAura->GetModifier()->m_amount;
     stats.avg_hit *= 1.0f + damagePct / 100.0f;
     stats.dps *= 1.0f + damagePct / 100.0f;
+    stats.ranged_avg_hit *= 1.0f + damagePct / 100.0f;
+    stats.ranged_dps *= 1.0f + damagePct / 100.0f;
 }
 
 // The weapon for a member dressed by its weights. SelectWeaponForSlot ranks on damage per second,

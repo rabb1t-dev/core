@@ -87,6 +87,11 @@ struct ResolvedStats
     float avg_hit = 0.0f;
     float dps = 0.0f;
     float speed = 0.0f;
+    // The part of those three that comes from a bow, gun, crossbow, thrown weapon or wand, so that
+    // Score can tell the weapon a class fights with from the one it only carries for the stats.
+    float ranged_avg_hit = 0.0f;
+    float ranged_dps = 0.0f;
+    float ranged_speed = 0.0f;
 };
 
 // Per-class per-spec priorities. Tunable without a recompile: the values live in

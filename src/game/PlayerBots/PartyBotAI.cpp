@@ -20658,9 +20658,31 @@ static bool HasArmorWeight(ItemPrototype const* pProto)
     }
 }
 
+// Whether a class fights with this weapon rather than carrying it for the stats. Bows, guns and
+// crossbows are a hunter's; everything held in the hands is everybody else's.
+static bool FightsWithWeapon(Player const* pPlayer, ItemPrototype const* pProto)
+{
+    if (pProto->Class != ITEM_CLASS_WEAPON)
+        return false;
+    bool const hunter = pPlayer->GetClass() == CLASS_HUNTER;
+    switch (pProto->SubClass)
+    {
+        case ITEM_SUBCLASS_WEAPON_BOW:
+        case ITEM_SUBCLASS_WEAPON_GUN:
+        case ITEM_SUBCLASS_WEAPON_CROSSBOW:
+            return hunter;
+        case ITEM_SUBCLASS_WEAPON_THROWN:
+        case ITEM_SUBCLASS_WEAPON_WAND:
+            return true;
+        default:
+            return !hunter;
+    }
+}
+
 // How well an item suits a character, beyond whether it is an upgrade. A set piece belongs to the
 // set's class first, and armour to the classes for whom it is the heaviest they can wear; the
-// first outranks the second, which is why it is worth two.
+// first outranks the second, which is why it is worth two. A weapon goes first to the classes that
+// fight with it: a share of a stat stick's small worth says nothing against a real weapon's.
 static uint32 GetLootFit(Player const* pPlayer, ItemPrototype const* pProto, uint32 setClasses)
 {
     uint32 fit = 0;
@@ -20668,6 +20690,8 @@ static uint32 GetLootFit(Player const* pPlayer, ItemPrototype const* pProto, uin
         fit += 2;
     if (HasArmorWeight(pProto) &&
         pProto->GetProficiencySkill() == pPlayer->GetHighestKnownArmorProficiency())
+        fit += 1;
+    if (FightsWithWeapon(pPlayer, pProto))
         fit += 1;
     return fit;
 }
@@ -20775,6 +20799,10 @@ bool PartyBotAI::WantsLootItem(ItemPrototype const* pProto, char const*& reason,
     // the day a healing one-hander drops, and weighed against the staff alone that one-hander
     // would always lose and the shield never be worn. The equip pass already pairs hands from the
     // bags; this lets the roll see the same pair. No partner carried leaves the old judgement.
+    //
+    // A dual wielder's one-hander pairs with another one-hander too, and with none carried it is
+    // weighed against the two-hander by itself. Left to the old judgement it was measured against the
+    // empty off-hand: Thorn, holding Zulian Stone Axe, needed Fang of the Faceless as a 100% upgrade.
     float pairDelta = 0.0f;
     bool pairJudged = false;
     StatWeights const* pPairWeights = GetStatWeights();
@@ -20783,7 +20811,21 @@ bool PartyBotAI::WantsLootItem(ItemPrototype const* pProto, char const*& reason,
                                pProto->InventoryType == INVTYPE_WEAPONMAINHAND;
     if (pPairWeights && mainTwoHand && (offHandOnly || oneHandWeapon) && me->CanUseItem(pProto) == EQUIP_ERR_OK)
     {
-        float bestPartner = -1.0f;
+        bool const dualWields = oneHandWeapon && me->CanDualWield();
+        // Half damage in the off-hand, before talents, as the equip pass counts it.
+        float const offHandShare =
+            0.5f * (1.0f + float(me->GetTotalAuraModifier(SPELL_AURA_MOD_OFFHAND_DAMAGE_PCT)) / 100.0f);
+        auto const offHandScore = [&](ResolvedStats stats)
+        {
+            stats.avg_hit *= offHandShare;
+            stats.dps *= offHandShare;
+            stats.speed *= offHandShare;
+            return sItemEvaluator.Score(stats, *pPairWeights);
+        };
+        ResolvedStats const mine = sItemEvaluator.ResolveItem(pProto);
+        float const myScore = sItemEvaluator.Score(mine, *pPairWeights);
+        // The best the two hands come to together, or below zero for no pair at all.
+        float bestPair = dualWields ? myScore : -1.0f;
         auto const consider = [&](Item* pItem)
         {
             ItemPrototype const* pHeld = pItem ? pItem->GetProto() : nullptr;
@@ -20793,9 +20835,18 @@ bool PartyBotAI::WantsLootItem(ItemPrototype const* pProto, char const*& reason,
                 ? (pHeld->InventoryType == INVTYPE_WEAPON || pHeld->InventoryType == INVTYPE_WEAPONMAINHAND)
                 : (pHeld->InventoryType == INVTYPE_SHIELD || pHeld->InventoryType == INVTYPE_HOLDABLE ||
                    (pHeld->InventoryType == INVTYPE_WEAPONOFFHAND && me->CanDualWield()));
+            ResolvedStats const theirs = sItemEvaluator.ResolveItem(pHeld, pItem);
             if (partner)
-                bestPartner = std::max(bestPartner,
-                    sItemEvaluator.Score(sItemEvaluator.ResolveItem(pHeld, pItem), *pPairWeights));
+                bestPair = std::max(bestPair, myScore + sItemEvaluator.Score(theirs, *pPairWeights));
+            else if (dualWields && pHeld->Class == ITEM_CLASS_WEAPON &&
+                    (pHeld->InventoryType == INVTYPE_WEAPON || pHeld->InventoryType == INVTYPE_WEAPONMAINHAND))
+            {
+                // Either way round, as far as the two may be swapped.
+                if (pHeld->InventoryType == INVTYPE_WEAPON)
+                    bestPair = std::max(bestPair, myScore + offHandScore(theirs));
+                if (pProto->InventoryType == INVTYPE_WEAPON)
+                    bestPair = std::max(bestPair, sItemEvaluator.Score(theirs, *pPairWeights) + offHandScore(mine));
+            }
         };
         for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
             consider(me->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
@@ -20803,10 +20854,10 @@ bool PartyBotAI::WantsLootItem(ItemPrototype const* pProto, char const*& reason,
             if (Bag* pBag = dynamic_cast<Bag*>(me->GetItemByPos(INVENTORY_SLOT_BAG_0, bag)))
                 for (uint32 i = 0; i < pBag->GetBagSize(); ++i)
                     consider(pBag->GetItemByPos(uint8(i)));
-        if (bestPartner >= 0.0f)
+        if (bestPair >= 0.0f)
         {
             float const twoHand = sItemEvaluator.Score(sItemEvaluator.ResolveItem(pMainHand->GetProto(), pMainHand), *pPairWeights);
-            pairDelta = sItemEvaluator.Score(sItemEvaluator.ResolveItem(pProto), *pPairWeights) + bestPartner - twoHand;
+            pairDelta = bestPair - twoHand;
             pairJudged = true;
         }
     }
@@ -21028,7 +21079,8 @@ Player const* PartyBotAI::FindBetterLootFit(Roll const* pRoll, ItemPrototype con
     if ((theirFit & 2) && !(myFit & 2))
         why = "the set is theirs";
     else if (theirFit > myFit)
-        why = "it is their heaviest armour and not ours";
+        why = pProto->Class == ITEM_CLASS_WEAPON ? "they fight with it and we only carry it"
+                                                 : "it is their heaviest armour and not ours";
     else if (tankEdge(pBest, me) > 0)
         why = "they are the main tank";
     else if (pProto->InventoryType == INVTYPE_SHIELD && GetEffectiveRole(pBest) == ROLE_TANK &&
