@@ -545,14 +545,20 @@ public:
     // this bot's copy of it, taken every tick.
     void UpdateHakkarPlan();
     bool PickHakkarSon(Creature* pBoss, ObjectGuid& son, ObjectGuid& puller, bool& engaged) const;
+    ObjectGuid PickHakkarEscort(Creature const* pBoss, ObjectGuid puller) const;
     // Walks this bot in to the Son. True only while walking.
     bool UpdateHakkarFight();
+    // Keeps the healer sent with the puller in reach of them. True only while walking.
+    bool UpdateHakkarEscort();
     // What a damage dealer shoots, or null to leave the ordinary pick alone.
     Unit* SelectHakkarTarget(Unit* pPicked) const;
     bool IsHakkarSonToKill(Unit const* pTarget) const;
     // The tank the damage dealers measure their threat against: the one who has him next.
     Player* GetHakkarThreatReference(Unit const* pBoss) const;
     ObjectGuid m_hakkarSon;
+    // The puller this healer goes with, empty for everybody else.
+    ObjectGuid m_hakkarEscorted;
+    bool m_hakkarEscortWalking = false;
     bool m_hakkarGather = false;
     bool m_hakkarKill = false;
     bool m_hakkarWalking = false;

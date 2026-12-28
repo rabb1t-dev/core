@@ -1249,6 +1249,11 @@ static constexpr uint32 PB_SPELL_CORRUPTED_BLOOD = 24328;
 static constexpr uint32 PB_HAKKAR_SIPHON_PERIOD_MS = 90000;
 // The fetch: up to 130 yards each way at a run, so it starts a minute ahead.
 static constexpr int32 PB_HAKKAR_PULL_FROM_MS = 62000;
+// After a siphon, as soon as it is over: a Son brought at the last moment leaves no time for another
+// when its puller dies. Not on the first cycle, where the spare tank is still building threat.
+static constexpr int32 PB_HAKKAR_PULL_FROM_LATER_MS = 82000;
+// Below this many healers up, none is spared to go with the puller.
+static constexpr uint32 PB_HAKKAR_ESCORT_HEALERS = 4;
 static constexpr int32 PB_HAKKAR_PULL_UNTIL_MS = 18000;
 static constexpr uint32 PB_HAKKAR_PULL_TIMEOUT_MS = 45000;
 // The gather: after a fresh Corrupted Blood from half a minute out, and without one in the last
@@ -1276,9 +1281,11 @@ struct HakkarPlan
     uint32 lastBloodMs = 0;
     uint32 lastScanMs = 0;
     bool siphoning = false;
+    bool siphoned = false;
 
     ObjectGuid son;
     ObjectGuid puller;
+    ObjectGuid escort;
     uint32 pullMs = 0;
     bool pullStarted = false;
     bool gather = false;
@@ -1291,6 +1298,7 @@ struct HakkarPlan
     {
         son.Clear();
         puller.Clear();
+        escort.Clear();
         pullMs = gatherMs = cloudMs = 0;
         pullStarted = gather = kill = false;
     }
@@ -16071,6 +16079,33 @@ bool PartyBotAI::PickHakkarSon(Creature* pBoss, ObjectGuid& son, ObjectGuid& pul
     return true;
 }
 
+// The healer who goes with the puller: the one with the most mana. Ragnar died on the ledge to a Son
+// and two Corrupted Bloods without a single heal in thirty seconds, and the siphon that followed found
+// nobody poisoned and healed Hakkar for a fifth of his health.
+ObjectGuid PartyBotAI::PickHakkarEscort(Creature const* pBoss, ObjectGuid puller) const
+{
+    Group* pGroup = me->GetGroup();
+    if (!pGroup)
+        return ObjectGuid();
+
+    Player* pBest = nullptr;
+    uint32 healers = 0;
+    for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* pMember = itr->getSource();
+        if (!pMember || !pMember->IsAlive() || !pMember->IsInMap(me) || !pMember->IsWithinDist(pBoss, 60.0f) ||
+            GetEffectiveRole(pMember) != ROLE_HEALER)
+            continue;
+        ++healers;
+        if (pMember->GetObjectGuid() == puller || pMember->IsCharmed() || !pMember->AI() ||
+            !dynamic_cast<PartyBotAI const*>(pMember->AI()))
+            continue;
+        if (!pBest || pMember->GetPowerPercent(POWER_MANA) > pBest->GetPowerPercent(POWER_MANA))
+            pBest = pMember;
+    }
+    return pBest && healers >= PB_HAKKAR_ESCORT_HEALERS ? pBest->GetObjectGuid() : ObjectGuid();
+}
+
 // Every bot runs this at the top of its tick, stunned by the siphon or not; whichever gets there
 // first in a fifth of a second moves the shared plan on, and every one of them takes its copy.
 void PartyBotAI::UpdateHakkarPlan()
@@ -16080,6 +16115,7 @@ void PartyBotAI::UpdateHakkarPlan()
     if (!pBoss || !pGroup)
     {
         m_hakkarSon.Clear();
+        m_hakkarEscorted.Clear();
         m_hakkarGather = m_hakkarKill = m_hakkarWalking = false;
         return;
     }
@@ -16136,10 +16172,10 @@ void PartyBotAI::UpdateHakkarPlan()
             if (IsCombatLogged())
                 sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
                          "[BotCombat] hakkar step=%s bot='%s' siphonin=%d living=%u poisoned=%u incloud=%u "
-                         "charmed=%u sonhp=%.0f bosshp=%.0f puller=%u",
+                         "charmed=%u sonhp=%.0f bosshp=%.0f puller=%u escort=%u",
                          step, me->GetName(), siphonIn / 1000, living, poisoned, inCloud, charmed ? 1 : 0,
                          sonUp ? pSon->GetHealthPercent() : 0.0f, pBoss->GetHealthPercent(),
-                         plan.puller.GetCounter());
+                         plan.puller.GetCounter(), plan.escort.GetCounter());
         };
 
         if (pBoss->HasAura(PB_SPELL_BLOOD_SIPHON))
@@ -16147,7 +16183,7 @@ void PartyBotAI::UpdateHakkarPlan()
             if (!plan.siphoning)
             {
                 log("siphon", 0);
-                plan.siphoning = true;
+                plan.siphoning = plan.siphoned = true;
                 plan.nextSiphonMs = now + PB_HAKKAR_SIPHON_PERIOD_MS;
                 plan.ClearSon();
             }
@@ -16185,7 +16221,7 @@ void PartyBotAI::UpdateHakkarPlan()
             }
             else if (!sonUp)
             {
-                if (until <= PB_HAKKAR_PULL_FROM_MS && until >= PB_HAKKAR_PULL_UNTIL_MS &&
+                if (until <= (plan.siphoned ? PB_HAKKAR_PULL_FROM_LATER_MS : PB_HAKKAR_PULL_FROM_MS) && until >= PB_HAKKAR_PULL_UNTIL_MS &&
                     poisoned * 4 < living * 3 &&
                    (!plan.lastScanMs || WorldTimer::getMSTimeDiff(plan.lastScanMs, now) >= 2000))
                 {
@@ -16195,6 +16231,8 @@ void PartyBotAI::UpdateHakkarPlan()
                     {
                         plan.pullMs = now;
                         plan.pullStarted = engaged;
+                        if (!engaged)
+                            plan.escort = PickHakkarEscort(pBoss, plan.puller);
                         log(engaged ? "sonhere" : "fetch", until);
                     }
                     else
@@ -16236,6 +16274,7 @@ void PartyBotAI::UpdateHakkarPlan()
     }
 
     m_hakkarSon = plan.son;
+    m_hakkarEscorted = !plan.gather && plan.escort == me->GetObjectGuid() ? plan.puller : ObjectGuid();
     m_hakkarGather = plan.gather;
     m_hakkarKill = plan.kill;
     m_hakkarX = plan.x;
@@ -16271,8 +16310,77 @@ void PartyBotAI::UpdateHakkarPlan()
         me->InterruptNonMeleeSpells(false);
 }
 
+// Keeps the escort where it can heal the puller, down to the ledge and back. It stops well inside its
+// range and sets off again near the end of it, so that it stands still, and casts, in between.
+bool PartyBotAI::UpdateHakkarEscort()
+{
+    if (!me->IsAlive() || me->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL))
+        return false;
+
+    Player* pPuller = me->GetMap()->GetPlayer(m_hakkarEscorted);
+    Creature* pBoss = FindFightingHakkar();
+    if (!pPuller || !pPuller->IsAlive() || !pBoss)
+    {
+        m_hakkarEscorted.Clear();
+        return false;
+    }
+
+    // Back up here with the Son: the others reach them now, and this one goes back to its place.
+    Creature const* pSon = me->GetMap()->GetCreature(m_hakkarSon);
+    if (pSon && pSon->IsInCombat() && pPuller->IsWithinDist(pBoss, 30.0f) &&
+        fabs(pPuller->GetPositionZ() - pBoss->GetPositionZ()) <= 5.0f &&
+        fabs(me->GetPositionZ() - pBoss->GetPositionZ()) <= 5.0f)
+    {
+        if (Group* pGroup = me->GetGroup())
+        {
+            SharedStateGuard guard(s_sharedStateLock);
+            s_hakkarPlans[pGroup->GetId()].escort.Clear();
+        }
+        m_hakkarEscorted.Clear();
+        return false;
+    }
+
+    MovementGeneratorType const moving = me->GetMotionMaster()->GetCurrentMovementGeneratorType();
+    bool const walking = m_hakkarEscortWalking && moving == POINT_MOTION_TYPE && me->IsMoving();
+    float const reach = GetMaxHealSpellRange();
+    if (me->IsWithinDist(pPuller, walking ? reach - 12.0f : reach - 4.0f) && me->IsWithinLOSInMap(pPuller))
+    {
+        // In reach. A follow left running would carry it back to the leader.
+        if (walking || moving == FOLLOW_MOTION_TYPE)
+        {
+            if (!me->IsStopped())
+                me->StopMoving();
+            me->GetMotionMaster()->Clear(false, true);
+            me->GetMotionMaster()->MoveIdle();
+        }
+        m_hakkarEscortWalking = false;
+        return false;
+    }
+
+    // A heal already on its way to somebody is let finish.
+    if (!walking && me->IsNonMeleeSpellCasted(false))
+        return false;
+
+    if (!walking || pPuller->GetDistance(m_pulseWalkX, m_pulseWalkY, m_pulseWalkZ) > 8.0f)
+    {
+        pPuller->GetPosition(m_pulseWalkX, m_pulseWalkY, m_pulseWalkZ);
+        TagMove(__func__)->MovePoint(0, m_pulseWalkX, m_pulseWalkY, m_pulseWalkZ, MOVE_PATHFINDING | MOVE_RUN_MODE);
+        if (!m_hakkarEscortWalking)
+            NoteTactic("hakkarescort", pPuller);
+        m_hakkarEscortWalking = true;
+        return true;
+    }
+
+    CastInstantsOnPulseWalk();
+    return true;
+}
+
 bool PartyBotAI::UpdateHakkarFight()
 {
+    if (!m_hakkarEscorted.IsEmpty())
+        return UpdateHakkarEscort();
+    m_hakkarEscortWalking = false;
+
     if (!m_hakkarGather || !me->IsAlive() || IsPulling() || me->HasUnitState(UNIT_STATE_ROOT))
         return false;
 
@@ -20013,6 +20121,12 @@ Unit* PartyBotAI::SelectHealTargetOutOfReach() const
     if (!pGroup)
         return nullptr;
 
+    // ZG Hakkar: begin
+    // The puller's healer has one place to be, and UpdateHakkarEscort takes it there.
+    if (!m_hakkarEscorted.IsEmpty())
+        return nullptr;
+    // ZG Hakkar: end
+
     float const reach = GetMaxHealSpellRange();
     float worst = PB_HEAL_REPOSITION_PERCENT;
     Unit* pTarget = nullptr;
@@ -20038,8 +20152,8 @@ Unit* PartyBotAI::SelectHealTargetOutOfReach() const
         // ZG Jin'do: end
 
         // ZG Hakkar: begin
-        // Whoever is down on the ledge for a Son is on the way back; a healer who follows leaves
-        // the raid for both trips.
+        // Whoever is down on the ledge for a Son has their own healer with them; a second one who
+        // follows leaves the raid for both trips.
         if (Creature const* pHakkar = FindFightingHakkar())
             if (pMember->GetPositionZ() < pHakkar->GetPositionZ() - 5.0f)
                 continue;
@@ -22761,6 +22875,9 @@ void PartyBotAI::UpdateAI(uint32 const diff)
         if (!pSon || !pSon->IsAlive() || pSon->GetVictim() != me)
             m_encounterPinned = true;
     }
+    // And the healer keeping the puller in reach.
+    if (!m_hakkarEscorted.IsEmpty())
+        m_encounterPinned = true;
     // ZG Hakkar: end
     // Walking to a deposit, a forge or an anvil: the follow would drag the bot straight back.
     if (m_profBusy && !me->IsInCombat() && me->IsAlive())

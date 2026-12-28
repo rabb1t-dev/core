@@ -142,7 +142,7 @@ Every block is marked `ZG Hakkar: begin` / `end`. Nothing runs unless he is aliv
 
 | Step | When | What | Log line `[BotCombat] hakkar step=` |
 |---|---|---|---|
-| Fetch | 62 to 18 s before the siphon, fewer than 75% poisoned | Picks a lone Son at z 30-46 and a puller: the spare tank with least threat on him; with fewer than three tanks a hunter, then a warrior. The puller runs the ordinary pull sequence and walks home to whoever has Hakkar | `fetch`, `noson`, `fetchfailed`, `sonlost` |
+| Fetch | 62 to 18 s before the siphon, from 82 s after the first siphon, fewer than 75% poisoned | Picks a lone Son at z 30-46 and a puller: the spare tank with least threat on him; with fewer than three tanks a hunter, then a warrior. The puller runs the ordinary pull sequence and walks home to whoever has Hakkar | `fetch`, `noson`, `fetchfailed`, `sonlost` |
 | Hold | Until the gather | The puller holds it at full health. Damage dealers stay on Hakkar, area spells stay off the Son | |
 | Gather | From 30 s, within 3 s of a Corrupted Blood landing and with nobody charmed; forced at 14 s | Everybody walks to within 5.5 yd of the Son, tanks included. Chases and spreads are pinned | `gather`, `gatherlate` |
 | Kill | 90% within 7 yd, or 6 s after the gather | Damage dealers switch to the Son, no threat cap | `kill` |
@@ -151,8 +151,9 @@ Every block is marked `ZG Hakkar: begin` / `end`. Nothing runs unless he is aliv
 
 - **Threat.** `GetHakkarThreatReference`: the best tank who does not have him, or, while somebody is
   charmed, the tank who does. Every tank on him is uncapped.
-- **Healers** do not follow the puller down to the ledge (`SelectHealTargetOutOfReach`).
-- Tactic lines: `hakkarpull`, `hakkargather`, `hakkarson`, `nopet`, `allyspread`, `secondthreat`.
+- **Healers.** The one with the most mana goes with the puller, down and back (`PickHakkarEscort`,
+  `UpdateHakkarEscort`), as long as four are up. The rest do not follow (`SelectHealTargetOutOfReach`).
+- Tactic lines: `hakkarpull`, `hakkarescort`, `hakkargather`, `hakkarson`, `nopet`, `allyspread`, `secondthreat`.
 - **Positions.** None are fixed: everything is relative to the Son and to whoever has him. The platform top
   is x -11825 to -11750, y -1685 to -1605, z 53-54.5, read from the navmesh offline. The only way up is by
   the south stairs, east and west. From his spot to the ledges is 88 to 210 yards of path. **The
@@ -207,3 +208,4 @@ From the code, for a pull with the trash and both ledge packs dead.
 
 | Date | Result | Length | Deaths | Root cause or what worked | Change made |
 |---|---|---|---|---|---|
+| 2026-12-28 04:03 | Wipe, he was at 24% at best | 306 s | 21 of 21 | One siphon worked (17 poisoned, 8,000 healed). The west ledge's Soulflayer pack was alive, so `noson` from 118 to 131 s until the east Son was back. Ragnar fetched it and died at 161 s with no heals. Nobody was poisoned at 180 s: 144,000 healed, 24% to 43%. Then Grav died and healers were under 20% mana | Later fetches open 20 s sooner; a healer goes with the puller |
