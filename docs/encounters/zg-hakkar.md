@@ -208,4 +208,4 @@ From the code, for a pull with the trash and both ledge packs dead.
 
 | Date | Result | Length | Deaths | Root cause or what worked | Change made |
 |---|---|---|---|---|---|
-| 2026-12-28 04:03 | Wipe, he was at 24% at best | 306 s | 21 of 21 | One siphon worked (17 poisoned, 8,000 healed). The west ledge's Soulflayer pack was alive, so `noson` from 118 to 131 s until the east Son was back. Ragnar fetched it and died at 161 s with no heals. Nobody was poisoned at 180 s: 144,000 healed, 24% to 43%. Then Grav died and healers were under 20% mana | Later fetches open 20 s sooner; a healer goes with the puller |
+| 2026-12-28 04:03 | Wipe, he was at 24% at best | 306 s | 21, all 20 of the raid (Ragnar twice) | One siphon worked (17 poisoned, 8,000 healed). The west ledge's Soulflayer pack was alive, so `noson` from 118 to 131 s until the east Son was back. Ragnar fetched it and died at 161 s with no heals. Nobody was poisoned at 180 s: 144,000 healed, 24% to 43%. Then Grav died and healers were under 20% mana | Later fetches open 20 s sooner; a healer goes with the puller |
