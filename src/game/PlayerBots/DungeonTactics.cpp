@@ -5369,6 +5369,13 @@ bool IsNeverDispelAura(uint32 casterEntry, uint32 spellId)
     return casterEntry == NPC_LORD_KAZZAK && spellId == SPELL_KAZZAK_THUNDERCLAP;
 }
 
+bool IsKeptDebuff(uint32 spellId)
+{
+    // ZG Jin'do: begin
+    return spellId == SPELL_JINDO_DELUSIONS;
+    // ZG Jin'do: end
+}
+
 uint8 GetResistBuffSchool(uint32 creatureEntry)
 {
     // Shadow Bolt Volley, Void Bolt and the Mark's explosion are shadow: about nine tenths of the

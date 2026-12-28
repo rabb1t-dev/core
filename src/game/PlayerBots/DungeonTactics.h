@@ -849,6 +849,8 @@ bool IsUrgentDispelAura(uint32 spellId);
 // A dispellable debuff from this creature that is never worth a dispel in a fight, though the rule
 // that takes every dispellable debuff a world boss casts would otherwise take it.
 bool IsNeverDispelAura(uint32 casterEntry, uint32 spellId);
+// A debuff its carrier needs, so nothing of the same dispel type is removed from them either.
+bool IsKeptDebuff(uint32 spellId);
 
 // The school a priest's resistance buff is put on the group for before fighting this creature, or
 // SPELL_SCHOOL_NORMAL for none: the per-encounter field the "No Shadow Protection here" note in

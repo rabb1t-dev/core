@@ -21,8 +21,8 @@ nobody kills them, and to his healing ward when nobody notices it. The full rese
 **What the bots do**
 
 - The damage dealers turn on a **Powerful Healing Ward** the moment one appears. It heals him 10,000
-  every three seconds and has 1,000 health. A **Brain Wash Totem** comes next, though on this server
-  it currently dies as soon as he drops it.
+  every three seconds and has 1,000 health. A **Brain Wash Totem** comes next. It takes over
+  one member until it dies, which the bots managed in one to three seconds on most.
 - Nobody removes **Delusions of Jin'do**. It is a curse worth about 100 damage a second, and its
   carrier is the only one who can see and hurt a **Shade of Jin'do**. Damage dealers who have it
   leave everything else and kill shades, starting with any that is on a healer.
@@ -33,8 +33,10 @@ nobody kills them, and to his healing ward when nobody notices it. The full rese
 
 **What you do**
 
-- **If you are cursed, kill shades.** They are visible to you for 20 seconds. Do not decurse yourself
-  or anyone else.
+- **Never use Remove Lesser Curse in this fight**, on yourself or anyone else. The curse is what lets
+  its carrier kill shades. On 2026-12-28 five removals left ten shades alive and wiped the raid with
+  him at 28 percent.
+- **If you are cursed, kill shades.** They are visible to you for 20 seconds.
 - **If you land in the pit, run back** east to the raid, about 70 yards. Frost Nova the trolls first if
   they are on you.
 - Help on the ward when it drops, two yards from him.

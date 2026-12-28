@@ -4101,6 +4101,16 @@ bool CombatBotBaseAI::IsWorthDispelling(Unit const* pTarget, SpellEntry const* p
             dispelMask |= Spells::GetDispellMask(DispelType(pSpellEntry->EffectMiscValue[i]));
     }
 
+    // ZG Jin'do: begin
+    // Not from someone carrying a debuff they need, whatever else is on them: a dispel does not
+    // choose. On 2026-12-28 a druid removing a Withered Mistress's Curse of Blood took Delusions of
+    // Jin'do with it twice, and only its carrier can kill his shades.
+    for (auto const& aura : pTarget->GetSpellAuraHolderMap())
+        if (SpellEntry const* pKept = aura.second ? aura.second->GetSpellProto() : nullptr)
+            if (IsKeptDebuff(pKept->Id) && ((1 << pKept->Dispel) & dispelMask))
+                return false;
+    // ZG Jin'do: end
+
     for (auto const& aura : pTarget->GetSpellAuraHolderMap())
     {
         SpellAuraHolder const* pHolder = aura.second;

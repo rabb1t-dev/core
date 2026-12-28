@@ -1,6 +1,6 @@
 # Jin'do the Hexxer (Zul'Gurub, map 309)
 
-Status: server audited; bot logic written, not built on the Pi, not reviewed, never pulled.
+Status: server audited; bot logic live. Two wipes on 2026-12-28, best 28 percent; see Pulls.
 
 ## Identity
 
@@ -61,7 +61,7 @@ Sources:
 
 | Defect | Evidence | User decision | Commit |
 |---|---|---|---|
-| Brain Wash Totem dies the instant it is summoned | 24262 is `SPELL_EFFECT_SUMMON_TOTEM`, so 15112 is a `Totem`; `Unit::CanHaveThreatList` is false for totems, its threat list is always empty, `SelectHostileTarget()` returns false, and `mob_brain_wash_totemAI::UpdateAI` answers that with `DisappearAndDie()`. Read from the code; no fight here has been recorded to confirm it. Era: 67 charms in ten fights | pending | |
+| ~~Brain Wash Totem dies the instant it is summoned~~ | Wrong, read from the code and disproved by the first pulls: on 2026-12-28 twelve totems charmed twelve times, 1.3 to 9 s each, until they were killed | no change needed | |
 
 Two smaller points, neither needing a change: Shadow Shock and Delusions are ordinary shadow damage,
 so Shadow Protection helps; and Banish leaves a bot at z 90, twelve yards above the floor, because
@@ -202,3 +202,15 @@ build, and nothing was linked or run.
 
 | Date | Result | Length | Deaths | Root cause or what worked | Change made |
 |---|---|---|---|---|---|
+
+## Pulls
+
+Combat database code `srv-20261228-309-104`.
+
+| Fight | Length | His health | What happened |
+|---|---|---|---|
+| 120-121 | 136 s | 67% | He joined 7 s into the pull of the ten elites in front of him, and the raid spent 40 s on them. First shade lived 47 s. Healers at 13% mana after 40 s |
+| 123 | 92 s | 28% | Clean pull. Twelve shades, two killed; Shadow Shock did 84,000 of about 147,000 damage taken. The player removed Delusions five times, four of them from damage dealers, and no shade died after 39 s. Thorn lay in Feign Death from 27 s to the end. Astra began at 43% mana and Hylix at 55% |
+
+Bot fixes from these: a hunter stands up from Feign Death on time (`UpdateAI`), and no curse is
+removed from anyone carrying Delusions (`IsKeptDebuff`).

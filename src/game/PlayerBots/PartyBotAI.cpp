@@ -21838,6 +21838,32 @@ void PartyBotAI::UpdateAI(uint32 const diff)
     UpdateHakkarPlan();
     // ZG Hakkar: end
 
+    // A Feign Death that worked counts as being unable to react, so the return below also skipped the
+    // two places that end one, and the hunter lay there until the fight was over and nothing hostile
+    // stood within twenty yards. On 2026-12-28 Thorn missed the last 65 seconds of a Jin'do attempt
+    // that way, and most of Renataki and Thekal. A trap attempt ends its own.
+    if (m_spells.hunter.pFeignDeath && me->GetClass() == CLASS_HUNTER &&
+        me->HasAura(m_spells.hunter.pFeignDeath->Id))
+    {
+        uint32 const now = WorldTimer::getMSTime();
+        if (m_trapAttemptStart)
+        {
+            if (WorldTimer::getMSTimeDiff(m_trapAttemptStart, now) < PB_TRAP_ATTEMPT_BUDGET_MS)
+                TryFreezingTrapSequence();
+            else
+                EndTrapAttempt(now);
+        }
+        else if (!m_feignUntil || now >= m_feignUntil)
+        {
+            me->RemoveAurasDueToSpell(m_spells.hunter.pFeignDeath->Id);
+            m_feignUntil = 0;
+            if (IsCombatLogged())
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                         "[BotCombat] feign bot='%s' stood back up at %.0f%% health",
+                         me->GetName(), me->GetHealthPercent());
+        }
+    }
+
     if (me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL))
     {
         BreakCrowdControlEffects();
