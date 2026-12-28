@@ -1,6 +1,6 @@
 # Bloodlord Mandokir and Ohgan (Zul'Gurub, map 309)
 
-Status: logic written and type-checked, not built or deployed; independent review and the server decisions below are open.
+Status: **killed on 2026-12-28**, third pull (see Pulls). The server decisions below are open.
 
 ## Identity
 
@@ -151,6 +151,8 @@ Keyed on map 309 and these entries. Other instances behave as before.
 | Gaze | Named by the cast, the bot stops attack, casts, wand, next swing and movement until the aura ends. Everyone else fights on | `gazehold` | `PartyBotAI::HoldWhileWatched`, first thing in `UpdateAI` after the dead branch |
 | HoT and Bloodrage ticks | Every bot cancels a heal over time cast on it by the watched player; a watched warrior cancels Bloodrage | `gazehotcancel` | same |
 | Deadly Poison already on him | The watched rogue casts Feint at him once, if in reach | `gazefeint` | same |
+| Thorns | Not cast within 120 yd of him, and a watched bot cancels any damage shield it wears | `gazethorns` | `TicksIntoWatch`, `HoldWhileWatched` |
+| Both on one off-tank at the pull | It does not walk Ohgan off until the main tank has Mandokir | `awaywait` | `UpdatePackHold` |
 | DoTs | No non-channelled damage over time on Mandokir. No heal over time on a real player while he is fighting | skip reason `gazedot` | `PartyBotAI::TicksIntoWatch`, from `CanTryToCastSpell` |
 | Poisons | In Zul'Gurub rogues put Instant Poison on both weapons, once the old one runs out | `poison` line | `UpdateOutOfCombatAI_Rogue` |
 | Whirlwind | Melee walk out to 13 yd and come straight back; his victim stays | `pulse`, `pulsewait` | `GetBossPulseAuras` with the new `singleHit`, `FindPulsingBoss`, `IsPulsing` |
@@ -214,6 +216,19 @@ branches. Against the first-pull bar:
   Mana Tide are what would close it.
 - Not met: the independent review and the build.
 - Not met: the ground at the foot of the stairs, unverified.
+
+## Pulls
+
+All on 2026-12-28, instance 104, server database fights 53, 55 and 56.
+
+| Pull | Raid | Result | Why |
+|---|---|---|---|
+| 1 | Tanks Grav and Ragnar, 5 healers, 5 damage warriors | Wipe, 326,000 of 466,340 done | Both bosses on Ragnar, who walked off with them: dazed, dead at 5 s. Gaze killed Rattle at 44 s on Deep Wounds ticks. Ohgan killed Ragnar again at 49 s and there was no third tank |
+| 2 | Grav, Vexa and Ragnar, 6 healers, 4 damage warriors | Wipe, 342,000 done | Gaze killed Grav at 41 s. He had stopped, but he wore Thorns: his threat went 10,173, 10,228, 10,285, 10,339, one step for each swing that landed |
+| 3 | Grav, Vexa and Ragnar, 6 healers, 5 rogues, no damage warriors | Kill, 149 s, Ohgan at 179 s, no player died | Six Gazes, nobody killed. Biggest swing 1,804. Every healer touched 0 to 1 percent mana |
+
+The main tank can be watched: the Gaze leaves out only the head of the threat list, and in pull 2 a mage
+had passed Grav a second before. The Thorns and opening fixes came after the kill and are untested.
 
 ## Residual risks
 

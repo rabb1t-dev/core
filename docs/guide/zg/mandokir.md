@@ -6,7 +6,7 @@ What makes him dangerous is **Threatening Gaze**: he names a player, and kills t
 before it ends. The full research is in
 [docs/encounters/zg-mandokir.md](../../encounters/zg-mandokir.md).
 
-These tactics have been written but not yet tried on a pull.
+Killed on 2026-12-28 on the third pull: 2:29 for Mandokir, 30 seconds more for Ohgan, no player lost.
 
 **Before the pull**
 
@@ -41,10 +41,13 @@ seconds:
 - A bot he watches stops attacking, casting and moving until it is over.
 - Nobody puts a damage over time spell on him, and healers do not put Renew or Rejuvenation on you.
   Bots cancel the ones they carry from a healer he is watching.
+- The druid does not cast Thorns near him, and a tank he watches drops any it is wearing: it strikes
+  back at him, which counts as an attack.
 - Rogues in Zul'Gurub put Instant Poison on both weapons. One he watches while Deadly Poison is still
   on him uses Feint.
 - Melee step out of his **Whirlwind** and come back after it. Grav stays in.
-- The two spare tanks share Ohgan, about 18 yards from Mandokir. He tears their armour down, so the
+- The two spare tanks share Ohgan, about 18 yards from Mandokir. If both come to the same tank at the
+  start, it stands still until Grav has Mandokir. He tears their armour down, so the
   second takes over when the first has five stacks of Sunder Armor. Two healers go with him.
 - **Nobody attacks Ohgan until Mandokir is dead.** Killing him first makes Mandokir hit two and a half
   times as hard for a minute and a half. Do not attack him yourself, and no area spells near him.

@@ -3156,6 +3156,17 @@ bool PartyBotAI::UpdatePackHold(Creature* pHound)
             time(nullptr) - m_lastPackPileMove < 2)
             return false;
 
+        // Not while the boss is on this holder as well: he follows, and the main tank chases the pair of
+        // them without ever getting the five yards Taunt needs. Mandokir and Ohgan both arrived on Ragnar,
+        // who walked, was dazed from behind and died five seconds in with Grav still running after him.
+        // Stand until the main tank has him, then go.
+        if (pBoss->GetVictim() == me && pMainTank && pMainTank != me && pMainTank->IsAlive() &&
+            pMainTank->IsInMap(me) && pMainTank->IsWithinDist(pBoss, 40.0f))
+        {
+            NoteTactic("awaywait", pBoss);
+            return false;
+        }
+
         float const houndFromBoss = pHound->GetDistance2d(pBoss);
         float const meFromBoss = me->GetDistance2d(pBoss);
         float x = 0.0f, y = 0.0f, z = 0.0f;
@@ -16656,6 +16667,14 @@ bool PartyBotAI::TicksIntoWatch(Unit const* pTarget, SpellEntry const* pSpellEnt
                pSpellEntry->HasAura(SPELL_AURA_PERIODIC_LEECH) ||
                pSpellEntry->HasAura(SPELL_AURA_PERIODIC_DAMAGE_PERCENT);
 
+    // Thorns, from the moment he is near: every swing that lands on its wearer strikes back, and that is
+    // threat for a tank who is standing perfectly still. It killed Grav from full health.
+    if (pSpellEntry->HasAura(SPELL_AURA_DAMAGE_SHIELD))
+    {
+        Creature const* pBoss = FindWatchBoss();
+        return pBoss && me->IsWithinDist(pBoss, 120.0f);
+    }
+
     // A heal over time on a real player or a pet, who will not cancel it when its caster is named.
     // Bots do (HoldWhileWatched), so theirs are allowed. And fire left on the ground, whatever it was
     // aimed at: he may walk through it, and it goes on burning after its caster has been named.
@@ -16711,16 +16730,23 @@ bool PartyBotAI::HoldWhileWatched()
 
     // What ticks threat for the named player with nobody pressing anything, cancelled by whoever
     // carries it, as a player would right-click it away: heals over time, and a warrior's Bloodrage.
+    // And from the named bot itself anything that strikes back at whoever hits it, whoever cast it.
     if (!named.IsEmpty())
     {
         std::vector<uint32> cancel;
+        std::vector<uint32> strikesBack;
         for (auto const& entry : me->GetSpellAuraHolderMap())
         {
             SpellAuraHolder const* pHolder = entry.second;
-            if (!pHolder || pHolder->GetCasterGuid() != named)
-                continue;
-            SpellEntry const* pProto = pHolder->GetSpellProto();
+            SpellEntry const* pProto = pHolder ? pHolder->GetSpellProto() : nullptr;
             if (!pProto || !pProto->IsManuallyCancelableAura() || pProto->IsChanneledSpell())
+                continue;
+            if (me->GetObjectGuid() == named && pProto->HasAura(SPELL_AURA_DAMAGE_SHIELD))
+            {
+                strikesBack.push_back(entry.first);
+                continue;
+            }
+            if (pHolder->GetCasterGuid() != named)
                 continue;
             bool ticks = pProto->HasAura(SPELL_AURA_PERIODIC_HEAL);
             for (uint32 i = 0; i < MAX_EFFECT_INDEX && !ticks; ++i)
@@ -16733,6 +16759,11 @@ bool PartyBotAI::HoldWhileWatched()
         {
             NoteTactic("gazehotcancel", pBoss);
             me->RemoveAurasByCasterSpell(spellId, named, AURA_REMOVE_BY_CANCEL);
+        }
+        for (uint32 spellId : strikesBack)
+        {
+            NoteTactic("gazethorns", pBoss);
+            me->RemoveAurasDueToSpellByCancel(spellId);
         }
     }
 
