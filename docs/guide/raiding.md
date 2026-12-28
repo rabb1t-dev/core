@@ -525,6 +525,7 @@ The fastest way back after a wipe:
 .raidguild rez geddon
 .raidguild rez majordomo
 .raidguild rez ragnaros
+.raidguild rez hakkar
 ```
 
 Every dead member of your group comes back at full health and mana.
@@ -533,9 +534,11 @@ Every dead member of your group comes back at full health and mana.
   of one of the dead. Then they come back beside you, if you are alive, out of combat, at least 55
   yards from the boss and within 200 of it; otherwise at the first point 55 yards clear of the boss along the path back
   towards the entrance (ground the raid has already cleared); otherwise at the entrance.
+- **After a wipe on Hakkar,** they come back at the south end of his platform, 46 yards from where he
+  stands, without naming a spot. He has to have stopped fighting first; until then the rule above applies.
 - **With a spot named,** they come back there. The spots are places a raid has waited between pulls
   in Molten Core: `geddon` (the causeway north of Shazzrah's plateau), `majordomo` (the approach to
-  his room) and `ragnaros` (77 yards north of him).
+  his room) and `ragnaros` (77 yards north of him); and in Zul'Gurub, `hakkar`.
 - **If you are dead too,** type it into raid or party chat. A ghost cannot speak, but the server reads
   the command first. You are revived with everyone else.
 

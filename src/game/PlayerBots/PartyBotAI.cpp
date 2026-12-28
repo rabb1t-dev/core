@@ -1257,6 +1257,12 @@ static constexpr uint32 PB_HAKKAR_ESCORT_HEALERS = 4;
 // See GetHakkarThreatReference. The holder has the second of these after about fifty seconds.
 static constexpr float PB_HAKKAR_TANK_NEAR = 30.0f;
 static constexpr float PB_HAKKAR_LAGGARD_FROM_THREAT = 20000.0f;
+// How far under that tank every damage dealer stays, melee and ranged alike (the user's number). On
+// 2026-12-28 at 04:56 two crits took Midnight from under a 5% margin to 9,796 against Vexa's 9,437 in
+// the second before Grav was charmed, and Hakkar killed him and then Nox.
+static constexpr float PB_HAKKAR_THREAT_HEADROOM = 0.07f;
+// Evocation's eight seconds of channel, and one for the clock.
+static constexpr int32 PB_HAKKAR_EVOCATION_MS = 9000;
 static constexpr int32 PB_HAKKAR_PULL_UNTIL_MS = 18000;
 static constexpr uint32 PB_HAKKAR_PULL_TIMEOUT_MS = 45000;
 // The gather: after a fresh Corrupted Blood from half a minute out, and without one in the last
@@ -1307,6 +1313,22 @@ struct HakkarPlan
     }
 };
 static std::unordered_map<uint32 /*groupId*/, HakkarPlan> s_hakkarPlans;
+
+// Whether Blood Siphon's stun would cut off a channel started now. It is late as often as it is on
+// time, so a siphon that is due and has not come still counts, for as long as the plan waits for it.
+static bool IsHakkarSiphonDue(Player* pBot, int32 withinMs)
+{
+    Group* pGroup = pBot->GetGroup();
+    if (!pGroup)
+        return false;
+
+    SharedStateGuard guard(s_sharedStateLock);
+    auto const itr = s_hakkarPlans.find(pGroup->GetId());
+    if (itr == s_hakkarPlans.end() || itr->second.siphoning)
+        return false;
+    int32 const until = int32(itr->second.nextSiphonMs - WorldTimer::getMSTime());
+    return until <= withinMs && until >= -12000;
+}
 // ZG Hakkar: end
 
 static bool WasRecentlyInterrupted(ObjectGuid guid)
@@ -7082,10 +7104,13 @@ bool PartyBotAI::IsOverThreatCeiling(Unit const* pTarget) const
 
     // An off-tank reaching here is standing in melee and is governed by the melee band, the
     // same as any other character whose threat is measured from inside the boss's reach.
-    float const ceiling = GetThreatPullRatio(pTarget) -
-        ((m_role == ROLE_MELEE_DPS || m_role == ROLE_TANK)
-        ? PB_THREAT_HEADROOM_MELEE
-        : PB_THREAT_HEADROOM_RANGED);
+    float headroom = (m_role == ROLE_MELEE_DPS || m_role == ROLE_TANK) ? PB_THREAT_HEADROOM_MELEE
+                                                                       : PB_THREAT_HEADROOM_RANGED;
+    // ZG Hakkar: begin
+    if (pTarget->GetEntry() == PB_NPC_HAKKAR)
+        headroom = PB_HAKKAR_THREAT_HEADROOM;
+    // ZG Hakkar: end
+    float const ceiling = GetThreatPullRatio(pTarget) - headroom;
 
     return threat.getThreat(me) >= (topThreat * ceiling);
 }
@@ -7236,8 +7261,13 @@ float PartyBotAI::GetThreatHeadroom(Unit const* pTarget) const
         return 0.0f;
 
     ThreatManager& threat = const_cast<Unit*>(pTarget)->GetThreatManager();
-    float const room = threat.getThreat(pReference) * GetThreatPullRatio(pTarget) -
-                       threat.getThreat(me);
+    float ratio = GetThreatPullRatio(pTarget);
+    // ZG Hakkar: begin
+    // The spell has to land under the ceiling as well as start under it.
+    if (pTarget->GetEntry() == PB_NPC_HAKKAR)
+        ratio -= PB_HAKKAR_THREAT_HEADROOM;
+    // ZG Hakkar: end
+    float const room = threat.getThreat(pReference) * ratio - threat.getThreat(me);
     return room > 0.0f ? room * PB_THREAT_RANK_SHARE : 0.0f;
 }
 
@@ -26024,6 +26054,9 @@ void PartyBotAI::UpdateInCombatAI_Mage()
         if (m_spells.mage.pEvocation &&
            (me->GetPowerPercent(POWER_MANA) < 20.0f) &&
            (GetAttackersInRangeCount(10.0f) == 0) &&
+            // ZG Hakkar: Plox started one in the same instant as a Blood Siphon on 2026-12-28, got
+            // nothing for it and fought the next minute and a quarter on a wand.
+            !(FindFightingHakkar() && IsHakkarSiphonDue(me, PB_HAKKAR_EVOCATION_MS)) &&
             CanTryToCastSpell(me, m_spells.mage.pEvocation))
         {
             if (DoCastSpell(me, m_spells.mage.pEvocation) == SPELL_CAST_OK)

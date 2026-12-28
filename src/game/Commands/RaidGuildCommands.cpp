@@ -519,6 +519,8 @@ struct RaidGuildRezSpot
     char const* name;
     uint32 mapId;
     float x, y, z;
+    // Used without being named when this is the living boss near the dead. Zero for by name only.
+    uint32 bossEntry;
 };
 
 static RaidGuildRezSpot const s_rezSpots[] =
@@ -526,16 +528,22 @@ static RaidGuildRezSpot const s_rezSpots[] =
     // Molten Core: the causeway north of Shazzrah's plateau, where the raid stood waiting to pull
     // Baron Geddon. Seventy three yards from the nearest point of his patrol, and the trash on
     // the way in is cleared by then.
-    { "geddon", 409, 700.13f, -718.01f, -209.34f },
+    { "geddon", 409, 700.13f, -718.01f, -209.34f, 0 },
     // Molten Core: the approach west of Majordomo Executus's chamber, where the raid stood waiting
     // to pull him. About seventy yards from his nearest add.
-    { "majordomo", 409, 680.98f, -1190.27f, -121.47f },
+    { "majordomo", 409, 680.98f, -1190.27f, -121.47f, 0 },
     // Molten Core: north of Ragnaros, seventy seven yards from his centre, where the raid leader
     // chose to regroup. He stays up after a wipe and pulls anybody within twenty three yards; the
     // first version of this spot was twenty three yards out and pulled him on the rez, and the
     // second was on a lava surface a path search had reported as floor.
-    { "ragnaros", 409, 846.54f, -755.20f, -224.17f },
+    { "ragnaros", 409, 846.54f, -755.20f, -224.17f, 0 },
+    // Zul'Gurub: the south end of Hakkar's own platform, forty six yards from where he stands, where
+    // the raid waits for the pull. He notices people at about twenty three. The point fifty five yards
+    // clear of him on the way in is down the stairs, among the packs at the foot of them.
+    { "hakkar", 309, -11787.0f, -1695.0f, 52.90f, 14834 },
 };
+// How near a spot its boss may stand for the rez to use it unasked. Hakkar is walked about his platform.
+static float const REZ_SPOT_BOSS_CLEAR = 35.0f;
 
 bool ChatHandler::HandleRaidGuildRezCommand(char* args)
 {
@@ -579,7 +587,7 @@ bool ChatHandler::HandleRaidGuildRezCommand(char* args)
 
     if (!pAnchor || !pAnchor->IsInWorld())
     {
-        SendSysMessage("Syntax: .raidguild rez [geddon|majordomo|ragnaros] [member] -- from the console, name somebody in the group.");
+        SendSysMessage("Syntax: .raidguild rez [geddon|majordomo|ragnaros|hakkar] [member] -- from the console, name somebody in the group.");
         SetSentErrorMessage(true);
         return false;
     }
@@ -625,6 +633,23 @@ bool ChatHandler::HandleRaidGuildRezCommand(char* args)
     }
     else if (!bosses.empty())
     {
+        // The boss's own spot, once he has given up or is on his way home. Not in the middle of a
+        // fight, which may be on top of it.
+        for (RaidGuildRezSpot const& spot : s_rezSpots)
+        {
+            Creature const* pBoss = bosses.front();
+            if (!spot.bossEntry || bosses.size() != 1 || pBoss->GetEntry() != spot.bossEntry ||
+                pBoss->GetMapId() != spot.mapId || pBoss->GetMap() != pAnchor->GetMap())
+                continue;
+            if (!pBoss->IsInEvadeMode() &&
+               (pBoss->IsInCombat() || pBoss->GetDistance2d(spot.x, spot.y) < REZ_SPOT_BOSS_CLEAR))
+                continue;
+            safeX = spot.x; safeY = spot.y; safeZ = spot.z;
+            moved = true;
+            where = "at the edge of the boss's platform";
+            break;
+        }
+
         auto const clearOfBosses = [&bosses](float x, float y)
         {
             for (Creature const* pBoss : bosses)
@@ -635,7 +660,7 @@ bool ChatHandler::HandleRaidGuildRezCommand(char* args)
 
         // Whoever asked, when they are standing somewhere safe near the fight: that is where the
         // raid regroups for the next pull, and it is the one place known to be clear of trash.
-        if (pAnchor->IsAlive() && pAnchor->IsInWorld() && !pAnchor->IsBeingTeleported() &&
+        if (!moved && pAnchor->IsAlive() && pAnchor->IsInWorld() && !pAnchor->IsBeingTeleported() &&
             pAnchor->GetMap() == bosses.front()->GetMap() && !pAnchor->IsInCombat() &&
             clearOfBosses(pAnchor->GetPositionX(), pAnchor->GetPositionY()) &&
             bosses.front()->GetDistance2d(pAnchor) <= 2.0f * REZ_BOSS_SEARCH)

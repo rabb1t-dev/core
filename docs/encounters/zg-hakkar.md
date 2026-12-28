@@ -116,7 +116,7 @@ Shake. **Three tanks are not optional**: two alternate on him and the third fetc
 melee because melee cannot spread out of Corrupted Blood.
 
 - **Damage.** Those damage dealers did about 3,700 a second together on Ragnaros. Here they are held to
-  95% (melee) and 90% (ranged) of the *second* tank's threat. The only measurement of a second tank is
+  93% of the *second* tank's threat (`PB_HAKKAR_THREAT_HEADROOM`, the user's number; it was 95% and 90%). The only measurement of a second tank is
   Vexa on Magmadar: 18,100 threat at about 66 s, 275 a second, without the boss on her. The threat cap may
   therefore cost some of that damage; 3,000 a second is used here, an estimate and not a measurement.
   719,550 at 3,000 is 240 s, plus about 30 s lost to siphons and gathers: **about 270 s, with siphons at
@@ -152,6 +152,7 @@ Every block is marked `ZG Hakkar: begin` / `end`. Nothing runs unless he is aliv
 - **Threat.** `GetHakkarThreatReference`: the best tank within 30 yd of him who does not have him, or, while somebody is
   charmed, the tank who does. Every tank on him is uncapped. A second tank below half the holder's threat
   is ignored (`hakkarlaggard`) once the holder has 20,000, and the raid stays under the holder instead.
+- **Evocation.** Not started with a siphon due inside nine seconds (`IsHakkarSiphonDue`).
 - **Crowd control.** Nothing that confuses or fears is cast on a Son while he is fought
   (`CanTryToCastSpell`, refusal `hakkarson`).
 - **Healers.** The one with the most mana goes with the puller, down and back (`PickHakkarEscort`,
@@ -218,3 +219,4 @@ From the code, for a pull with the trash and both ledge packs dead.
 | 2026-12-28 04:15 | **Kill** | 220 s | 1 | 19 and 18 poisoned at the two siphons, 8,000 healed in all. The spare (Ragnar, least geared) fetched; Grav and Vexa shared him | |
 | 2026-12-28 04:25 | Wipe, he was at 34% at best | about 306 s | 20 | Vexa fetched, so Ragnar (4,539 health) shared him with Grav and died at 144 s. Raid damage stalled under Vexa's low threat. Plix polymorphed the second Son at 155 s: full health, nobody attacked it, nobody poisoned at 180 s, 120,000 healed. No Demonic Runes left | No confuse or fear on a Son; a far-behind second tank is not the threat reference |
 | 2026-12-28 04:39 | Wipe, he was at 56% at best | 165 s | the raid | Vexa left to fetch at 29 s and stayed the threat reference, and `hakkarlaggard` let the raid past Grav from 9 s. Ragnar was charmed at 37 s and Hakkar killed Plix, Nox and Grime. The chase ended with Grav in the stair railing, out of every healer's sight (43 `healsight` lines for him): 9,400 taken and 3,900 healed from 60 to 85 s, dead at 98 s. The Son was held 41 yd away, so no gather and nobody poisoned at 90 s | Only a tank near him is the reference; no laggard rule in the opening; he is tanked on the open floor |
+| 2026-12-28 04:55 | Wipe, he was at 32% at best | 285 s | the raid | Grav was charmed at 41 s with Midnight (9,796) and then Nox (12,194) ahead of Vexa (9,437 to 11,007), and he killed both. First siphon good: 17 of 17 poisoned. Plox's Evocation was cut off by it in the same instant. No Son was killed for the second: nobody poisoned at 180 s, 32% to 48% | 7% under the second tank for everyone; no Evocation with a siphon due |
