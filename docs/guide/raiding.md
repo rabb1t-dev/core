@@ -427,6 +427,36 @@ The Head of Onyxia drops as usual. With the house rule
 reward choice and Rallying Cry of the Dragonslayer. Hunter bots need the Mature Black Dragon Sinew,
 which only a hunter can loot.
 
+## Zul'Gurub
+
+A twenty player raid. The bots have rules for every boss and for the trash, written from the server's
+scripts and Classic Era combat logs. **Nobody has fought any of it with them yet**, so expect the first
+pull of each boss to teach us something. Each page says what to bring, how to start and what to watch.
+
+| Fight | Notes |
+|---|---|
+| [Trash](zg/trash.md) | One pack at a time, and Gurubashi Berserkers on their own |
+| [High Priestess Jeklik](zg/jeklik.md) | The bat. Interrupts in the second half |
+| [High Priest Venoxis](zg/venoxis.md) | The snake. The tank moves him out of his poison |
+| [High Priestess Mar'li](zg/marli.md) | The spider. Clear her hollow first |
+| [Bloodlord Mandokir](zg/mandokir.md) | If he watches **you**, stop everything until it ends |
+| [Edge of Madness](zg/edge-of-madness.md) | Needs an item to open. Which boss it is changes every two weeks |
+| [Gahz'ranka](zg/gahzranka.md) | Fished up. Ranged, not melee |
+| [High Priest Thekal](zg/thekal.md) | The tiger. He and his two zealots die together |
+| [High Priestess Arlokk](zg/arlokk.md) | The panther. Everyone inside before the gong |
+| [Jin'do the Hexxer](zg/jindo.md) | Priests for his Hex |
+| [Hakkar](zg/hakkar.md) | Last, after all five high priests |
+
+One group does for most of it, with you as the twentieth:
+
+```
+.raidguild summon Yourname Grav Vexa Patch Slam Rattle Astra Hylix Jasmine Pris Humbug Crumble Scribble Null Crackle Trix Ping Plox Etti Void
+```
+
+That is three tanks, two damage warriors (Slam carries a shield), six healers, two rogues, four mages and
+two warlocks. Trade the melee for ranged at Gahz'ranka and Hakkar, and the damage warriors for rogues and
+a seventh healer at Mandokir.
+
 ## World bosses
 
 ### Lord Kazzak
@@ -474,6 +504,10 @@ stopped at the north end.
 **What to watch.** Anyone who dies heals him 70,000 too. If he is still above a third at two
 minutes, the enrage is close: pull the raid out of a hundred yards before 3:00 rather than lose
 everyone.
+
+### Azuregos
+
+See [his own page](world-bosses/azuregos.md).
 
 ## Wipes and recovery
 
