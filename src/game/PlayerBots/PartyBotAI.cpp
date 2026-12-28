@@ -1237,8 +1237,10 @@ static constexpr uint32 PB_HAKKAR_PULL_TIMEOUT_MS = 45000;
 static constexpr int32 PB_HAKKAR_GATHER_FROM_MS = 30000;
 static constexpr int32 PB_HAKKAR_GATHER_FORCED_MS = 14000;
 static constexpr uint32 PB_HAKKAR_GATHER_MAX_MS = 6000;
-// The cloud lasts three seconds.
+// The cloud lasts ten seconds. Everybody stands in it for the first three and a half, and the rest of
+// it only while more than one in ten is still without the poison: a crowd is what Corrupted Blood wants.
 static constexpr uint32 PB_HAKKAR_CLOUD_STAY_MS = 3500;
+static constexpr uint32 PB_HAKKAR_CLOUD_LAST_MS = 9500;
 // Inside the cloud's eight yards with a little to spare; everybody aims well inside that.
 static constexpr float PB_HAKKAR_IN_CLOUD = 7.0f;
 static constexpr float PB_HAKKAR_CLOSE_ENOUGH = 5.5f;
@@ -15833,7 +15835,7 @@ bool PartyBotAI::UpdateRingStage()
 // Hakkar's fight turns on Blood Siphon (24324), every ninety seconds: for eight seconds everybody
 // carrying Poisonous Blood (24321) damages him for 200 a second and everybody else heals him for
 // 1,000 a second. The only source of the poison is a Son of Hakkar's corpse, a cloud eight yards
-// wide that lasts three seconds (24320), so the raid has to be standing round the Son when it dies.
+// wide that lasts ten seconds (24320), so the raid has to be standing round the Son when it dies.
 //
 // So each cycle: a spare tank fetches one Son off the ledges below the platform, brings it to the
 // tank who has Hakkar and holds it there at full health; the raid stays spread for Corrupted Blood;
@@ -16029,7 +16031,8 @@ void PartyBotAI::UpdateHakkarPlan()
                     plan.cloudMs = now ? now : 1;
                     log("cloud", until);
                 }
-                else if (WorldTimer::getMSTimeDiff(plan.cloudMs, now) >= PB_HAKKAR_CLOUD_STAY_MS)
+                else if (WorldTimer::getMSTimeDiff(plan.cloudMs, now) >=
+                         (poisoned * 10 >= living * 9 ? PB_HAKKAR_CLOUD_STAY_MS : PB_HAKKAR_CLOUD_LAST_MS))
                 {
                     log("spread", until);
                     plan.ClearSon();

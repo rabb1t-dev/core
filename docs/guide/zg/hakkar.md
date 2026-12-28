@@ -32,7 +32,7 @@ down the stairs.
 - About a minute before each siphon the spare tank runs down for one Son, brings it back and holds it
   beside Hakkar. Nobody else touches it.
 - Fifteen to thirty seconds before the siphon everybody walks in to the Son, kills it together, stands in
-  its blood for three seconds and spreads out again.
+  its blood until nearly all have the poison (three to ten seconds) and spreads out again.
 - Nobody cures the poison, and shamans do not drop a Poison Cleansing Totem.
 - Hunters and warlocks dismiss their pets. **Do not bring one yourself:** it heals him like a person does.
 
