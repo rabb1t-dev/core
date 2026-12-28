@@ -3,7 +3,7 @@
 Azuregos walks a loop in south-east Azshara and respawns 3 to 7 days after a kill. He has 916,000 health,
 two and a half times Kazzak's, and no enrage. Expect three and a half to four minutes; what runs out is
 healer mana. He ignores you until somebody attacks him. The full research is in
-[docs/encounters/azuregos.md](../../encounters/azuregos.md). Nobody has pulled him here yet.
+[docs/encounters/azuregos.md](../../encounters/azuregos.md). Killed on 2026-12-27 in three minutes.
 
 **A wipe costs fifteen minutes.** Whoever dies near him carries Mark of Frost for that long, and he freezes
 anyone who has it. Wait until it is gone from everyone before you pull again.
