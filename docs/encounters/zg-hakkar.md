@@ -150,7 +150,10 @@ Every block is marked `ZG Hakkar: begin` / `end`. Nothing runs unless he is aliv
 | Siphon | His aura 24324 appears | Resets the clock to 90 s | `siphon`, with `poisoned=` and `living=` |
 
 - **Threat.** `GetHakkarThreatReference`: the best tank who does not have him, or, while somebody is
-  charmed, the tank who does. Every tank on him is uncapped.
+  charmed, the tank who does. Every tank on him is uncapped. A second tank below half the holder's threat
+  is ignored (`hakkarlaggard`), and the raid stays under the holder instead.
+- **Crowd control.** Nothing that confuses or fears is cast on a Son while he is fought
+  (`CanTryToCastSpell`, refusal `hakkarson`).
 - **Healers.** The one with the most mana goes with the puller, down and back (`PickHakkarEscort`,
   `UpdateHakkarEscort`), as long as four are up. The rest do not follow (`SelectHealTargetOutOfReach`).
 - Tactic lines: `hakkarpull`, `hakkarescort`, `hakkargather`, `hakkarson`, `nopet`, `allyspread`, `secondthreat`.
@@ -209,3 +212,5 @@ From the code, for a pull with the trash and both ledge packs dead.
 | Date | Result | Length | Deaths | Root cause or what worked | Change made |
 |---|---|---|---|---|---|
 | 2026-12-28 04:03 | Wipe, he was at 24% at best | 306 s | 21, all 20 of the raid (Ragnar twice) | One siphon worked (17 poisoned, 8,000 healed). The west ledge's Soulflayer pack was alive, so `noson` from 118 to 131 s until the east Son was back. Ragnar fetched it and died at 161 s with no heals. Nobody was poisoned at 180 s: 144,000 healed, 24% to 43%. Then Grav died and healers were under 20% mana | Later fetches open 20 s sooner; a healer goes with the puller |
+| 2026-12-28 04:15 | **Kill** | 220 s | 1 | 19 and 18 poisoned at the two siphons, 8,000 healed in all. The spare (Ragnar, least geared) fetched; Grav and Vexa shared him | |
+| 2026-12-28 04:25 | Wipe, he was at 34% at best | about 306 s | 20 | Vexa fetched, so Ragnar (4,539 health) shared him with Grav and died at 144 s. Raid damage stalled under Vexa's low threat. Plix polymorphed the second Son at 155 s: full health, nobody attacked it, nobody poisoned at 180 s, 120,000 healed. No Demonic Runes left | No confuse or fear on a Son; a far-behind second tank is not the threat reference |

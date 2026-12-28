@@ -7522,6 +7522,17 @@ bool PartyBotAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* pSpell
         return RefuseCast(pSpellEntry, "gazedot");
     // ZG Mandokir: end
 
+    // ZG Hakkar: begin
+    // The Son is held for its blood, and nothing may take it out of the fight. On 2026-12-28 Vexa
+    // turned from it to Hakkar when the other two tanks were dead and charmed; the ordinary crowd
+    // control rule saw an attacker no tank was on, and Plix sheeped it. That healed it to full, nobody
+    // would hit it, and the siphon found nobody poisoned: 120,000 healed. Fear would run it away.
+    if (pTarget && pTarget->GetEntry() == PB_NPC_SON_OF_HAKKAR &&
+       (pSpellEntry->HasAura(SPELL_AURA_MOD_CONFUSE) || pSpellEntry->HasAura(SPELL_AURA_MOD_FEAR)) &&
+        FindFightingHakkar())
+        return RefuseCast(pSpellEntry, "hakkarson");
+    // ZG Hakkar: end
+
     // Walking out of a breath. DoCastSpell stops a moving caster for anything with a cast time,
     // which would stand it in the cone, and moving cancels a channel.
     if (m_frontalConeInstantsOnly &&
@@ -16497,6 +16508,16 @@ Player* PartyBotAI::GetHakkarThreatReference(Unit const* pBoss) const
 
     if (charmed && pHolderTank)
         return pHolderTank;
+
+    // A second tank far behind is no reference: Vexa, back from a fetch, had 20,000 against Grav's
+    // 47,000 with the third tank dead, and the raid stood at 30,000 and dealt next to nothing for
+    // forty seconds. Nobody would have been behind them at the next charm either way, so the damage
+    // goes on under the holder and he is killed the sooner.
+    if (pNext && pHolderTank && threat.getThreat(pNext) < 0.5f * threat.getThreat(pHolderTank))
+    {
+        NoteTactic("hakkarlaggard", pNext);
+        return pHolderTank;
+    }
     return pNext ? pNext : pHolderTank;
 }
 // ZG Hakkar: end
