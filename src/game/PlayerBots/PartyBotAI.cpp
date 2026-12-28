@@ -10838,6 +10838,12 @@ bool PartyBotAI::GatherWhileBossVanished()
 
 bool PartyBotAI::IsLeftToDamageDealers(Unit const* pEnemy) const
 {
+    // ZG Hakkar: begin
+    // Whoever is fetching it brings it up; a tank that taunts it on the ledge has left Hakkar.
+    if (IsHakkarSonOnItsWay(pEnemy))
+        return true;
+    // ZG Hakkar: end
+
     // ZG Edge of Madness: begin
     // An illusion on the main tank is a hit Hazza'rah's tank can take; the tank leaving Hazza'rah
     // for one is not.
@@ -16166,6 +16172,7 @@ void PartyBotAI::UpdateHakkarPlan()
     if (!pBoss || !pGroup)
     {
         m_hakkarSon.Clear();
+        m_hakkarPuller.Clear();
         m_hakkarEscorted.Clear();
         m_hakkarGather = m_hakkarKill = m_hakkarWalking = false;
         return;
@@ -16325,6 +16332,7 @@ void PartyBotAI::UpdateHakkarPlan()
     }
 
     m_hakkarSon = plan.son;
+    m_hakkarPuller = plan.puller;
     m_hakkarEscorted = !plan.gather && plan.escort == me->GetObjectGuid() ? plan.puller : ObjectGuid();
     m_hakkarGather = plan.gather;
     m_hakkarKill = plan.kill;
@@ -16510,6 +16518,19 @@ Unit* PartyBotAI::SelectHakkarTarget(Unit* pPicked) const
 bool PartyBotAI::IsHakkarSonToKill(Unit const* pTarget) const
 {
     return m_hakkarKill && pTarget && pTarget->GetObjectGuid() == m_hakkarSon;
+}
+
+// On 2026-12-28 at 04:57 Grav was charmed as Thorn went for the second Son, and came to himself
+// forty yards off, on the ledge beside it. He had no target and the Son was hitting one of the group,
+// so he took it, and tanked it down there for fifty seconds until it killed him. Vexa had Hakkar
+// alone, and nobody was poisoned for the siphon.
+bool PartyBotAI::IsHakkarSonOnItsWay(Unit const* pTarget) const
+{
+    if (!pTarget || pTarget->GetEntry() != PB_NPC_SON_OF_HAKKAR || m_hakkarPuller == me->GetObjectGuid())
+        return false;
+    Creature const* pBoss = FindFightingHakkar();
+    return pBoss && (!pTarget->IsWithinDist(pBoss, 35.0f) ||
+                     fabs(pTarget->GetPositionZ() - pBoss->GetPositionZ()) > 6.0f);
 }
 
 // Hakkar is immune to taunt (immunity_flags 14), and Cause Insanity takes his tank off him every
@@ -22656,6 +22677,17 @@ void PartyBotAI::UpdateAI(uint32 const diff)
         if (focusFires)
             if (Unit* pPlanned = SelectHakkarTarget(pDesired))
                 pDesired = pPlanned;
+        // A tank back from a charm with nothing to hit goes back to him, and so does one that has
+        // hold of a Son down on the ledge.
+        if (m_role == ROLE_TANK && !IsPulling() && m_hakkarPuller != me->GetObjectGuid() &&
+           (!pDesired || IsHakkarSonOnItsWay(pDesired)) &&
+           (!pVictim || !IsValidHostileTarget(pVictim) || IsHakkarSonOnItsWay(pVictim)))
+            if (Creature* pBoss = FindFightingHakkar())
+                if (IsValidHostileTarget(pBoss))
+                {
+                    NoteTactic("hakkartank", pBoss);
+                    pDesired = pBoss;
+                }
         // ZG Hakkar: end
 
         // In the Lyceum stack the target is whatever has reached the stack, not the group focus.

@@ -553,9 +553,12 @@ public:
     // What a damage dealer shoots, or null to leave the ordinary pick alone.
     Unit* SelectHakkarTarget(Unit* pPicked) const;
     bool IsHakkarSonToKill(Unit const* pTarget) const;
+    // A Son that is not up on the platform yet and is somebody else's to bring.
+    bool IsHakkarSonOnItsWay(Unit const* pTarget) const;
     // The tank the damage dealers measure their threat against: the one who has him next.
     Player* GetHakkarThreatReference(Unit const* pBoss) const;
     ObjectGuid m_hakkarSon;
+    ObjectGuid m_hakkarPuller;
     // The puller this healer goes with, empty for everybody else.
     ObjectGuid m_hakkarEscorted;
     bool m_hakkarEscortWalking = false;
