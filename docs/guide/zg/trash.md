@@ -16,7 +16,7 @@ What the bots do without being told:
 | Soulflayer | Fear interrupted; Tremor Totem in the tank's party |
 | Withered Mistress | Curse of Blood and Veil of Shadow removed by the mages and the druid |
 | Voodoo Slave, Hakkari Shadow Hunter | Everyone steps out of Rain of Fire and Volley |
-| Mad Servant | Warlocks banish the spare ones. Each one leaves a portal that brings two Voidwalkers about eleven seconds after it dies, so do not sit down to drink straight away |
+| Mad Servant | Warlocks banish the spare ones. Each one leaves a portal that brings two Voidwalkers about eleven seconds after it dies. The bots leave the other Servants alone until those two are dead, so they may stand still for a few seconds. **Hold your own area spells too:** two Servants dying together means four Voidwalkers. Do not sit down to drink straight away |
 | Bats, Zulian Cubs, Razzashi Skitterers | Killed with area spells, whoever they are hitting |
 
 What you should do:

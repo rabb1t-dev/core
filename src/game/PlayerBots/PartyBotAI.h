@@ -209,6 +209,18 @@ public:
     bool CanInterruptWith(SpellEntry const* pSpellEntry, Unit const* pTarget) const;
     bool IsIgnoredByParty(Unit const* pEnemy) const;
 
+    // ZG trash: begin
+    // A Mad Servant while the last one's portal or voidwalkers are still up. The first is the
+    // group's answer, the same for every bot; the second is this bot's, and a tank still holds them.
+    bool IsServantWaiting(Unit const* pEnemy) const;
+    bool IsWaitedOut(Unit const* pTarget) const override;
+    // Stops this bot and its pet on a Servant that has just become one to leave alone.
+    void DropWaitingServant();
+    mutable uint32 m_servantScanMs = 0;
+    mutable bool m_servantsWait = false;
+    mutable std::map<ObjectGuid, uint32> m_madPortalSeen;
+    // ZG trash: end
+
     // Something hitting this bot that the instance leaves to whoever it hits. See
     // DungeonTactics::selfDefenceOnlyEntries.
     Unit* SelectSelfDefenceAttacker() const;

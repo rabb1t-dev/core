@@ -191,7 +191,7 @@ From what Era raids did in the fights above, not from a written guide:
 | Rain of Fire, Volley | an 8 yd patch | 500 per 2 s; 300 per 1 s | step out | not on the hazard list | **new**: `groundHazardSpellIds` |
 | Hex, Wyvern Sting, Drain Life, Tranquilizing Poison, Infected Bite | one player | 5-12 s, or a slow drain | dispel, cleanse | `IsWorthDispelling` accepts each | existing |
 | Heal, Cleanse Nova, Blood Funnel | the pack's length | longer fight | interrupt Heal; kill the priest first | interrupts existing | kill order 1st and 2nd |
-| Mad Servant pack | everyone | Fireball, Flamestrike, then two Voidwalkers each | banish, one at a time | warlocks banish held demons | existing, via the hold style |
+| Mad Servant pack | everyone | Fireball, Flamestrike, then two Voidwalkers each | banish, one at a time | everyone but the tanks leaves the other Servants alone while a portal or a fighting Voidwalker is up (tactic `servantwait`); no area damage on them while two or more are fighting; warlocks banish loose Servants, never Voidwalkers; no Death Coil within 35 yd of an unpulled pack | `IsServantWaiting`, `DropWaitingServant`, `IsKeptFromAreaDamage`, `CrowdControlOffFocus`, `WouldFleeingTargetPull` |
 | Bat, Cub and Skitterer swarms | casters | many small mobs | area damage | area spells refused on a mob no tank holds | **new**: `IsFreeAreaDamageTarget` |
 | Venom Spit, Axe Flurry, Whirling Trip on melee, Knock Away on melee, Snap Kick, Ravage, Web Spin, Shield Slam | one or a few | 300-1,300 a hit, short stuns | heal | healed | accepted |
 | Spirit Burst (Witch Doctor's ghost) | those within 10 yd of it | ~600 once | walk away | nothing | accepted: seven doctors in the instance |
@@ -293,3 +293,19 @@ Independent review not done: the coordinator runs it for the whole instance.
 
 | Date | Result | Length | Deaths | Root cause or what worked | Change made |
 |---|---|---|---|---|---|
+
+## Mad Servants, 2026-12-28
+
+Not yet pulled with the Servant wait in place. What wiped the raid before it (combat database, code
+`srv-20261228-309-104`, fights 74 to 76):
+
+- Four Servants died at 5, 12, 15 and 20 seconds, so eight Voidwalkers arrived between 17 and 32
+  seconds. The damage stayed on the Servants, and three of the eight were killed.
+- At 31 seconds a warlock's Death Coil sent a Voidwalker running about fifteen yards, and at 34
+  seconds the next pack (three Servants and a Blood Priest) woke beside it. The pack behind that one
+  joined at 36.5 seconds as the melee charged in.
+- Voidwalkers did 154,000 of the 203,000 damage taken, 128,000 of it Consuming Shadows and Shadow
+  Shock.
+
+What to check on the next pull: time between Servant deaths, the most Voidwalkers alive at once
+(two is right), and `servantwait` lines from the damage dealers but not from the tanks.

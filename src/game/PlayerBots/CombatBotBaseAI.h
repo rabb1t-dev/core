@@ -402,6 +402,8 @@ public:
     // Control the instance asked for that the engine does not count as breakable: a Fear breaks
     // on damage through a proc rather than an interrupt flag. False without dungeon tactics.
     virtual bool IsHeldByTactics(Unit const* /*pTarget*/) const { return false; }
+    // An enemy this bot leaves alone for now even with nothing else to hit, unlike a held one.
+    virtual bool IsWaitedOut(Unit const* /*pTarget*/) const { return false; }
     // Controlled, and the group is meant to break it now: the instance's sheep that has become
     // the kill target (Majordomo's next Healer while its Polymorph runs out).
     virtual bool IsControlMeantToBreak(Unit const* /*pTarget*/) const { return false; }
@@ -603,6 +605,8 @@ public:
     bool WouldSpellPullExtraEnemies(Unit const* pTarget, SpellEntry const* pSpellEntry) const;
 
     bool WouldFearPullExtraEnemies() const;
+    // The same for a spell that sends its target running from where it stands: Death Coil.
+    bool WouldFleeingTargetPull(Unit const* pTarget) const;
     // utilityOnly is the pre-pull form: no damage totem, no reactive swap, nothing short lived.
     bool SummonShamanTotems(bool utilityOnly = false);
     bool IsBreakableCrowdControlInRange(float radius, Unit const* pAround = nullptr) const;

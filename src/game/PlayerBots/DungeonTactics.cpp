@@ -1239,11 +1239,11 @@ void AddZGTrash(DungeonTactics& tactics)
     // the raid, then the casters and cursers, then the rest by how hard they hit. The ones that
     // leave something behind when they die (Broodwidow) go last. The bosses' entries were added
     // first and so stay ahead of all of these.
-    for (uint32 entry : { NPC_ZG_HAKKARI_PRIEST, NPC_ZG_BLOOD_PRIEST, NPC_ZG_BLOOD_DRINKER,
+    for (uint32 entry : { NPC_ZG_HAKKARI_PRIEST, NPC_ZG_BLOOD_PRIEST, NPC_ZG_MAD_VOIDWALKER, NPC_ZG_BLOOD_DRINKER,
                           NPC_ZG_VOODOO_SLAVE, NPC_ZG_WITCH_DOCTOR, NPC_ZG_SHADOWCASTER,
                           NPC_ZG_WITHERED_MISTRESS, NPC_ZG_ATALAI_MISTRESS, NPC_ZG_SOULFLAYER,
                           NPC_ZG_SHADOW_HUNTER, NPC_ZG_HEADHUNTER, NPC_ZG_MAD_SERVANT,
-                          NPC_ZG_MAD_VOIDWALKER, NPC_ZG_RAPTOR, NPC_ZG_AXE_THROWER,
+                          NPC_ZG_RAPTOR, NPC_ZG_AXE_THROWER,
                           NPC_ZG_CHAMPION, NPC_ZG_ADDER, NPC_ZG_SERPENT, NPC_ZG_BAT_RIDER,
                           NPC_ZG_PANTHER, NPC_ZG_TIGER, NPC_ZG_SON_OF_HAKKAR, NPC_ZG_VENOMBROOD,
                           NPC_ZG_BROODWIDOW })

@@ -1229,6 +1229,16 @@ static std::recursive_mutex s_sharedStateLock;
 typedef std::lock_guard<std::recursive_mutex> SharedStateGuard;
 
 static constexpr uint32 PB_JINDO_ENTRY = 11380;
+// ZG trash: begin
+// See IsServantWaiting.
+static constexpr uint32 PB_NPC_MAD_SERVANT = 15111;
+static constexpr uint32 PB_NPC_MAD_PORTAL = 15141;
+static constexpr uint32 PB_NPC_MAD_VOIDWALKER = 15146;
+static constexpr float PB_SERVANT_SCAN = 100.0f;
+// The portal calls its voidwalkers eleven seconds after it opens and is gone two or three later.
+static constexpr uint32 PB_MAD_PORTAL_MAX_MS = 20000;
+// ZG trash: end
+
 // ZG Hakkar: begin
 // See UpdateHakkarPlan.
 static constexpr uint32 PB_NPC_HAKKAR = 14834;
@@ -8320,7 +8330,14 @@ Unit* PartyBotAI::SelectGroupFocusTarget() const
             }
         }
 
-        if (!pOrdered || !pOrdered->IsAlive() || !IsValidHostileTarget(pOrdered))
+        // ZG trash: begin
+        // The order that started the pull waits with the rest of them, and is kept.
+        bool const servantWaits = pOrdered && pOrdered->IsAlive() && IsServantWaiting(pOrdered);
+        if (servantWaits)
+            yieldToAdds = true;
+        // ZG trash: end
+
+        if (!pOrdered || !pOrdered->IsAlive() || (!servantWaits && !IsValidHostileTarget(pOrdered)))
         {
             held.ordered.Clear();
         }
@@ -8524,7 +8541,7 @@ Unit* PartyBotAI::SelectGroupFocusTarget() const
             // priest's bar, spent before the boss had been touched. An explicit attack order
             // still overrides this, above, because a player pointing at something outranks the
             // table.
-            if (IsIgnoredByParty(pAttacker))
+            if (IsIgnoredByParty(pAttacker) || IsServantWaiting(pAttacker))
                 continue;
 
             if (pAttacker == pFearSpare && IsAnotherEnemyFighting(pFearSpare))
@@ -8547,7 +8564,7 @@ Unit* PartyBotAI::SelectGroupFocusTarget() const
 
     // Whatever the group settled on last, if it is still a thing worth hitting.
     Unit* pHeld = held.target ? me->GetMap()->GetUnit(held.target) : nullptr;
-    if (pHeld && (!IsValidHostileTarget(pHeld) || !IsEngagedWithGroup(pHeld)))
+    if (pHeld && (!IsValidHostileTarget(pHeld) || !IsEngagedWithGroup(pHeld) || IsServantWaiting(pHeld)))
         pHeld = nullptr;
     if (pHeld && pHeld == pFearSpare && IsAnotherEnemyFighting(pFearSpare))
         pHeld = nullptr;
@@ -8612,6 +8629,15 @@ Unit* PartyBotAI::SelectGroupFocusTarget() const
 
     if (!pBest)
     {
+        // ZG trash: begin
+        // Nothing to hit but Servants that wait: the player's order outlives the wait.
+        if (!yieldedOrder.IsEmpty())
+        {
+            held.target.Clear();
+            held.since = 0;
+            return nullptr;
+        }
+        // ZG trash: end
         s_groupFocus.erase(pGroup->GetId());
         return nullptr;
     }
@@ -8759,8 +8785,15 @@ bool PartyBotAI::CrowdControlOffFocus()
             if (pAttacker->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL))
                 continue;
 
-            if (!IsValidHostileTarget(pAttacker))
+            // ZG trash: begin
+            // A Servant that waits is the best thing to banish. A voidwalker is the one that has to
+            // die before the next Servant can, and thirty seconds of Banish only puts that off.
+            if (pAttacker->GetEntry() == PB_NPC_MAD_VOIDWALKER)
                 continue;
+            if (!IsValidHostileTarget(pAttacker) &&
+                !(IsServantWaiting(pAttacker) && IsAttackableHostileTarget(pAttacker)))
+                continue;
+            // ZG trash: end
 
             // Not a mob a tank is holding, even when it is not the focus: taking the tank's
             // target out of its threat list is how a fight ends up with nobody tanking. Any tank,
@@ -10449,6 +10482,78 @@ bool PartyBotAI::ReturnFromJindoPit()
 }
 // ZG Jin'do: end
 
+// ZG trash: begin
+// Every Mad Servant that dies opens a portal, and eleven seconds later the portal calls two elite
+// Mad Voidwalkers. On 2026-12-28 four Servants died within fifteen seconds of each other, eight
+// voidwalkers came at once while the damage stayed on the Servants, and Consuming Shadows and Shadow
+// Shock did 128,000 of the 203,000 damage that wiped the raid. So from one Servant's death until its
+// voidwalkers are dead the others are left alone: tanks hold them, warlocks banish what is loose.
+bool PartyBotAI::IsServantWaiting(Unit const* pEnemy) const
+{
+    if (!pEnemy || pEnemy->GetEntry() != PB_NPC_MAD_SERVANT || !pEnemy->IsCreature() || !pEnemy->IsInCombat())
+        return false;
+
+    uint32 const now = WorldTimer::getMSTime();
+    if (m_servantScanMs && WorldTimer::getMSTimeDiff(m_servantScanMs, now) < 250)
+        return m_servantsWait;
+    m_servantScanMs = now ? now : 1;
+    m_servantsWait = false;
+
+    std::list<Creature*> portals;
+    me->GetCreatureListWithEntryInGrid(portals, PB_NPC_MAD_PORTAL, PB_SERVANT_SCAN);
+    // Capped, so that a portal that never closes cannot stop the raid for good.
+    for (Creature const* pPortal : portals)
+        if (pPortal->IsAlive() &&
+            WorldTimer::getMSTimeDiff(m_madPortalSeen.emplace(pPortal->GetObjectGuid(), now).first->second, now) <
+                PB_MAD_PORTAL_MAX_MS)
+            m_servantsWait = true;
+    if (portals.empty())
+        m_madPortalSeen.clear();
+
+    // One that is banished cannot be killed, and waiting for it would be waiting for nothing.
+    std::list<Creature*> voidwalkers;
+    me->GetCreatureListWithEntryInGrid(voidwalkers, PB_NPC_MAD_VOIDWALKER, PB_SERVANT_SCAN);
+    for (Creature const* pVoidwalker : voidwalkers)
+        if (pVoidwalker->IsAlive() && pVoidwalker->IsInCombat() && !IsBanished(pVoidwalker))
+            m_servantsWait = true;
+
+    return m_servantsWait;
+}
+
+bool PartyBotAI::IsWaitedOut(Unit const* pTarget) const
+{
+    return m_role != ROLE_TANK && IsServantWaiting(pTarget);
+}
+
+void PartyBotAI::DropWaitingServant()
+{
+    if (Unit* pVictim = me->GetVictim())
+        if (IsWaitedOut(pVictim))
+        {
+            NoteTactic("servantwait", pVictim);
+            if (me->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+                me->InterruptSpell(CURRENT_AUTOREPEAT_SPELL, true);
+            for (CurrentSpellTypes type : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+                if (Spell const* pCast = me->GetCurrentSpell(type))
+                    if (pCast->m_targets.getUnitTargetGuid() == pVictim->GetObjectGuid())
+                        me->InterruptSpell(type, false);
+            me->AttackStop(true);
+        }
+
+    // Passive while it lasts, or a defensive pet answers the Servant's next hit on its owner. The
+    // react state goes back to defensive in the pet's own update.
+    Pet* pPet = me->GetPet();
+    if (pPet && pPet->IsAlive() && pPet->GetCharmInfo() && pPet->GetVictim() && IsWaitedOut(pPet->GetVictim()))
+    {
+        pPet->AttackStop();
+        pPet->GetCharmInfo()->SetReactState(REACT_PASSIVE);
+        pPet->GetCharmInfo()->SetIsCommandAttack(false);
+        pPet->GetCharmInfo()->SetCommandState(COMMAND_FOLLOW);
+        pPet->GetMotionMaster()->MoveFollow(me, PET_FOLLOW_DIST, PET_FOLLOW_ANGLE);
+    }
+}
+// ZG trash: end
+
 bool PartyBotAI::IsIgnoredByParty(Unit const* pEnemy) const
 {
     if (!m_tactics || !pEnemy)
@@ -10716,6 +10821,21 @@ bool PartyBotAI::IsKeptFromAreaDamage(Unit const* pEnemy) const
     if (!pCreature->IsInCombat() && pCreature->GetCreatureType() != CREATURE_TYPE_CRITTER &&
         pCreature->GetReactionTo(me) == REP_NEUTRAL && me->GetReactionTo(pCreature) == REP_NEUTRAL)
         return true;
+
+    // ZG trash: begin
+    // Mad Servants die one at a time, so what hits several at once waits until one is left. Not the
+    // tanks' own: Thunder Clap is how they hold more than one, and does little to any of them.
+    if (pCreature->GetEntry() == PB_NPC_MAD_SERVANT && m_role != ROLE_TANK && pCreature->IsInCombat())
+    {
+        if (IsServantWaiting(pCreature))
+            return true;
+        std::list<Creature*> servants;
+        pCreature->GetCreatureListWithEntryInGrid(servants, PB_NPC_MAD_SERVANT, 40.0f);
+        for (Creature const* pOther : servants)
+            if (pOther != pCreature && pOther->IsAlive() && pOther->IsInCombat())
+                return true;
+    }
+    // ZG trash: end
 
     // ZG Hakkar: begin
     // The held Son stays at full health until the raid is standing round it.
@@ -21809,6 +21929,10 @@ void PartyBotAI::UpdateAI(uint32 const diff)
     }
     // ZG Mandokir: end
 
+    // ZG trash: begin
+    DropWaitingServant();
+    // ZG trash: end
+
     // Ahead of the auto shot branch below, which returns on every tick that a ranged attack is
     // running. The puller fires one, so leaving this until later would strand it shooting from the
     // spot it pulled from and it would never reach the step where it stops and walks back.
@@ -27196,7 +27320,9 @@ void PartyBotAI::UpdateInCombatAI_Warlock()
     {
         if (m_spells.warlock.pDeathCoil &&
            (pVictim->CanReachWithMeleeAutoAttack(me) || pVictim->IsNonMeleeSpellCasted()) &&
-            CanTryToCastSpell(pVictim, m_spells.warlock.pDeathCoil))
+            CanTryToCastSpell(pVictim, m_spells.warlock.pDeathCoil) &&
+            // On 2026-12-28 Grime's sent a voidwalker fifteen yards into the next pack of Servants.
+            !WouldFleeingTargetPull(pVictim))
         {
             if (DoCastSpell(pVictim, m_spells.warlock.pDeathCoil) == SPELL_CAST_OK)
                 return;

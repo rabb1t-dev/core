@@ -3615,6 +3615,9 @@ bool CombatBotBaseAI::IsFreeablyDominatedPlayer(Unit const* pUnit)
 // is an alternative".
 bool CombatBotBaseAI::IsProtectedByCrowdControl(Unit const* pTarget) const
 {
+    if (IsWaitedOut(pTarget))
+        return true;
+
     if (!pTarget->HasBreakableByDamageCrowdControlAura() && !IsHeldByTactics(pTarget))
         return false;
 
@@ -3637,7 +3640,7 @@ bool CombatBotBaseAI::IsProtectedByCrowdControl(Unit const* pTarget) const
 
         // Another held mob is not an alternative either. Two sheep left standing would otherwise
         // each be spared on account of the other, and the group would wait out both.
-        if (pEnemy->HasBreakableByDamageCrowdControlAura() || IsHeldByTactics(pEnemy))
+        if (pEnemy->HasBreakableByDamageCrowdControlAura() || IsHeldByTactics(pEnemy) || IsWaitedOut(pEnemy))
             continue;
 
         if (IsAttackableHostileTarget(pEnemy))
@@ -8456,6 +8459,26 @@ bool CombatBotBaseAI::WouldFearPullExtraEnemies() const
         return true;
     }
 
+    return false;
+}
+
+// Death Coil's three seconds are about fifteen yards of running, and a pack notices at about twenty.
+static constexpr float CB_HORROR_PULL_RADIUS = 35.0f;
+
+bool CombatBotBaseAI::WouldFleeingTargetPull(Unit const* pTarget) const
+{
+    if (!pTarget)
+        return false;
+
+    std::list<Unit*> enemies;
+    me->GetEnemyListInRadiusAround(pTarget, CB_HORROR_PULL_RADIUS, enemies);
+    for (Unit* pEnemy : enemies)
+    {
+        Creature* pCreature = pEnemy ? pEnemy->ToCreature() : nullptr;
+        if (pCreature && pCreature != pTarget && pCreature->IsAlive() && !pCreature->IsInCombat() &&
+            pCreature->GetCreatureType() != CREATURE_TYPE_CRITTER && pCreature->IsHostileTo(me))
+            return true;
+    }
     return false;
 }
 
