@@ -5084,13 +5084,10 @@ void Spell::EffectInebriate(SpellEffectIndex /*effIdx*/)
     if (!player)
         return;
 
-    uint16 currentDrunk = player->GetDrunkValue();
-    uint16 drunkMod = damage * 256;
-    if (currentDrunk + drunkMod > 0xFFFF)
-        currentDrunk = 0xFFFF;
-    else
-        currentDrunk += drunkMod;
-    player->SetDrunkValue(currentDrunk, m_CastItem ? m_CastItem->GetEntry() : 0);
+    // 256 to a percent, and no further than completely drunk. The cap was the whole sixteen bits, two and a
+    // half times that: three bites from a Razzashi Venombrood took forty three minutes to wear off.
+    int32 const drunk = int32(player->GetDrunkValue()) + damage * 256;
+    player->SetDrunkValue(uint16(std::max(0, std::min(drunk, 100 * 256))), m_CastItem ? m_CastItem->GetEntry() : 0);
 }
 
 void Spell::EffectFeedPet(SpellEffectIndex effIdx)

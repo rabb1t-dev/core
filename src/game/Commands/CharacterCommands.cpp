@@ -4275,7 +4275,7 @@ bool ChatHandler::HandleModifyDrunkCommand(char* args)
     if (drunklevel > 100)
         drunklevel = 100;
 
-    uint16 drunkMod = drunklevel * 0xFFFF / 100;
+    uint16 drunkMod = drunklevel * 256;
 
     target->SetDrunkValue(drunkMod);
 
