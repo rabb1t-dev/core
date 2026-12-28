@@ -1254,6 +1254,9 @@ static constexpr int32 PB_HAKKAR_PULL_FROM_MS = 62000;
 static constexpr int32 PB_HAKKAR_PULL_FROM_LATER_MS = 82000;
 // Below this many healers up, none is spared to go with the puller.
 static constexpr uint32 PB_HAKKAR_ESCORT_HEALERS = 4;
+// See GetHakkarThreatReference. The holder has the second of these after about fifty seconds.
+static constexpr float PB_HAKKAR_TANK_NEAR = 30.0f;
+static constexpr float PB_HAKKAR_LAGGARD_FROM_THREAT = 20000.0f;
 static constexpr int32 PB_HAKKAR_PULL_UNTIL_MS = 18000;
 static constexpr uint32 PB_HAKKAR_PULL_TIMEOUT_MS = 45000;
 // The gather: after a fresh Corrupted Blood from half a minute out, and without one in the last
@@ -15209,6 +15212,13 @@ bool PartyBotAI::DragBossToSpot()
         me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL) || me->HasUnitState(UNIT_STATE_ROOT))
         return false;
 
+    // Hakkar's tank belongs beside the Son while the raid is gathered on it, not on its own spot.
+    if (m_hakkarGather)
+    {
+        m_dragWalkMs = 0;
+        return false;
+    }
+
     // The spot is remembered through a change of target, so a tank that turns for a Parasitic
     // Serpent, or loses him for a moment, does not walk him back to the first one after it.
     Unit* pVictim = me->GetVictim();
@@ -16476,6 +16486,10 @@ bool PartyBotAI::IsHakkarSonToKill(Unit const* pTarget) const
 // twenty seconds. He then goes to whoever is next on the list, so that has to be a tank already:
 // the raid stays under the best of the tanks who do not have him. While somebody is charmed, that
 // tank has him, and is the one to stay under.
+//
+// Only a tank who is up there with him. On 2026-12-28 at 04:39 Vexa left for the Son with 9,090 and
+// stayed the reference from sixty yards away, over Grav's 7,700; the raid went past Grav, and when
+// Ragnar was charmed Hakkar killed Plix, Nox and Grime one after the other.
 Player* PartyBotAI::GetHakkarThreatReference(Unit const* pBoss) const
 {
     Group* pGroup = me->GetGroup();
@@ -16501,7 +16515,7 @@ Player* PartyBotAI::GetHakkarThreatReference(Unit const* pBoss) const
             continue;
         if (pMember == pHolder)
             pHolderTank = pMember;
-        else if (threat.getThreat(pMember) > 0.0f &&
+        else if (threat.getThreat(pMember) > 0.0f && pMember->IsWithinDist(pBoss, PB_HAKKAR_TANK_NEAR) &&
                 (!pNext || threat.getThreat(pMember) > threat.getThreat(pNext)))
             pNext = pMember;
     }
@@ -16513,7 +16527,12 @@ Player* PartyBotAI::GetHakkarThreatReference(Unit const* pBoss) const
     // 47,000 with the third tank dead, and the raid stood at 30,000 and dealt next to nothing for
     // forty seconds. Nobody would have been behind them at the next charm either way, so the damage
     // goes on under the holder and he is killed the sooner.
-    if (pNext && pHolderTank && threat.getThreat(pNext) < 0.5f * threat.getThreat(pHolderTank))
+    //
+    // Not in the opening, where every tank is still low and half of the holder's is a few seconds'
+    // work: this went off at nine seconds on the next pull, and the raid was past two of its three
+    // tanks at the first charm.
+    if (pNext && pHolderTank && threat.getThreat(pHolderTank) >= PB_HAKKAR_LAGGARD_FROM_THREAT &&
+        threat.getThreat(pNext) < 0.5f * threat.getThreat(pHolderTank))
     {
         NoteTactic("hakkarlaggard", pNext);
         return pHolderTank;

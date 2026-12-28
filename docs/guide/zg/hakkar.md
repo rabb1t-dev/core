@@ -22,8 +22,8 @@ instead. The poison comes from standing beside a Son of Hakkar when it dies. The
 - Everyone at full mana. `.raidguild status ready` says when they are.
 
 **The pull.** Bring the raid up to the south side of the platform, target him and type
-`.partybot pull Grav`, with your main tank's name. Fight him where he stands: he resets if he is taken
-down the stairs.
+`.partybot pull Grav`, with your main tank's name. The tank walks him to the open floor south of his
+stairs and keeps him there. He resets if he is taken down off the platform.
 
 **What the bots do**
 

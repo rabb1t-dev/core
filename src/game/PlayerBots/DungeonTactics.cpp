@@ -1311,6 +1311,11 @@ void AddZGHakkar(DungeonTactics& tactics)
     hakkar.creatureEntry = NPC_ZG_HAKKAR;
     hakkar.offTankSecondOnThreat = true;
     hakkar.allySpreadRadius = 11.0f;
+    // The open floor south of his stairs, where the raid killed him on 2026-12-28 at 04:15. On the
+    // next pull a chase after three damage dealers ended with him and Grav in the railing beside the
+    // stairs, at (-11773, -1653): no healer had line of sight to Grav there, one of them from a yard
+    // away, and he died of it.
+    hakkar.dragSpots = { { -11790.0f, -1671.0f, 52.92f } };
     tactics.creatures.push_back(hakkar);
 }
 // ZG Hakkar: end

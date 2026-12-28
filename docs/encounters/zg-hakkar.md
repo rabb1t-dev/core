@@ -149,18 +149,21 @@ Every block is marked `ZG Hakkar: begin` / `end`. Nothing runs unless he is aliv
 | Cloud | 3.5 s from its death | Nobody moves | `cloud`, `spread` |
 | Siphon | His aura 24324 appears | Resets the clock to 90 s | `siphon`, with `poisoned=` and `living=` |
 
-- **Threat.** `GetHakkarThreatReference`: the best tank who does not have him, or, while somebody is
+- **Threat.** `GetHakkarThreatReference`: the best tank within 30 yd of him who does not have him, or, while somebody is
   charmed, the tank who does. Every tank on him is uncapped. A second tank below half the holder's threat
-  is ignored (`hakkarlaggard`), and the raid stays under the holder instead.
+  is ignored (`hakkarlaggard`) once the holder has 20,000, and the raid stays under the holder instead.
 - **Crowd control.** Nothing that confuses or fears is cast on a Son while he is fought
   (`CanTryToCastSpell`, refusal `hakkarson`).
 - **Healers.** The one with the most mana goes with the puller, down and back (`PickHakkarEscort`,
   `UpdateHakkarEscort`), as long as four are up. The rest do not follow (`SelectHealTargetOutOfReach`).
 - Tactic lines: `hakkarpull`, `hakkarescort`, `hakkargather`, `hakkarson`, `nopet`, `allyspread`, `secondthreat`.
-- **Positions.** None are fixed: everything is relative to the Son and to whoever has him. The platform top
+- **Positions.** Whoever has him walks him to the open floor at (-11790, -1671, 52.9) and back to it past
+  7 yd (`dragSpots`, tactic `bossdrag`), except during the gather. The railing by the stairs, near
+  (-11773, -1653), blocks line of sight from every side. The platform top
   is x -11825 to -11750, y -1685 to -1605, z 53-54.5, read from the navmesh offline. The only way up is by
-  the south stairs, east and west. From his spot to the ledges is 88 to 210 yards of path. **The
-  `.harness ground` and `.harness path` checks were not run**: no character was online on map 309.
+  the south stairs, east and west. From his spot to the ledges is 88 to 210 yards of path.
+  `.harness ground` round the tank's spot: level floor at 52.9 for 14 yards, no liquid. The ledge paths
+  have not been checked with the harness.
 
 ## Timeline walk
 
@@ -214,3 +217,4 @@ From the code, for a pull with the trash and both ledge packs dead.
 | 2026-12-28 04:03 | Wipe, he was at 24% at best | 306 s | 21, all 20 of the raid (Ragnar twice) | One siphon worked (17 poisoned, 8,000 healed). The west ledge's Soulflayer pack was alive, so `noson` from 118 to 131 s until the east Son was back. Ragnar fetched it and died at 161 s with no heals. Nobody was poisoned at 180 s: 144,000 healed, 24% to 43%. Then Grav died and healers were under 20% mana | Later fetches open 20 s sooner; a healer goes with the puller |
 | 2026-12-28 04:15 | **Kill** | 220 s | 1 | 19 and 18 poisoned at the two siphons, 8,000 healed in all. The spare (Ragnar, least geared) fetched; Grav and Vexa shared him | |
 | 2026-12-28 04:25 | Wipe, he was at 34% at best | about 306 s | 20 | Vexa fetched, so Ragnar (4,539 health) shared him with Grav and died at 144 s. Raid damage stalled under Vexa's low threat. Plix polymorphed the second Son at 155 s: full health, nobody attacked it, nobody poisoned at 180 s, 120,000 healed. No Demonic Runes left | No confuse or fear on a Son; a far-behind second tank is not the threat reference |
+| 2026-12-28 04:39 | Wipe, he was at 56% at best | 165 s | the raid | Vexa left to fetch at 29 s and stayed the threat reference, and `hakkarlaggard` let the raid past Grav from 9 s. Ragnar was charmed at 37 s and Hakkar killed Plix, Nox and Grime. The chase ended with Grav in the stair railing, out of every healer's sight (43 `healsight` lines for him): 9,400 taken and 3,900 healed from 60 to 85 s, dead at 98 s. The Son was held 41 yd away, so no gather and nobody poisoned at 90 s | Only a tank near him is the reference; no laggard rule in the opening; he is tanked on the open floor |
