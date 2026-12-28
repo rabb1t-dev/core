@@ -51,7 +51,7 @@ Server values from the script and the newest `spell_template` row at or below bu
 | Siphon, target with the poison | 24323 | Damages him 200/s for 8 s, target stunned | 200/s | Matches |
 | Siphon and pets | 24324 | A pet is a target like a player: an unpoisoned one heals him 8,000. Totems are skipped | Not measured | Accepted as is |
 | Poisonous Blood | 24321, poison | 100 nature every 3 s, 90 s. Removed when the siphon ends | 90 s, same tick | Matches |
-| Poison cloud on a Son's death | 24320, persistent area 8 yd | **3 s** | Aura keeps being refreshed for **9-10 s** after each Son dies | **Server differs, harder** |
+| Poison cloud on a Son's death | 24320, persistent area 8 yd | 10 s (3 s until 2026-12-28) | Applied for **10.0 s** after each Son dies | Matches, corrected |
 | Corrupted Blood | 24328 | 875-1,125 shadow, then 200 per tick for 10 s, everybody within 10 yd of a random target. Not dispellable. First 15 s, then every 14-16 s | First 16.1-20.9 s, then every 16-27 s, mean 18.6. Hits 4.4-10 people | Damage matches. **Repeat is about 20% faster, harder** |
 | Cause Insanity | 24327, charm 10 s, +100% melee haste | On his victim. First 17 s, then every 20-25 s. Threat is zeroed for the charm, then given back | First 20.8-22.5 s, then about every 21 s. 10 s | Matches but for the first cast, 4 s early |
 | Taunt | `immunity_flags` 14: taunt, stat and cast-speed effects | Immune | Immune: four Taunts and a Growl, all in one fight. The other two raids did not try | Matches |
@@ -80,7 +80,7 @@ Nothing has been changed. Each needs the user's decision.
 
 | Defect | Evidence | User decision | Commit |
 |---|---|---|---|
-| Poison cloud lasts 3 s, Era about 10 s | `spell_mod` 24320 sets DurationIndex 27 (3 s). In all three Era fights Poisonous Blood is still being applied 9-10 s after a Son dies | open | |
+| Poison cloud lasts 3 s, Era 10 s | `spell_mod` 24320 set DurationIndex 27 (3 s). In Era Poisonous Blood is still being applied exactly 10.0 s after a Son dies (7 of 10 deaths, six fights; never later), and Wowhead lists 10 seconds for 24319 Summon Poison Cloud | **corrected** 2026-12-28 | `20261228000000_world.sql` |
 | Corrupted Blood repeats every 14-16 s, Era mean 18.6 s | `boss_hakkar.cpp` against 3 fights | open | |
 | First Cause Insanity at 17 s, Era 20.8-22.5 s | `boss_hakkar.cpp` against 3 fights | open | |
 
@@ -92,7 +92,7 @@ held on the platform 12-20 yd from him, and killed 7-16 s before the siphon with
 cloud (kills at 73.9, 80.1, 83.4 and 166.8 s). Twenty of twenty were poisoned in some siphons, 12-14 in
 others, and those raids still killed him. Only one raid polymorphed the charmed tank.
 
-A cloud of 3 s changes one thing for us: the raid has to be standing in the Son's 8 yd **before** it dies,
+(Written for a 3 s cloud. It is 10 s now, and the raid stays in it past 3.5 s only while more than one in ten is unpoisoned.) A cloud of 3 s changes one thing for us: the raid has to be standing in the Son's 8 yd **before** it dies,
 where an Era raid can walk in afterwards.
 
 ## Threats to the raid

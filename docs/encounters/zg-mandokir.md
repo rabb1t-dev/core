@@ -107,7 +107,7 @@ None of these has been changed. Each is for the user to decide.
 | Overpower (24407) is in the enum and never cast | 20 repeats in 12 Era kills. Easier | open | |
 | Level Up on every player kill | wiki: every 3 kills. One source. Harsher | open | |
 | Ohgan's Thrash every 5-9 s | Era 13 / 17 / 29 s. About twice as often | open | |
-| A watched player who dies mid-Gaze stops all his Gazes, Charges and Whirlwinds until revived | `m_uiWatchTarget` is only cleared for a living target. Easier | open | |
+| A watched player who dies mid-Gaze stops all his Gazes, Charges and Whirlwinds until revived | `m_uiWatchTarget` is only cleared for a living target. Easier. Era: after a watched player was killed at the end of a Gaze he went on with Gaze, Charge and Whirlwind without a revive, but nobody died inside one, and no guide covers it | open | |
 
 The bots are written for the server as it is. If the first two were relaxed the same behaviour would
 still be right. If Charge were given its threat drop, `HoldPackBoss` already taunts him back.

@@ -105,7 +105,7 @@ None changed. Each needs the user's decision.
 | Gri'lek has no Sweeping Strikes | Era casts 18765 every 29-38 s. Easier | Open | |
 | Renataki is gone 20 s per Vanish | Era 0.5-2.1 s. Lengthens the fight by about 80 s | Open | |
 | Thousand Blades hits one player | Era 10-14 hits a cast. Easier | Open | |
-| **Possible server crash:** `boss_renataki.cpp` asserts a target when the vanish ends | `ASSERT(pTarget)` after a pick with `SELECT_FLAG_NO_TOTEM`; a threat list holding only totems gives none. Read from the code, not reproduced | Open; a null check would do | |
+| **Possible server crash:** `boss_renataki.cpp` asserts a target when the vanish ends | `ASSERT(pTarget)` after a pick with `SELECT_FLAG_NO_TOTEM`; a threat list holding only totems gives none. Read from the code, not reproduced | **Corrected** 2026-12-28: null check | |
 | `LeaveVanish` (ScriptedAI) passes `UNIT_FIELD_FLAGS` where a flag belongs in `RemoveFlag` | Read from the code. No visible effect found; Arlokk uses it too | Open | |
 
 ## Strategy

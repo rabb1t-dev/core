@@ -64,10 +64,10 @@ Era raids fought him **in the lake**, mostly round (-11704, -1757), where a Slam
 
 | Defect | Evidence | User decision | Commit |
 |---|---|---|---|
-| Slam carries his full melee swing: ~2,810 before armour, against Era's 250 | 275 Era hits, none above 309 | **open** | |
+| Slam carries his full melee swing: ~2,810 before armour, against Era's 250 | 311 Era hits, median 227, none above 309; on the same 42 victims his melee averages 1,672. **Sources conflict:** warcraft.wiki.gg says "normal damage plus 250", and Wowhead lists the effect as weapon damage, value 250 | **open**, 2026-12-28: not changed, because the guides do not support it | |
 | Slam comes every 12-20 s, against Era's 24-48 s | 17 Era gaps, none under 22.8 s | **open** | |
 | Frost Breath does 128-172, against Era's 508-697 | 130 Era hits | **open** (server is the easier one) | |
-| His kill is not saved: `GenSaveData` and `LoadSaveData` are given 11 entries and `TYPE_GAHZRANKA` is the twelfth (index 11), so once the instance unloads he can be summoned and looted again | `instance_zulgurub.cpp`, `SetData` / `Load` | **open** (in the raid's favour) | |
+| ~~His kill is not saved~~ | Wrong, corrected 2026-12-28: `GenSaveData` and `LoadSaveData` take the last index, not a count (`i <= maxIndex`), so 11 covers `TYPE_GAHZRANKA` (index 11) and the kill is saved | not a defect | |
 
 ## Strategy
 

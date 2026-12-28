@@ -90,8 +90,10 @@ struct boss_renatakiAI : public ScriptedAI
             {
                 Unit* pTarget = m_creature->SelectAttackingTarget(ATTACKING_TARGET_RANDOM, 0);
                 LeaveVanish();
-                ASSERT(pTarget);
-                Ambush(pTarget, SPELL_AMBUSH);
+                // Nobody but a totem left on his threat list gives no target. That used to be an
+                // ASSERT, which takes the whole server down.
+                if (pTarget)
+                    Ambush(pTarget, SPELL_AMBUSH);
 
                 Invisible = false;
                 Visible_Timer = 20000;
