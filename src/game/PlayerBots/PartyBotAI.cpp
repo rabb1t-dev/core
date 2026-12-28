@@ -446,6 +446,15 @@ static constexpr float PB_TTL_UNKNOWN_SECONDS = 3600.0f;
 
 // A fifteen second buff on a three minute cooldown wants a target that outlives it.
 static constexpr float PB_COOLDOWN_MIN_FIGHT_SECONDS = 20.0f;
+// Improved Scorch's debuff, thirty seconds from the last Scorch. Renewed with this much left: the check
+// comes between casts, and a Fireball begun just before it is three seconds gone when it comes again.
+static constexpr uint32 PB_SPELL_FIRE_VULNERABILITY = 22959;
+static constexpr int32 PB_SCORCH_RENEW_MS = 8000;
+static constexpr int32 PB_SCORCH_RENEW_BACKUP_MS = 4000;
+static bool HasImprovedScorch(Player const* pPlayer)
+{
+    return pPlayer->HasSpell(11095) || pPlayer->HasSpell(12872) || pPlayer->HasSpell(12873);
+}
 static constexpr uint32 PB_SPELL_ARCANE_POWER = 12042;
 // Below this a healer's bar is the fight's limit, and Innervate's five fold regeneration for
 // twenty seconds is roughly a third of a bar back for a priest.
@@ -25634,15 +25643,26 @@ void PartyBotAI::UpdateInCombatAI_Mage()
         // Improved Scorch upkeep. The talent lets Scorch stack Fire Vulnerability on the target,
         // +3% fire damage taken per stack to five, which every fire spell in the group then rides.
         // Only a fire mage that actually has the talent does this, and only on a fight long enough
-        // to spend the ramp, and only while the debuff is short of five stacks, so once it is
-        // capped the mage drops back to its harder-hitting Fireball.
-        if (IsFireSpecMage() && m_spells.mage.pScorch && IsFightWorthCooldowns(pVictim) &&
-           !pVictim->IsImmuneToSpell(m_spells.mage.pScorch, false) &&
-           (me->HasSpell(11095) || me->HasSpell(12872) || me->HasSpell(12873)))
+        // to spend the ramp. Once it is capped the mage drops back to its harder-hitting Fireball,
+        // and one of them renews it with a single Scorch before the thirty seconds run out. Left to
+        // expire it goes from five stacks to none: on Azuregos that was three rebuilds, 42 of the
+        // fight's 180 seconds, with six fire mages casting into it.
+        if (IsFireSpecMage() && m_spells.mage.pScorch && HasImprovedScorch(me) &&
+           !pVictim->IsImmuneToSpell(m_spells.mage.pScorch, false))
         {
-            SpellAuraHolder const* pVuln = pVictim->GetSpellAuraHolder(22959);
-            if ((!pVuln || pVuln->GetStackAmount() < 5) &&
-                CanTryToCastSpell(pVictim, m_spells.mage.pScorch))
+            SpellAuraHolder const* pVuln = pVictim->GetSpellAuraHolder(PB_SPELL_FIRE_VULNERABILITY);
+            bool wanted;
+            if (!pVuln || pVuln->GetStackAmount() < 5)
+                wanted = IsFightWorthCooldowns(pVictim);
+            else
+            {
+                int32 const left = pVuln->GetAuraDuration();
+                wanted = left <= (IsFirstScorchMage() ? PB_SCORCH_RENEW_MS : PB_SCORCH_RENEW_BACKUP_MS) &&
+                         EstimateSecondsToLive(pVictim) > left / float(IN_MILLISECONDS) + 5.0f;
+                if (wanted)
+                    NoteTactic("scorchrenew", pVictim);
+            }
+            if (wanted && CanTryToCastSpell(pVictim, m_spells.mage.pScorch))
             {
                 if (DoCastSpell(pVictim, m_spells.mage.pScorch) == SPELL_CAST_OK)
                     return;
@@ -28133,6 +28153,22 @@ bool PartyBotAI::ShouldCloseOn(Unit const* pVictim, float castingRange) const
         me->GetMotionMaster()->GetCurrentMovementGeneratorType();
 
     return current != CHASE_MOTION_TYPE && current != DISTANCING_MOTION_TYPE;
+}
+
+// The one who renews Fire Vulnerability: the first living bot in the group with the talent. The rest
+// only step in when the timer is nearly out, so that a renewal costs the raid one Scorch and not one
+// from everybody.
+bool PartyBotAI::IsFirstScorchMage() const
+{
+    if (Group* pGroup = me->GetGroup())
+        for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player const* pMember = itr->getSource();
+            if (pMember && pMember->GetClass() == CLASS_MAGE && pMember->IsBot() && pMember->IsAlive() &&
+                pMember->IsInMap(me) && HasImprovedScorch(pMember))
+                return pMember == me;
+        }
+    return true;
 }
 
 bool PartyBotAI::IsFireSpecMage() const

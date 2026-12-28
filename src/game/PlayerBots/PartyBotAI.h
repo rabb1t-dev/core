@@ -112,6 +112,7 @@ public:
     bool HasManaWorthCastingWith() const;
     bool IsWandHeldBackByMana() const;
     bool IsFireSpecMage() const;
+    bool IsFirstScorchMage() const;
     bool ShouldCloseOn(Unit const* pVictim, float castingRange) const;
     mutable time_t m_lastWandHoldLog = 0;
     // Last time this bot reported bailing out of its tick before the rotation ran.
