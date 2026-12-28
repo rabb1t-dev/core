@@ -441,7 +441,7 @@ pull of each boss to teach us something. Each page says what to bring, how to st
 | [High Priestess Mar'li](zg/marli.md) | The spider. Clear her hollow first |
 | [Bloodlord Mandokir](zg/mandokir.md) | If he watches **you**, stop everything until it ends |
 | [Edge of Madness](zg/edge-of-madness.md) | Needs an item to open. Which boss it is changes every two weeks |
-| [Gahz'ranka](zg/gahzranka.md) | Fished up. Ranged, not melee |
+| [Gahz'ranka](zg/gahzranka.md) | Fished up |
 | [High Priest Thekal](zg/thekal.md) | The tiger. He and his two zealots die together |
 | [High Priestess Arlokk](zg/arlokk.md) | The panther. Everyone inside before the gong |
 | [Jin'do the Hexxer](zg/jindo.md) | Priests for his Hex |
@@ -454,7 +454,7 @@ One group does for most of it, with you as the twentieth:
 ```
 
 That is three tanks, two damage warriors (Slam carries a shield), six healers, two rogues, four mages and
-two warlocks. Trade the melee for ranged at Gahz'ranka and Hakkar, and the damage warriors for rogues and
+two warlocks. Trade the melee for ranged at Hakkar, and the damage warriors for rogues and
 a seventh healer at Mandokir.
 
 ## World bosses

@@ -37,7 +37,8 @@ enum
     // Massive Geyser - Tosses everyone into the air for 500 damage, then subsequent fall damage. Temporary aggro wipe.
     SPELL_MASSIVEGEYSER          = 22421, //Not working. Cause its a summon...
 
-    // Slam - Inflicts normal damage plus 250 to nearby enemies and knocks them back.
+    // Slam - Inflicts normal damage plus 250 to nearby enemies and knocks them back. The normal damage
+    // is without his melee multiplier: see spell_effect_mod.
     SPELL_SLAM                   = 24326
 };
 
@@ -60,7 +61,7 @@ struct boss_gahzrankaAI : public ScriptedAI
     {
         Frostbreath_Timer = 8000;
         MassiveGeyser_Timer = 25000;
-        Slam_Timer = 17000;
+        Slam_Timer = urand(18000, 23000);
 
         if (m_pInstance && m_pInstance->GetData(TYPE_GAHZRANKA) != DONE)
             m_pInstance->SetData(TYPE_GAHZRANKA, NOT_STARTED);
@@ -139,7 +140,8 @@ struct boss_gahzrankaAI : public ScriptedAI
         if (Slam_Timer < diff)
         {
             if (DoCastSpellIfCan(m_creature->GetVictim(), SPELL_SLAM) == CAST_OK)
-                Slam_Timer = urand(12000, 20000);
+                // Classic Era, 27 gaps in eleven fights: 22.8 seconds at the shortest, median 27.5.
+                Slam_Timer = urand(23000, 35000);
         }
         else Slam_Timer -= diff;
 

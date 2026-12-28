@@ -36,8 +36,8 @@ Server values from the script and the newest `spell_template` row at or below bu
 
 | Mechanic | Spell (id, effect) | Server | Classic Era | Period sources | Verdict |
 |---|---|---|---|---|---|
-| Slam, damage | 24326 effect 58, weapon damage + 250, all enemies within 30 yd of his centre (radius index 10) | **A full melee swing plus 250: ~2,810 physical before armour** on everyone in 30 yd, instant, cannot miss or crit | 275 hits: 140-284, median 233, **max 309**. That is the flat 250 less armour, with no swing in it. Victims out to 29.0 yd | script's own note: "normal damage plus 250 to nearby enemies" | Radius matches. **Damage: server wrong**, about ten times Era |
-| Slam, timer | - | 17 s, then 12-20 s | First 17.8-23.1 s, then 24-48 s, median 28, shortest 22.8 (17 gaps) | - | **Server wrong**: about twice as often |
+| Slam, damage | 24326, all enemies within 30 yd of his centre (radius index 10) | 321-356 physical before armour, instant, cannot miss or crit (a full melee swing plus 250, ~2,810, until 2026-12-28) | 509 hits in eleven fights: 90-318 after armour, median 226. Before armour 301-356 (469 hits). No difference by distance or by angle to him; everyone inside 30 yd is hit (441 of 442 seen), nobody outside (0 of 42) | wiki: "normal damage plus 250 to nearby enemies". The normal damage is 71-106, his level's swing without the boss multiplier | Matches, corrected |
+| Slam, timer | - | First 18-23 s, then 23-35 s (17 s and 12-20 s until 2026-12-28) | First 17.8-52 s, median 21; gaps 22.8-60 s, median 27.5 (27 gaps) | - | Matches, corrected |
 | Slam, knock | 24326 effect 98, 20 yd (radius index 9), 2 yd/s out and 31-39 yd/s up | Thrown 24-40 yd straight up | Falling damage 830-2,053, max 2,268 (18 falls), on those who did not land in water | - | Matches. **Bots are not thrown**: a knock back is a packet to a client, and a bot has none (`Unit::KnockBack`); it only cancels their cast. It is the player's problem |
 | Massive Geyser | 22421 summons 14122 on a random player within 40 yd, 1.5 s cast; 22422 "Water": 463-537 frost, 10 yd round the geyser, small knock (3-4 yd up) | 25 s, then 16-24 s | 476-536, max 588. First cast start 14.5-25.9 s, then 15-29 s, median 21 | - | Damage matches; first cast a little late, repeat matches |
 | Threat reset | `DoResetThreat` as the Geyser cast **starts** | Every threat entry to zero | His target changes across about half the Geysers | script's note: "temporary aggro wipe" | Matches |
@@ -64,10 +64,14 @@ Era raids fought him **in the lake**, mostly round (-11704, -1757), where a Slam
 
 | Defect | Evidence | User decision | Commit |
 |---|---|---|---|
-| Slam carries his full melee swing: ~2,810 before armour, against Era's 250 | 311 Era hits, median 227, none above 309; on the same 42 victims his melee averages 1,672. **Sources conflict:** warcraft.wiki.gg says "normal damage plus 250", and Wowhead lists the effect as weapon damage, value 250 | **open**, 2026-12-28: not changed, because the guides do not support it | |
-| Slam comes every 12-20 s, against Era's 24-48 s | 17 Era gaps, none under 22.8 s | **open** | |
+| Slam carried his full melee swing: ~2,810 before armour, against 321-356 in Era | Unmitigated amounts of 469 Era hits; his Era melee, 2,202-2,910, is the same as here, so only the spell was wrong. It agrees with the guides too: normal damage (71-106) plus 250 | **corrected** 2026-12-28 | `20261228010000_world.sql` |
+| Slam came every 12-20 s, against Era's 23 s and more | 27 Era gaps, none under 22.8 s | **corrected** 2026-12-28 | `boss_gahzranka.cpp` |
 | Frost Breath does 128-172, against Era's 508-697 | 130 Era hits | **open** (server is the easier one) | |
 | ~~His kill is not saved~~ | Wrong, corrected 2026-12-28: `GenSaveData` and `LoadSaveData` take the last index, not a count (`i <= maxIndex`), so 11 covers `TYPE_GAHZRANKA` (index 11) and the kill is saved | not a defect | |
+
+
+**The strategy, budgets and timeline below were worked out for the 2,810 Slam.** At 337 every half minute it
+is a nuisance: any composition works. The bots still keep ranged and healers outside it, which costs nothing.
 
 ## Strategy
 

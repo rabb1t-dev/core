@@ -1012,11 +1012,13 @@ void AddZGThekal(DungeonTactics& tactics)
 // ZG Gahz'ranka: begin
 // Gahz'ranka (boss_gahzranka.cpp). See docs/encounters/zg-gahzranka.md.
 //
-// Slam (24326) is a full swing of his plus 250 on this server, some 2,800 before armour, on
+// Slam (24326) was a full swing of his plus 250 on this server, some 2,800 before armour, on
 // everyone within thirty yards of his centre, every twelve to twenty seconds. The ring in
 // GetBossRings keeps ranged and healers outside it; this is the chase distance that agrees with it.
 // His combat reach is fifteen, so a thirty yard spell reaches him from forty six and a half, and
 // seventeen net of both reaches is thirty three and a half from his centre.
+// Since 2026-12-28 Slam does 321 to 356 every half minute, as in Classic Era; the ring stays because it
+// costs nothing.
 enum ZGGahzrankaIds
 {
     NPC_GAHZRANKA               = 15114,

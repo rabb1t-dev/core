@@ -12,10 +12,8 @@ Gahz'ranka lives at the bottom of the lake in Zul'Gurub and only comes up for ba
 
 **Before the pull**
 
-- **Bring ranged.** His Slam hits everyone within 30 yards of him for about 2,800 before armour, every 12 to
-  20 seconds. The bots with ranged spells stay out of it. Rogues and damage warriors cannot, and the healers
-  run dry if you bring more than two or three. Two tanks, five healers and the rest mages, warlocks and
-  hunters is the group to use.
+- **Bring anyone.** His Slam hits everyone within 30 yards of him, but only for about 340 before armour, every
+  half minute or so. The bots with ranged spells stay out of it anyway. Two tanks and five healers.
 - Wait on the **ramp above his beach**, around (-11656, -1758) (`.go xyz -11656 -1758 24`). You get there from
   the upper ground to the north, not through the water: elite Hooktooth Frenzies swim in the lake.
 - That ramp has been measured but not yet walked by the bots. The first time, lead the raid down to the sand
