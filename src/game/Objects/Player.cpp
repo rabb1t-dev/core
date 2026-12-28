@@ -7702,10 +7702,12 @@ void Player::SendLoot(ObjectGuid guid, LootType lootType, Player const* pVictim)
 
                     // check current RR player and get next if necessary
                     if (groupRules)
-                    {
                         group->UpdateLooterGuid(go, true);
-                        loot->SetTeam(group->GetTeam());
-                    }
+
+                    // Whatever the loot rules. Left at the default, an equal chance group rolls the other
+                    // faction's items too, which nobody can see: one in nine of Zul'Gurub's Jinxed Hoodoo
+                    // Piles gave a Horde raid the paladin's Punctured Voodoo Doll and looked empty.
+                    loot->SetTeam(group ? group->GetTeam() : GetTeam());
 
                     loot->FillLoot(lootId, LootTemplates_Gameobject, this, !groupRules, false);
                     loot->GenerateMoneyLoot(go->GetGOInfo()->MinMoneyLoot, go->GetGOInfo()->MaxMoneyLoot);
