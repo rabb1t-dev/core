@@ -1219,6 +1219,7 @@ static std::unordered_map<uint64, uint32> g_recentGroupInterrupts;
 static std::recursive_mutex s_sharedStateLock;
 typedef std::lock_guard<std::recursive_mutex> SharedStateGuard;
 
+static constexpr uint32 PB_JINDO_ENTRY = 11380;
 // ZG Hakkar: begin
 // See UpdateHakkarPlan.
 static constexpr uint32 PB_NPC_HAKKAR = 14834;
@@ -6730,6 +6731,16 @@ void PartyBotAI::UpdateDeadAI()
 //
 // An off-tank holding something else is still a tank in full: it is the assigned tank for
 // whatever it is actually fighting, and answers yes here for that target.
+//
+// The exception is a boss that is immune to taunt (immunity_flags 14) and takes his own tank out:
+// Hakkar with Cause Insanity, Jin'do with Hex, which also zeroes the tank's threat for as long as it
+// lasts. Whoever is next on his list has him, and nothing but threat gets him back.
+static bool IsUntauntableTankSwapBoss(Unit const* pTarget)
+{
+    return pTarget && pTarget->IsCreature() &&
+          (pTarget->GetEntry() == PB_NPC_HAKKAR || pTarget->GetEntry() == PB_JINDO_ENTRY);
+}
+
 bool PartyBotAI::IsAssignedTankFor(Unit const* pTarget) const
 {
     if (m_role != ROLE_TANK || !pTarget)
@@ -6738,7 +6749,7 @@ bool PartyBotAI::IsAssignedTankFor(Unit const* pTarget) const
     // ZG Hakkar: begin
     // Every tank on him builds all the threat it can: he cannot be taunted, and the next one on his
     // list has him the moment Cause Insanity takes the first.
-    if (pTarget->GetEntry() == PB_NPC_HAKKAR)
+    if (IsUntauntableTankSwapBoss(pTarget))
         return true;
     // ZG Hakkar: end
 
@@ -6906,7 +6917,8 @@ bool PartyBotAI::IsWaitingForTankAfterWipe(Unit const* pTarget) const
 void PartyBotAI::HoldSwingsForTank(Unit const* pTarget)
 {
     if (m_role == ROLE_TANK || !pTarget || !pTarget->IsCreature() ||
-        !HoldsForTankAfterThreatWipe(pTarget->GetMapId(), pTarget->GetEntry()) ||
+       (!HoldsForTankAfterThreatWipe(pTarget->GetMapId(), pTarget->GetEntry()) &&
+        !IsUntauntableTankSwapBoss(pTarget)) ||
         !IsOverThreatCeiling(pTarget))
         return;
 
@@ -7073,7 +7085,7 @@ float PartyBotAI::GetThreatPullRatio(Unit const* pTarget) const
     // ZG Hakkar: begin
     // Level with the reference and no further, whatever the range: when his tank is charmed he takes
     // the top of the list, and the ten or thirty percent to flip do not apply to a lost victim.
-    if (pTarget && pTarget->GetEntry() == PB_NPC_HAKKAR)
+    if (IsUntauntableTankSwapBoss(pTarget))
         return 1.0f;
     // ZG Hakkar: end
 
@@ -7097,7 +7109,7 @@ float PartyBotAI::GetThreatPullRatio(Unit const* pTarget) const
 Player* PartyBotAI::GetThreatReferencePlayer(Unit const* pTarget) const
 {
     // ZG Hakkar: begin
-    if (pTarget->GetEntry() == PB_NPC_HAKKAR)
+    if (IsUntauntableTankSwapBoss(pTarget))
         if (Player* pNext = GetHakkarThreatReference(pTarget))
             return pNext;
     // ZG Hakkar: end
@@ -7229,7 +7241,23 @@ SpellEntry const* PartyBotAI::PickRankForThreat(Unit const* pTarget, SpellEntry 
         return pSpellEntry;
     if (IsPulsing(pTarget, me) && !IsAssignedTankFor(pTarget))
         if (float const cap = GetPulseThreatCap(pTarget->GetMapId(), pTarget->GetEntry()))
-            return const_cast<Unit*>(pTarget)->GetThreatManager().getThreat(me) < cap ? pSpellEntry : nullptr;
+        {
+            // The next nuke counts against the cap too, at the best rank that fits: it cannot be
+            // taken back once cast, and he cannot be taunted off whoever cast it.
+            float const room = cap - const_cast<Unit*>(pTarget)->GetThreatManager().getThreat(me);
+            if (room <= 0.0f)
+                return nullptr;
+            if (pSpellEntry->Effect[EFFECT_INDEX_0] != SPELL_EFFECT_SCHOOL_DAMAGE)
+                return pSpellEntry;
+            for (SpellEntry const* pRank = pSpellEntry; pRank;)
+            {
+                if (EstimateSpellThreat(pTarget, pRank) <= room)
+                    return pRank;
+                uint32 const prev = sSpellMgr.GetPrevSpellInChain(pRank->Id);
+                pRank = prev ? sSpellMgr.GetSpellEntry(prev) : nullptr;
+            }
+            return nullptr;
+        }
     // ZG Edge of Madness: end
 
     // An interrupt aimed at a cast in progress is worth the threat. A healer leads the threat on
@@ -10263,7 +10291,6 @@ bool PartyBotAI::CanInterruptWith(SpellEntry const* pSpellEntry, Unit const* pTa
 
 // ZG Jin'do: begin
 static constexpr uint32 PB_ZUL_GURUB_MAP         = 309;
-static constexpr uint32 PB_JINDO_ENTRY           = 11380;
 static constexpr uint32 PB_JINDO_SHADE_ENTRY     = 14986;
 static constexpr uint32 PB_JINDO_TROLL_ENTRY     = 14826;
 static constexpr uint32 PB_JINDO_DELUSIONS_SPELL = 24306;
@@ -16617,16 +16644,15 @@ bool PartyBotAI::TicksIntoWatch(Unit const* pTarget, SpellEntry const* pSpellEnt
                pSpellEntry->HasAura(SPELL_AURA_PERIODIC_LEECH) ||
                pSpellEntry->HasAura(SPELL_AURA_PERIODIC_DAMAGE_PERCENT);
 
-    // A heal over time on a real player, who will not cancel it when its caster is named. Bots do
-    // (HoldWhileWatched), so theirs are allowed.
-    if (pSpellEntry->HasAura(SPELL_AURA_PERIODIC_HEAL) && pTarget->IsPlayer())
+    // A heal over time on a real player or a pet, who will not cancel it when its caster is named.
+    // Bots do (HoldWhileWatched), so theirs are allowed. And fire left on the ground, whatever it was
+    // aimed at: he may walk through it, and it goes on burning after its caster has been named.
+    Player const* pPlayer = pTarget->ToPlayer();
+    if ((pSpellEntry->HasAura(SPELL_AURA_PERIODIC_HEAL) && !(pPlayer && pPlayer->IsBot())) ||
+        pSpellEntry->HasEffect(SPELL_EFFECT_PERSISTENT_AREA_AURA))
     {
-        Player const* pPlayer = pTarget->ToPlayer();
-        if (pPlayer && !pPlayer->IsBot())
-        {
-            Creature const* pBoss = FindWatchBoss();
-            return pBoss && pBoss->IsInCombat();
-        }
+        Creature const* pBoss = FindWatchBoss();
+        return pBoss && pBoss->IsInCombat();
     }
     return false;
 }

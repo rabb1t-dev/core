@@ -1132,7 +1132,7 @@ enum EdgeOfMadnessSpells
 // leaves during Avatar is the Tremor's rather than the swing's, because two seconds of stun inside
 // it is four yards of his walk.
 constexpr float GRILEK_AVATAR_RADIUS = 20.0f;
-constexpr float GRILEK_AVATAR_THREAT_CAP = 2000.0f;
+constexpr float GRILEK_AVATAR_THREAT_CAP = 1000.0f;
 
 // Outside Chain Burn, which starts on Hazza'rah's victim and jumps ten yards to the next.
 constexpr float HAZZARAH_STANDOFF = 20.0f;
@@ -4137,7 +4137,8 @@ bool HasStreamedAdds(uint32 mapId)
 
 bool IsThreatCutBoss(uint32 mapId, uint32 creatureEntry)
 {
-    return mapId == MAP_ZUL_GURUB && creatureEntry == NPC_ZG_ARLOKK;
+    // Renataki halves his victim's threat every seven to twenty seconds and turns on somebody else.
+    return mapId == MAP_ZUL_GURUB && (creatureEntry == NPC_ZG_ARLOKK || creatureEntry == NPC_RENATAKI);
 }
 // ZG Arlokk: end
 
@@ -5308,8 +5309,9 @@ float GetPulseThreatCap(uint32 mapId, uint32 creatureEntry)
 {
     // Without this the raid stops for Avatar's fifteen seconds of every twenty six: the main tank's
     // threat is nothing, so the headroom under it is nothing. Era raids keep shooting at 1,250 to
-    // 3,900 a second through it. Two thousand is about what a caster does in that time without a run
-    // of criticals, and what a tank who cannot taunt him passes in about four seconds.
+    // 3,900 a second through it. A thousand, the next spell included, is what a tank who cannot taunt
+    // him passes in two or three seconds. It was two thousand and one more full spell, which took
+    // seven to twelve and cost whoever led it.
     return mapId == MAP_ZUL_GURUB && creatureEntry == NPC_GRILEK ? GRILEK_AVATAR_THREAT_CAP : 0.0f;
 }
 

@@ -123,7 +123,7 @@ Era raids do the same; they are 13-20 players and kill in 70-160 s, faster than 
 |---|---|---|---|---|
 | Avatar (about 17,000 a swing; reaches 13.6 yd) | Whoever he follows | A death every few seconds | Everyone stays 21 yd or more away and steps out again as he closes; back in when the aura ends | `GetBossPulseAuras`, `EscapeBossPulse` |
 | Roots under Avatar | His victim | A death | Priests dispel it ahead of heals, only while he has Avatar | `GetUrgentDispelCasterAura`, `CarriesUrgentDispel` |
-| Threat wipe on a boss that cannot be taunted | Top damage dealer | 1-2 hits on cloth | 2,000 threat each at most during Avatar, then up to 12 s of waiting for the tank | `GetPulseThreatCap`, `IsWaitingForTankAfterWipe` |
+| Threat wipe on a boss that cannot be taunted | Top damage dealer | 1-2 hits on cloth | 1,000 threat each at most during Avatar, the next spell included, then up to 12 s of waiting for the tank | `GetPulseThreatCap`, `IsWaitingForTankAfterWipe` |
 | Ground Tremor (20 yd) | Melee, tanks | 2 s of stun | Casters stand at 25 yd; accepted for melee | tactics entry |
 | Nightmare Illusions | Anyone | One hit kills cloth | Damage dealers divide them up | `SelectSplitKillAdd` |
 | Sleep | Most of the raid | 6 s without heals | Tremor Totem, for the parties that have a shaman | `wantsTremorTotem` |
