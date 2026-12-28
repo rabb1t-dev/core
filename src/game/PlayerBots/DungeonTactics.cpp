@@ -4932,6 +4932,11 @@ bool IsPassiveSupportCreature(Creature const* pCreature)
     if (pCreature->GetDefaultMovementType() != IDLE_MOTION_TYPE)
         return false;
 
+    // Jeklik's bats, listed for the six she sends. The same entry stands idle in packs in and below
+    // her room, and a pet or a mage sent at one of those is a pull.
+    if (pCreature->GetEntry() == NPC_JEKLIK_BLOODSEEKER_BAT)
+        return false;
+
     // And an immobile elite is a fight rather than an object, whoever walks at it.
     return !pCreature->IsElite();
 }

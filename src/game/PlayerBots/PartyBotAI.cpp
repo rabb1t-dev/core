@@ -2253,6 +2253,11 @@ Creature* PartyBotAI::GetPackHoldAssignment() const
             if (!pHound || !pHound->IsAlive() || GetAddHoldStyle(me->GetMapId(), pHound->GetEntry()) == DT_ADD_HOLD_NONE ||
                 !IsValidHostileTarget(pHound) || !pMainTank->IsWithinDist(pHound, PB_PACK_HOLD_AWAY_RADIUS))
                 continue;
+            // Hakkar's plan sends one named bot for each Son. Handed out here as well, a Son went to
+            // whichever tank was not the main one, and with the main tank charmed that is the tank
+            // holding Hakkar, who would have followed it off his platform and reset.
+            if (pHound->GetEntry() == PB_NPC_SON_OF_HAKKAR && FindFightingHakkar())
+                continue;
             if (std::find(hounds.begin(), hounds.end(), pHound) == hounds.end())
                 hounds.push_back(pHound);
         }
@@ -2293,6 +2298,17 @@ Creature* PartyBotAI::GetPackHoldAssignment() const
                    pHound->GetObjectGuid() == pAI->m_openerTarget;
         }), hounds.end());
     }
+
+    // Thekal's two pull tigers are ordinary trash by entry, and are dead in seconds. Beside the
+    // zealots they are nobody's to hold: each would use up a tank and leave a zealot on the healers.
+    if (std::any_of(hounds.begin(), hounds.end(), [](Creature* pHound)
+        { return GetAddHoldStyle(pHound->GetMapId(), pHound->GetEntry()) == DT_ADD_HOLD_SPREAD &&
+                 IsKilledTogetherPack(pHound->GetMapId(), pHound->GetEntry()); }))
+        hounds.erase(std::remove_if(hounds.begin(), hounds.end(), [](Creature* pHound)
+        {
+            return GetAddHoldStyle(pHound->GetMapId(), pHound->GetEntry()) == DT_ADD_HOLD_TANKS &&
+                   IsKilledBeforePack(pHound->GetMapId(), pHound->GetEntry());
+        }), hounds.end());
 
     if (hounds.empty())
         return nullptr;
@@ -14848,7 +14864,9 @@ bool PartyBotAI::StepClearOfTimedFear()
         due += pFear->repeatSeconds;
         slack += PB_TIMED_FEAR_SLACK;
     }
-    if (combat + PB_TIMED_FEAR_LEAD < due)
+    // A second earlier the first time: Jeklik's first Charge is due two seconds before her first
+    // Screech, and goes to the nearest target past ten yards, which should be this tank.
+    if (combat + PB_TIMED_FEAR_LEAD + (m_timedFearSeen ? 0 : 1) < due)
         return false;
 
     // Only with another tank holding her, on its feet. Whoever has her stays.
@@ -25109,14 +25127,24 @@ bool PartyBotAI::IsSwarmFight() const
     // instance is handled this way, and the Lyceum's stacking on the leader is not part of it.
     if (!IsInSwarmArea() && HasStreamedAdds(me->GetMapId()) && !IsInDuel())
     {
+        // Asked on every spell check of every bot in the instance, so the search is kept a moment.
+        uint32 const nowMs = WorldTimer::getMSTime();
+        if (m_streamSwarmCheckedMs && WorldTimer::getMSTimeDiff(m_streamSwarmCheckedMs, nowMs) < 250)
+            return m_streamSwarm;
+        m_streamSwarmCheckedMs = nowMs ? nowMs : 1;
+        m_streamSwarm = false;
+
         std::list<Unit*> around;
         me->GetEnemyListInRadiusAround(me, PB_SWARM_RADIUS, around);
         uint32 streamed = 0;
         for (Unit* pUnit : around)
             if (IsStreamedAddUnit(pUnit) && IsValidHostileTarget(pUnit) && IsEngagedWithGroup(pUnit) &&
                 ++streamed >= PB_STREAMED_SWARM_MIN)
-                return true;
-        return false;
+            {
+                m_streamSwarm = true;
+                break;
+            }
+        return m_streamSwarm;
     }
     // ZG Arlokk: end
 
@@ -29556,10 +29584,13 @@ void PartyBotAI::UpdateInCombatAI_Rogue()
         // off the tank. Cast at the mob: its one effect is a negative threat entry on whatever it is
         // aimed at (Spell::EffectThreat), and this used to aim it at the rogue, who has no threat
         // list, so three and a half thousand Feints shed nothing. Gated on actually being over the
-        // threat ceiling so it is not wasted every global; the PickRankForThreat exemption keeps the ceiling from
-        // refusing the very spell that answers it.
+        // threat ceiling so it is not wasted every global; the PickRankForThreat exemption keeps
+        // the ceiling from refusing the very spell that answers it. And on having threat to shed:
+        // the ceiling also reads as reached all through the opening ramp, and at a boss nobody has
+        // hit yet a Feint is a hostile spell that pulls it.
         if (m_spells.rogue.pFeint &&
            !me->HasAuraType(SPELL_AURA_MOD_STEALTH) &&
+            pVictim->GetThreatManager().getThreat(me) > 0.0f &&
             IsOverThreatCeiling(pVictim) &&
             CanTryToCastSpell(pVictim, m_spells.rogue.pFeint))
         {

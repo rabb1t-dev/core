@@ -399,6 +399,8 @@ public:
     uint32 m_burstStepSince = 0;
     mutable ObjectGuid m_packHoldGuid;
     mutable uint32 m_packHoldCheckedMs = 0;
+    mutable uint32 m_streamSwarmCheckedMs = 0;  // IsSwarmFight, ZG Arlokk
+    mutable bool m_streamSwarm = false;
     time_t m_lastPackPileMove = 0;
     time_t m_lastPackHoldLog = 0;
     bool UpdateOffTankHold();
