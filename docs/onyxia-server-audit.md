@@ -93,10 +93,16 @@ Server database, `srv-20261229-249-130`, fights 7 (wipe) and 13 (kill).
 | Wipe: 31% back to 65% | The plan put the main tank at (43, -200), inside the north wall. A creature that cannot reach its target for 3 s regenerates | `OnFloorFrom` |
 | 4 melee dead in phase 2, both fights | Engulfing Flames, below | The burning walk apart |
 
+**Era sample for the two items below.** 53 fights from 48 reports: 48 kills of 79 to 664 s, spread over the
+whole speed ranking, and 5 wipes. 5,306 s of air phase, median 89 s (ours 62 to 81 s). A move is a gap of more
+than 6.5 s between Fireballs. The one known breath was the control for the spell searches.
+
 **Engulfing Flames (server difference, open).** `spell_effect_mod` changes Fireball (18392) from about
 1,700 to 2,300 damage to 400 to 1,200, and makes it trigger 20019: 250 a second for six seconds to the
-target and to everybody within five yards. The row's comment dates it to patch 1.2. In the two Era kills
-Fireball hits 160 times, median about 1,700, and Engulfing Flames never appears.
+target and to everybody within five yards. The row's comment dates it to patch 1.2, and the 1.3.0 patch
+notes on warcraft.wiki.gg (read as a summary) drop the effect and raise the impact damage. In Era: 2,504
+Fireball hits, 5th to 95th percentile 1,696 to 2,328, and no Engulfing Flames.
 
-**Deep Breath.** None in any of the four recorded fights, in 11 moves. She breathes on 10% of moves (it was
-30% until 2026-12-17, item 6 above), and none in 11 has odds of about 31%.
+**Deep Breath.** Era: 1 breath in 100 moves, or one in 88 minutes of air phase. More than 5% of moves
+is unlikely (1 or fewer in 100 has odds of 3.7% at 5%, 0.03% at 10%). Here she breathes on 10% of moves (30% until
+2026-12-17, item 6 above): none in the 9 moves of the four recorded fights, which has odds of 39%.
