@@ -58,6 +58,7 @@ constexpr uint32 ONY_WHELP   = 11262;
 constexpr uint32 ONY_WARDER  = 12129;
 constexpr uint32 ONY_HOVER   = 17131;
 constexpr uint32 ONY_EGG     = 176511;
+constexpr uint32 ONY_BURNING = 20019; // Engulfing Flames
 
 constexpr float ONY_PI = 3.14159265f;
 constexpr float DEG = ONY_PI / 180.0f;
@@ -112,6 +113,9 @@ constexpr float REPLAN_TURN = 20.0f * DEG;
 constexpr float AIR_SPACING = 9.0f;
 constexpr float GROUND_SPACING = 2.2f;
 constexpr float CAMP_SPACING = 2.2f;
+// Engulfing Flames reaches 5 yards; the farthest hit measured was 4.9.
+constexpr float BURN_CLEAR = 6.5f;
+constexpr float BURN_SPACING = 8.5f;  // on the circle, before each spot is snapped to the grid
 
 struct XY
 {
@@ -138,6 +142,21 @@ constexpr int FIRST_HOVER = 7;
 XY const SPAWN       = {  -4.8689f, -217.171f };
 XY const LAND_NORTH  = {  -8.860f,  -212.752f };
 XY const LAND_SOUTH  = { -59.895f,  -214.876f };
+// Phase 3 is fought where she lands in the north, whichever side she lands on. Landing in the
+// south she is left at about (-43, -214) when she touches down, and the raid that fought her there
+// on 2026-12-29 did 3,100 damage a second against 4,500 to 5,000 in the north: the casters' spots
+// beside her there cannot see her over the ground (184 refusals for sight, none in three fights in
+// the north), and the melee's are at the mouths of the whelp caves. Both Classic Era kills measured
+// have her at the north wall in phase 3 as in phase 1.
+XY const P3_SPOT     = LAND_NORTH;
+XY const P3_WALL     = {  28.0f,    -207.0f };
+XY const SOUTH_STOP  = { -43.0f,    -214.2f };
+// Near enough to the spot that the raid is placed round where she really is.
+constexpr float P3_SETTLED = 16.0f;
+// How long she may take to get there before the raid fights her where she stands.
+constexpr uint32 P3_DRAG_TIMEOUT_MS = 20000;
+// Below this in the air the main tank leaves the whelps for the place he picks her up.
+constexpr float P3_TANK_READY_PCT = 43.0f;
 // Whelp spawn points, at the mouths of the two egg caves.
 XY const CAVE[2]     = { { -30.127f, -254.463f }, { -30.817f, -177.106f } };
 
@@ -240,6 +259,16 @@ XY TankAnchorFor(XY o)
     return { o.x + dx * TANK_STANDOFF, o.y + dy * TANK_STANDOFF };
 }
 
+// Phase 3's tank anchor: always toward the north wall, so she never turns to face the south, where
+// the raid walks past her.
+XY P3TankAnchorFor(XY o)
+{
+    float const dx = P3_WALL.x - o.x;
+    float const dy = P3_WALL.y - o.y;
+    float const len = std::max(1.0f, std::hypot(dx, dy));
+    return { o.x + dx / len * TANK_STANDOFF, o.y + dy / len * TANK_STANDOFF };
+}
+
 bool IsLavaFissure(uint32 entry)
 {
     return (entry >= 176513 && entry <= 176515) ||
@@ -292,6 +321,8 @@ struct OnyxiaPlan
     float campX[2] = {}, campY[2] = {}, campZ[2] = {};
     uint32 builtMs = 0;
     uint32 fightMs = 0;           // when this fight was first seen
+    uint32 dragMs = 0;            // phase 3: when she was first seen away from P3_SPOT
+    bool dragging = false;        // phase 3: she is still on her way to P3_SPOT
     uint32 buildCount = 0;
     std::unordered_map<uint32, OnySlot> slots;
 };
@@ -333,6 +364,28 @@ bool InCones(float ox, float oy, float facing, float x, float y, bool plan)
     if (rel >= tailFrom && d <= tailRange)
         return true;
     return false;
+}
+
+// The anchor, brought in toward her until it and four yards past it are floor. On 2026-12-29 a fear
+// left her at (24.7, -204.1) and nineteen yards past that is inside the north wall, at (43, -200).
+// The main tank walked at it, she could not reach him, and a creature whose target is out of reach
+// for three seconds takes no damage and heals: 31 percent to 65, and the raid wiped.
+XY OnFloorFrom(Map* map, XY o, XY anchor)
+{
+    float const len = std::hypot(anchor.x - o.x, anchor.y - o.y);
+    if (len < 1.0f)
+        return anchor;
+    float const ux = (anchor.x - o.x) / len;
+    float const uy = (anchor.y - o.y) / len;
+    auto floor = [&](float d)
+    {
+        float const z = map->GetHeight(o.x + ux * d, o.y + uy * d, FLOOR_MAX_Z + 2.0f);
+        return z >= FLOOR_MIN_Z && z <= FLOOR_MAX_Z;
+    };
+    for (float d = len; d >= 4.0f; d -= 1.0f)
+        if (floor(d) && floor(d + 4.0f))
+            return { o.x + ux * d, o.y + uy * d };
+    return anchor;
 }
 
 bool NearWakingFissure(OnyxiaPlan const& plan, float ox, float oy, float x, float y, float clear)
@@ -641,7 +694,8 @@ void PartyBotAI::OnyxiaBuildPlan(OnyxiaPlan& plan, Creature* ony, OnyxiaPhase ph
     bool const fissures = phase == ONY_PHASE_GROUND3 || phase == ONY_PHASE_LANDING;
 
     // The tank anchor and the axis she faces along.
-    XY const anchor = TankAnchorFor({ ox, oy });
+    XY const anchor = OnFloorFrom(me->GetMap(), { ox, oy },
+                                  fissures ? P3TankAnchorFor({ ox, oy }) : TankAnchorFor({ ox, oy }));
     plan.tx = anchor.x;
     plan.ty = anchor.y;
     plan.tz = me->GetMap()->GetHeight(anchor.x, anchor.y, FLOOR_MAX_Z + 2.0f);
@@ -696,7 +750,6 @@ void PartyBotAI::OnyxiaBuildPlan(OnyxiaPlan& plan, Creature* ony, OnyxiaPhase ph
     uint32 exposed = 0;
     uint32 sideCount[8] = {};
     uint32 campCount[2] = {};
-    uint32 p3MeleeWhelpers = 0;
 
     for (PlanMember const& m : members)
     {
@@ -715,13 +768,11 @@ void PartyBotAI::OnyxiaBuildPlan(OnyxiaPlan& plan, Creature* ony, OnyxiaPhase ph
 
         // Whelps: every tank and every melee bot in the air; in phase 3 the off-tanks. Phase 1
         // has no whelps, and its off-tanks wait on the flank.
-        // Phase 3 also takes the first four melee, two to a cave: a raid with one off-tank left
-        // him alone with a whelp every few seconds from two caves, and what he could not reach
-        // went for the healers.
-        bool const p3melee = fissures && m.role == ROLE_MELEE_DPS && p3MeleeWhelpers < 4;
-        if (p3melee)
-            ++p3MeleeWhelpers;
-        bool const whelps = (!ground && melee) || p3melee ||
+        // No melee damage dealer is posted at a cave in phase 3. Four were, and with a whelp every
+        // ten seconds they stood there: 25 damage a second each on her, against 300 in phase 1.
+        // They fight her, and the nearest two leave her for a loose whelp and come back. See
+        // OnyxiaHandleLooseWhelps.
+        bool const whelps = (!ground && melee) ||
                             (fissures && m.role == ROLE_TANK && !m.mainTank);
         if (whelps)
         {
@@ -1008,8 +1059,31 @@ OnyxiaPlan* PartyBotAI::OnyxiaCurrentPlan(Creature* ony, OnyxiaPhase phase)
         case ONY_PHASE_GROUND:
         case ONY_PHASE_GROUND3:
         {
-            float const ox = ony->GetPositionX();
-            float const oy = ony->GetPositionY();
+            float ox = ony->GetPositionX();
+            float oy = ony->GetPositionY();
+            if (phase == ONY_PHASE_GROUND3)
+            {
+                // Until she is there, the raid is placed round the spot she is being taken to. That
+                // is after a landing in the south, and after a fear or a knockback sends the main
+                // tank off and she goes after him.
+                bool const away = std::hypot(ox - P3_SPOT.x, oy - P3_SPOT.y) > P3_SETTLED;
+                if (!away)
+                    plan.dragMs = 0;
+                else if (!plan.dragMs)
+                    plan.dragMs = now ? now : 1;
+                bool const dragging = away && WorldTimer::getMSTimeDiff(plan.dragMs, now) < P3_DRAG_TIMEOUT_MS;
+                if (dragging != plan.dragging && IsCombatLogged())
+                    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                             "[BotCombat] onyxiadrag bot='%s' %s her=(%.1f %.1f) hp=%.0f",
+                             me->GetName(), dragging ? "start" : away ? "gave up" : "there", ox, oy,
+                             ony->GetHealthPercent());
+                plan.dragging = dragging;
+                if (plan.dragging)
+                {
+                    ox = P3_SPOT.x;
+                    oy = P3_SPOT.y;
+                }
+            }
             if (plan.built && plan.phase == phase)
             {
                 // Redrawn only when she has really moved: a step after a knockback is not a reason
@@ -1070,12 +1144,17 @@ OnyxiaPlan* PartyBotAI::OnyxiaCurrentPlan(Creature* ony, OnyxiaPhase phase)
         }
         case ONY_PHASE_LANDING:
         {
-            // The script lands her south if she is south of x -40, north otherwise.
-            XY const land = ony->GetPositionX() < -40.0f ? LAND_SOUTH : LAND_NORTH;
-            if (plan.built && plan.phase == ONY_PHASE_LANDING &&
-                std::hypot(plan.ox - land.x, plan.oy - land.y) < 1.0f)
-                return &plan;
-            OnyxiaBuildPlan(plan, ony, phase, -1, land.x, land.y);
+            // The script lands her south if she is south of x -40, north otherwise. The raid goes to
+            // the north either way; the main tank meets her where she comes down.
+            if (!plan.built || plan.phase != ONY_PHASE_LANDING)
+            {
+                plan.dragMs = 0;
+                plan.dragging = std::hypot(ony->GetPositionX() - LAND_SOUTH.x,
+                                           ony->GetPositionY() - LAND_SOUTH.y) <
+                                std::hypot(ony->GetPositionX() - LAND_NORTH.x,
+                                           ony->GetPositionY() - LAND_NORTH.y);
+                OnyxiaBuildPlan(plan, ony, phase, -1, P3_SPOT.x, P3_SPOT.y);
+            }
             return &plan;
         }
         default:
@@ -1094,6 +1173,8 @@ void PartyBotAI::OnyxiaForgetPlan()
     itr->second.phase = ONY_PHASE_NONE;
     itr->second.slots.clear();
     itr->second.fightMs = 0;
+    itr->second.dragMs = 0;
+    itr->second.dragging = false;
     itr->second.buildCount = 0;
 }
 
@@ -1325,7 +1406,8 @@ void PartyBotAI::RefreshOnyxiaDamageHold()
     // Everyone's feet belong to the plan, except a whelp hunter on a whelp, which is allowed the
     // ordinary chase. The chase is how melee stay on a small moving target.
     bool const onWhelp = me->GetVictim() && me->GetVictim()->GetEntry() == ONY_WHELP;
-    m_encounterPinned = !(onWhelp && (m_onyxiaDuty == DUTY_WHELPS || phase == ONY_PHASE_GROUND3));
+    m_encounterPinned = !(onWhelp && (m_onyxiaDuty == DUTY_WHELPS ||
+                                      (phase == ONY_PHASE_GROUND3 && m_role != ROLE_RANGE_DPS)));
     if (me->GetVictim() && me->GetVictim()->GetEntry() == ONY_WARDER)
         m_encounterPinned = false;
 
@@ -1417,9 +1499,16 @@ void PartyBotAI::RefreshOnyxiaDamageHold()
 // meet go for whoever has healed or been feared nearest to them. Nothing turned on those: the
 // whole raid stood on its spots hitting her while whelps ate the healers one at a time. So two
 // mages take any pile of them with Frost Nova and Arcane Explosion, and for every whelp loose on
-// a healer or a caster the two nearest damage dealers peel it. Every bot works out the same
-// answer from the same positions, so nobody has to tell anyone.
+// a healer or a caster the two nearest melee peel it; a caster turns on one, from its own spot, only
+// when there are not two melee in reach of it. Every bot works out the same answer from the same
+// positions, so nobody has to tell anyone.
+//
+// On 2026-12-29 this cost most of phase 3. The group's focus put every peeler back on her the next
+// tick, so they ran between the two and hit neither (KeepsOnyxiaWhelp is the answer to that), and
+// the two mages stood beside every pair of whelps doing nothing at all, because an area spell that
+// near her is refused.
 static constexpr uint32 PEELERS_PER_WHELP = 2;
+static constexpr uint32 AOE_PILE_MIN = 4;
 static constexpr float PEEL_RANGE = 30.0f;
 static constexpr float AOE_PILE_RADIUS = 8.0f;
 
@@ -1447,11 +1536,14 @@ bool PartyBotAI::OnyxiaHandleLooseWhelps(OnyxiaPlan const& plan, Creature* ony, 
     Unit* current = me->GetVictim();
     if (current && current->GetEntry() == ONY_WHELP && current->IsAlive() &&
         safe(current->GetPositionX(), current->GetPositionY()) &&
-        me->GetDistance2d(current) < PEEL_RANGE + 10.0f)
+        me->GetDistance2d(current) < (m_role == ROLE_RANGE_DPS ? PEEL_RANGE : PEEL_RANGE + 10.0f))
     {
-        m_encounterPinned = false;
+        m_onyxiaPeel = current->GetObjectGuid();
+        if (m_role != ROLE_RANGE_DPS)
+            m_encounterPinned = false;
         return true;
     }
+    m_onyxiaPeel.Clear();
 
     std::list<Unit*> nearby;
     me->GetEnemyListInRadiusAround(me, 45.0f, nearby);
@@ -1502,7 +1594,8 @@ bool PartyBotAI::OnyxiaHandleLooseWhelps(OnyxiaPlan const& plan, Creature* ony, 
         mages.resize(2);
     bool const iAmAoe = std::find(mages.begin(), mages.end(), me) != mages.end();
 
-    if (iAmAoe && m_spells.mage.pArcaneExplosion)
+    if (iAmAoe && m_spells.mage.pArcaneExplosion &&
+        me->GetPower(POWER_MANA) >= Spell::CalculatePowerCost(m_spells.mage.pArcaneExplosion, me))
     {
         // The biggest pile of loose whelps, by how many sit within a few yards of each one.
         Unit* centre = nullptr;
@@ -1519,13 +1612,14 @@ bool PartyBotAI::OnyxiaHandleLooseWhelps(OnyxiaPlan const& plan, Creature* ony, 
                 centre = a;
             }
         }
-        if (centre && bestCount >= 2 && me->GetDistance2d(centre) < PEEL_RANGE + 10.0f)
+        if (centre && bestCount >= AOE_PILE_MIN && me->GetDistance2d(centre) < PEEL_RANGE + 10.0f &&
+            !OnyxiaAreaWouldHitHer(centre, m_spells.mage.pArcaneExplosion))
         {
             uint32 inReach = 0;
             for (Unit* u : loose)
                 if (me->GetDistance(u) <= 9.0f)
                     ++inReach;
-            if (inReach >= 2)
+            if (inReach >= 2 && !OnyxiaAreaWouldHitHer(me, m_spells.mage.pArcaneExplosion))
             {
                 if (me->IsMoving())
                     OnyxiaStand(nullptr);
@@ -1554,6 +1648,15 @@ bool PartyBotAI::OnyxiaHandleLooseWhelps(OnyxiaPlan const& plan, Creature* ony, 
         }
     }
 
+    // A caster knocked or feared off its spot goes back before it does anything about a whelp.
+    if (m_role == ROLE_RANGE_DPS)
+    {
+        auto const mySlot = plan.slots.find(me->GetGUIDLow());
+        if (mySlot != plan.slots.end() &&
+            std::hypot(me->GetPositionX() - mySlot->second.x, me->GetPositionY() - mySlot->second.y) > 4.0f)
+            return false;
+    }
+
     // Peel: the first loose whelp, nearest first, for which I am one of its nearest answerers.
     std::sort(loose.begin(), loose.end(),
               [&](Unit* a, Unit* b) { return me->GetDistance2d(a) < me->GetDistance2d(b); });
@@ -1567,19 +1670,28 @@ bool PartyBotAI::OnyxiaHandleLooseWhelps(OnyxiaPlan const& plan, Creature* ony, 
         {
             if (r.p == me)
                 continue;
-            bool const isAoeMage = std::find(mages.begin(), mages.end(), r.p) != mages.end();
-            if (isAoeMage && m_spells.mage.pArcaneExplosion)
-                continue;
-            if (r.p->GetDistance2d(whelp) < mine)
+            float const theirs = r.p->GetDistance2d(whelp);
+            bool const theyMelee = GetEffectiveRole(r.p) == ROLE_MELEE_DPS;
+            // Any melee in reach comes before a caster; between two of a kind, the nearer.
+            bool const ahead = theyMelee == (m_role == ROLE_MELEE_DPS) ? theirs < mine
+                                                                       : theyMelee && theirs <= PEEL_RANGE;
+            if (ahead)
                 ++closer;
         }
-        if (closer >= PEELERS_PER_WHELP && whelp->GetVictim() != me)
+        if (closer >= PEELERS_PER_WHELP && (m_role != ROLE_MELEE_DPS || whelp->GetVictim() != me))
+            continue;
+        if (m_role == ROLE_RANGE_DPS && !me->IsWithinLOSInMap(whelp))
             continue;
 
-        m_encounterPinned = false;
+        m_onyxiaPeel = whelp->GetObjectGuid();
+        if (m_role != ROLE_RANGE_DPS)
+            m_encounterPinned = false;
         if (me->GetVictim() != whelp)
         {
-            AttackStart(whelp);
+            if (m_role == ROLE_RANGE_DPS)
+                me->Attack(whelp, false);
+            else
+                AttackStart(whelp);
             if (IsCombatLogged())
             {
                 Unit* v = whelp->GetVictim();
@@ -1594,13 +1706,33 @@ bool PartyBotAI::OnyxiaHandleLooseWhelps(OnyxiaPlan const& plan, Creature* ony, 
     return false;
 }
 
+// The whelp this bot has turned on in phase 3, which the group's focus on her must not take it off.
+bool PartyBotAI::KeepsOnyxiaWhelp(Unit const* victim) const
+{
+    if (m_onyxiaPhase != ONY_PHASE_GROUND3 || !victim || !victim->IsAlive() || victim->GetEntry() != ONY_WHELP)
+        return false;
+    return m_onyxiaDuty == DUTY_WHELPS || victim->GetObjectGuid() == m_onyxiaPeel;
+}
+
+// A damage over time spell on her just before she lands is threat after her threat is wiped, and
+// nobody can taunt her: on 2026-12-29 one warlock's held her for eighteen seconds.
+bool PartyBotAI::OnyxiaDotOutlastsLanding(Unit const* target, SpellEntry const* spell) const
+{
+    if (!target || target->GetEntry() != ONY_ENTRY || !spell || spell->IsChanneledSpell())
+        return false;
+    if (target->GetHealthPercent() >= 45.0f || !OnyxiaIsAirborne(target->ToCreature()))
+        return false;
+    return spell->HasAura(SPELL_AURA_PERIODIC_DAMAGE) || spell->HasAura(SPELL_AURA_PERIODIC_LEECH);
+}
+
 bool PartyBotAI::OnyxiaOwnsFeet(Unit const* victim) const
 {
     if (!victim || m_onyxiaPhase == ONY_PHASE_NONE)
         return false;
     // The plan places everyone. The one ordinary chase left is a whelp hunter on its whelp.
     if (victim->GetEntry() == ONY_WHELP &&
-        (m_onyxiaDuty == DUTY_WHELPS || m_onyxiaPhase == ONY_PHASE_GROUND3))
+        (m_onyxiaDuty == DUTY_WHELPS ||
+         (m_onyxiaPhase == ONY_PHASE_GROUND3 && m_role != ROLE_RANGE_DPS)))
         return false;
     if (victim->GetEntry() == ONY_WARDER)
         return false;
@@ -1719,6 +1851,29 @@ bool PartyBotAI::UpdateOnyxiaFight()
                     DoCastSpell(ony, m_spells.warrior.pTaunt);
             }
 
+            // Phase 3, and she is not where the raid is placed for. Not on him: stand on the side of
+            // her nearest the north wall and hit her until she is (she cannot be taunted). On him: walk
+            // through the spot to the far side of it, and she follows until she is on it.
+            bool drag = false;
+            if (plan->dragging && phase != ONY_PHASE_GROUND)
+            {
+                bool const flying = phase == ONY_PHASE_LANDING;
+                XY const her = flying ? SOUTH_STOP : XY{ ox, oy };
+                XY to = OnFloorFrom(me->GetMap(), her, P3TankAnchorFor(her));
+                if (!flying && ony->GetVictim() == me &&
+                    ony->GetThreatManager().getThreat(me) >= OPEN_THREAT)
+                {
+                    float const len = std::max(1.0f, std::hypot(P3_SPOT.x - ox, P3_SPOT.y - oy));
+                    XY const past = { P3_SPOT.x + (P3_SPOT.x - ox) / len * TANK_STANDOFF,
+                                      P3_SPOT.y + (P3_SPOT.y - oy) / len * TANK_STANDOFF };
+                    to = OnFloorFrom(me->GetMap(), P3_SPOT, past);
+                    drag = true;
+                }
+                anchor = to;
+                float const z = me->GetMap()->GetHeight(to.x, to.y, FLOOR_MAX_Z + 2.0f);
+                az = z > -100.0f ? z : me->GetPositionZ();
+            }
+
             // Back to the anchor when he is out of her reach, or when she is facing far enough
             // off the line that her front would reach a flank. A knockback that leaves him in
             // reach and in front is not worth a walk.
@@ -1727,8 +1882,9 @@ bool PartyBotAI::UpdateOnyxiaFight()
             bool const offLine = AngleDiff(std::atan2(me->GetPositionY() - oy, me->GetPositionX() - ox), axis) >
                                  18.0f * DEG;
             bool const outOfReach = ground && !ony->CanReachWithMeleeAutoAttack(me);
-            bool const needWalk = phase == ONY_PHASE_LANDING ? toAnchor > ARRIVE
-                                                             : toAnchor > 3.0f && (offLine || outOfReach);
+            bool const needWalk = phase == ONY_PHASE_LANDING || drag
+                                      ? toAnchor > ARRIVE
+                                      : toAnchor > 3.0f && (offLine || outOfReach);
             if (needWalk)
                 OnyxiaWalkTo(*plan, ony, phase, anchor.x, anchor.y, az, "main tank to the anchor");
             else if (me->IsMoving() &&
@@ -1739,7 +1895,26 @@ bool PartyBotAI::UpdateOnyxiaFight()
                 me->SetFacingToObject(ony);
             return false;
         }
-        // In the air the main tank takes whelps like everyone else with a weapon.
+        // In the air the main tank takes whelps like everyone else with a weapon, until she is about
+        // to come down. Landing wipes her threat, so whoever hits her first has her: on 2026-12-29 he
+        // was still sixty yards off at a whelp camp and a warlock held her for eighteen seconds.
+        if (phase == ONY_PHASE_AIR && ony->GetHealthPercent() < P3_TANK_READY_PCT &&
+            OnyxiaActiveBreath(ony) < 0)
+        {
+            m_onyxiaDuty = DUTY_TANK;
+            float hx = ox, hy = oy, hz = 0.0f;
+            if (ony->IsMoving())
+                ony->GetMotionMaster()->GetDestination(hx, hy, hz);
+            XY const her = hx < -40.0f ? SOUTH_STOP : P3_SPOT;
+            XY const to = OnFloorFrom(me->GetMap(), her, P3TankAnchorFor(her));
+            float const z = me->GetMap()->GetHeight(to.x, to.y, FLOOR_MAX_Z + 2.0f);
+            if (std::hypot(me->GetPositionX() - to.x, me->GetPositionY() - to.y) > ARRIVE)
+                OnyxiaWalkTo(*plan, ony, phase, to.x, to.y, z > -100.0f ? z : me->GetPositionZ(),
+                             "main tank to where she lands");
+            else
+                OnyxiaStand(ony);
+            return false;
+        }
     }
 
     // Deep Breath. Out of the lane before the inhale ends, whatever else was going on.
@@ -1755,6 +1930,65 @@ bool PartyBotAI::UpdateOnyxiaFight()
                     TryUseFireProtectionPotion();
                 return OnyxiaWalkTo(*plan, ony, phase, x, y, z, "out of the deep breath");
             }
+        }
+    }
+
+    // On fire. This server's Fireball also sets who it hits alight (Engulfing Flames), and a burning
+    // player burns everybody within five yards for 250 a second for six seconds. Eight melee hit
+    // together at a whelp camp on 2026-12-29 burned each other for 2,000 a second each, and it killed
+    // four in each fight. The ones alight walk apart, each its own way out from the middle of them.
+    if (phase == ONY_PHASE_AIR && breath < 0 && me->HasAura(ONY_BURNING))
+    {
+        float cx = 0.0f, cy = 0.0f;
+        uint32 burning = 0, mine = 0;
+        bool crowded = false;
+        for (GroupReference* itr = me->GetGroup() ? me->GetGroup()->GetFirstMember() : nullptr; itr; itr = itr->next())
+        {
+            Player* p = itr->getSource();
+            if (!p || !p->IsAlive() || p->GetMap() != me->GetMap() || me->GetDistance2d(p) > 20.0f)
+                continue;
+            float const d = std::hypot(p->GetPositionX() - me->GetPositionX(),
+                                       p->GetPositionY() - me->GetPositionY());
+            if (p != me && d < BURN_CLEAR)
+                crowded = true;
+            if (!p->HasAura(ONY_BURNING))
+                continue;
+            cx += p->GetPositionX();
+            cy += p->GetPositionY();
+            ++burning;
+            if (p->GetGUIDLow() < me->GetGUIDLow())
+                ++mine;
+        }
+        if (crowded && burning)
+        {
+            cx /= float(burning);
+            cy /= float(burning);
+            float const angle = 2.0f * ONY_PI * float(mine) / float(burning);
+            // Far enough out that neighbours on the circle are clear of each other too.
+            float const r = burning < 2 ? BURN_CLEAR
+                                        : std::max(BURN_CLEAR, 0.5f * BURN_SPACING / std::sin(ONY_PI / float(burning)));
+            float const wx = cx + r * std::cos(angle);
+            float const wy = cy + r * std::sin(angle);
+            OnyCand const* pick = nullptr;
+            float best = 1.0e9f;
+            for (OnyCand const& c : plan->cands)
+            {
+                float const d = std::hypot(c.x - wx, c.y - wy);
+                if (d < best)
+                {
+                    best = d;
+                    pick = &c;
+                }
+            }
+            if (pick && best < 6.0f &&
+                std::hypot(pick->x - me->GetPositionX(), pick->y - me->GetPositionY()) > ARRIVE)
+                return OnyxiaWalkTo(*plan, ony, phase, pick->x, pick->y, pick->z, "on fire, away from the others");
+        }
+        // Whelps would lead him straight back into the others. Stand until it has burned out.
+        if (slot.duty == DUTY_WHELPS)
+        {
+            OnyxiaStand(nullptr);
+            return true;
         }
     }
 
@@ -1826,8 +2060,11 @@ bool PartyBotAI::UpdateOnyxiaFight()
         !(m_role == ROLE_TANK && ground))
         AttackStart(ony);
 
+    // While she is being walked to her spot the spot's sides can be in front of her. Wait clear.
     float const away = std::hypot(me->GetPositionX() - slot.x, me->GetPositionY() - slot.y);
-    if (away > ARRIVE)
+    bool const spotInCone = phase == ONY_PHASE_GROUND3 && plan->dragging && !isMainTank &&
+                            InCones(ox, oy, ony->GetOrientation(), slot.x, slot.y, false);
+    if (away > ARRIVE && !spotInCone)
         return OnyxiaWalkTo(*plan, ony, phase, slot.x, slot.y, slot.z, "to the spot");
 
     OnyxiaStand(ony);

@@ -79,3 +79,24 @@ nerf. That can't be proven from logs alone.
   75-90 s between waves.
 
 Method: `contrib/wcl/wcldb.py` and the MC audit's round 4 section.
+
+## Kill of 2026-12-29 (296 s, 4 deaths) and the wipe before it
+
+Server database, `srv-20261229-249-130`, fights 7 (wipe) and 13 (kill).
+
+| Finding | Evidence | Answer |
+|---|---|---|
+| Phase 3 damage on her fell from 9,100 a second to 3,100 | She landed in the south and was fought at (-43, -214): 184 casts refused for sight, against none in the three fights where she was at (-9, -213). Era has her at about (9, -203) in both phases | `P3_SPOT`: the main tank walks her north |
+| Melee at the caves hit nothing | Four posted there did 16 to 34 a second each on her (190 to 330 in phase 1); the group focus put every whelp peeler back on her each tick | No posts; `KeepsOnyxiaWhelp` |
+| Two mages did nothing | They stood by whelps for Arcane Explosion, which is refused near her | `OnyxiaAreaWouldHitHer` is asked first |
+| 18 s until the main tank had her | He was 60 yards off when she landed, and damage over time spells outlived the threat wipe. She is immune to taunt (`immunity_flags` 14) | He goes to the landing point below 43%; `OnyxiaDotOutlastsLanding` |
+| Wipe: 31% back to 65% | The plan put the main tank at (43, -200), inside the north wall. A creature that cannot reach its target for 3 s regenerates | `OnFloorFrom` |
+| 4 melee dead in phase 2, both fights | Engulfing Flames, below | The burning walk apart |
+
+**Engulfing Flames (server difference, open).** `spell_effect_mod` changes Fireball (18392) from about
+1,700 to 2,300 damage to 400 to 1,200, and makes it trigger 20019: 250 a second for six seconds to the
+target and to everybody within five yards. The row's comment dates it to patch 1.2. In the two Era kills
+Fireball hits 160 times, median about 1,700, and Engulfing Flames never appears.
+
+**Deep Breath.** None in any of the four recorded fights, in 11 moves. She breathes on 10% of moves (it was
+30% until 2026-12-17, item 6 above), and none in 11 has odds of about 31%.

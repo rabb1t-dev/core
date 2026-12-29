@@ -3773,8 +3773,9 @@ DungeonTactics const g_dungeonTactics[] =
                 /* offTankSecondOnThreat */ false,
                 /* spareControlClass */ 0,
                 // Flame Breath, Fireball (18392), the deep-breath links and Heated Ground are
-                // school 2. Engulfing Flames (20019) is not cast. The spell the script names
-                // SPELL_DEEPBREATH (23461) is not cast either.
+                // school 2, and so is Engulfing Flames (20019), which a spell_effect_mod row makes
+                // Fireball trigger. See UpdateOnyxiaFight. The spell the script names
+                // SPELL_DEEPBREATH (23461) is not cast.
                 //
                 // Fire Resistance is the water totem, so it replaces Mana Spring for the parties
                 // that eat the fire. On the ground the breath is the front cone and that is the

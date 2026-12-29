@@ -405,7 +405,8 @@ changes, she moves somewhere new, or its spot becomes dangerous.
 - Ranged and healers spread nine yards apart, because her Fireball splashes eight yards, within
   range of where she hovers and as far as possible from the lane she would breathe down.
 - When she starts a Deep Breath, anyone in its lane moves out of it.
-- Tanks and melee kill whelps from two camps, one by each egg cave, out of the breath lane.
+- Tanks and melee kill whelps from two camps, one by each egg cave, out of the breath lane. Anyone
+  her Fireball sets alight walks away from the others until it burns out.
 - Ranged pay no attention to threat on her in the air; Fireball wipes its target's threat anyway.
 - Mages keep Fire Ward up; everyone drinks Greater Fire Protection when its absorb is gone.
 
@@ -414,9 +415,12 @@ changes, she moves somewhere new, or its spot becomes dangerous.
 - Bellowing Roar fears the room. On Horde, the shaman in the main tank's party keeps Tremor Totem in
   reach of the main tank.
 - Bots keep clear of the lava fissures her roar wakes.
-- The off-tanks and the first four melee, two to each cave, take the whelps that keep coming. For any
-  whelp loose on a healer or caster, the two nearest damage dealers peel it. Two mages Frost Nova and
-  Arcane Explosion any pile of whelps.
+- She is fought in the north, where she was in phase 1. If she lands in the south, or a fear sends the
+  main tank off and she follows, he walks her back and the raid waits for her there. She cannot be
+  taunted, so he goes to where she will land before she comes down.
+- Off-tanks take the whelps that keep coming. All the melee fight her; for any whelp loose on a healer
+  or caster, the two nearest melee kill it and go back to her.
+- There is no need to give the attack command again. Each one pulls every bot off its spot for a moment.
 - Damage cooldowns go now. Warriors hold Death Wish, which makes them easier to fear.
 
 <!-- screenshot: ![Onyxia airborne, ranged and healers spread out of her breath lane](images/onyxia-phase2-spread.png) -->

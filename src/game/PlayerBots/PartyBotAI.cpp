@@ -7596,6 +7596,9 @@ bool PartyBotAI::CanTryToCastSpell(Unit const* pTarget, SpellEntry const* pSpell
 
         if (OnyxiaAreaWouldHitHer(pTarget, pSpellEntry))
             return false;
+
+        if (OnyxiaDotOutlastsLanding(pTarget, pSpellEntry))
+            return RefuseCast(pSpellEntry, "landing");
     }
 
     Powers const powerType = Powers(pSpellEntry->powerType);
@@ -22723,6 +22726,10 @@ void PartyBotAI::UpdateAI(uint32 const diff)
             return unit;
         };
         pDesired = dropAirborneOnyxia(pDesired);
+
+        // And in phase 3, a whelp somebody has turned on is killed before he goes back to her.
+        if (KeepsOnyxiaWhelp(pVictim) && IsValidHostileTarget(pVictim))
+            pDesired = pVictim;
 
         bool const needsTarget = !pVictim || !IsValidHostileTarget(pVictim) || swarmDropsVictim;
 

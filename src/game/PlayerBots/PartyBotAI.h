@@ -628,6 +628,8 @@ public:
     bool OnyxiaSavesDamageCooldowns() const;
     bool OnyxiaDeathWishAllowed() const;
     bool OnyxiaOwnsFeet(Unit const* victim) const;
+    bool KeepsOnyxiaWhelp(Unit const* victim) const;
+    bool OnyxiaDotOutlastsLanding(Unit const* target, SpellEntry const* spell) const;
     bool TryOnyxiaFireProtection();
     void OnyxiaBuildGrid(OnyxiaPlan& plan) const;
     void OnyxiaBuildPlan(OnyxiaPlan& plan, Creature* ony, OnyxiaPhase phase, int hover,
@@ -807,6 +809,7 @@ public:
     OnyxiaPhase m_onyxiaPhase = ONY_PHASE_NONE;
     // This bot's duty in the current plan: 0 fight her, 1 whelps, 2 main tank.
     uint8 m_onyxiaDuty = 0;
+    ObjectGuid m_onyxiaPeel;   // the phase 3 whelp this bot has turned on
     bool m_onyxiaViaWaypoint = false;
     float m_onyxiaWayX = 0.0f, m_onyxiaWayY = 0.0f;
     uint32 m_onyxiaMoveLogMs = 0;
