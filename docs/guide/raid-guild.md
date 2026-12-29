@@ -314,17 +314,21 @@ rules are built so that exactly one bot ends up wanting any given item.
 3. **Class quest items** for the bot's own class (an item with no slot, restricted to a few
    classes, such as the hunter's Mature Black Dragon Sinew): **Need**, while it does not already
    hold its limit.
-4. **Tank gear for the main tank.** If the main tank is in the roll, and the item is a shield
+4. **Eskhandar's set** (Pelt, Collar, Right Claw, Left Claw). Bots that already hold a piece and
+   not this one Need, upgrade or not, and the roll decides between them; every other bot passes. Only
+   a bot that dual wields and is not a tank counts, because the set's one bonus takes all four
+   pieces, a claw in each hand. When no such bot is missing the piece, the rules below apply.
+5. **Tank gear for the main tank.** If the main tank is in the roll, and the item is a shield
    without healer or caster stats or
    gets at least half of its value to the main tank from armour, stamina, defense, dodge, parry,
    block, block value and resistances, and it is an upgrade for the main tank, then the main tank
    Needs and every other bot passes. The main tank has **no** priority on anything else: a weapon
    or a damage piece goes by the rules below like any other drop.
-5. **Class set pieces.** For a set tied to a class (by the items or by the quests that hand them
+6. **Class set pieces.** For a set tied to a class (by the items or by the quests that hand them
    out), every bot of that class that can wear it and does not have that piece yet Needs, upgrade
    or not, and the roll decides. If a person of that class is in the group, the bots weigh the
    piece by the normal rules instead.
-6. **Upgrades.** Otherwise a bot Needs if the item would improve its loadout, or would once a
+7. **Upgrades.** Otherwise a bot Needs if the item would improve its loadout, or would once a
    set bonus is counted, or would improve a resistance set it wears (see above). A bot holding a
    two-hander judges a one-hander or a shield as a pair with the best partner it carries in its
    bags: a shaman with a shield in its bags weighs a healing mace as mace plus shield against its
@@ -332,7 +336,7 @@ rules are built so that exactly one bot ends up wanting any given item.
    that want it, the best fit Needs and the rest pass: a set piece for the set's class, then armour
    that is the bot's heaviest class, then the main tank over another tank, then the larger
    upgrade relative to the item's value, then the lower guid.
-7. **Nobody else can wear it.** A bot that does not want a piece of its own class's set still
+8. **Nobody else can wear it.** A bot that does not want a piece of its own class's set still
    Needs it when no one else in the group can wear it, rather than let it go to waste.
 
 **A bot never wants:** an item it cannot use; an off-hand when it wields a two-hander; a shield,

@@ -21285,6 +21285,38 @@ static bool NeedsClassSetPiece(Player const* pAsker, ItemPrototype const* pProto
     return true;
 }
 
+// Eskhandar's set comes one piece each from four raid bosses (Azuregos, Magmadar, Lord Kazzak,
+// Onyxia) and its one bonus needs all four, so its pieces go to whoever has started it.
+static uint32 const ESKHANDAR_PIECES[] = { 18202, 18203, 18204, 18205 };   // Left Claw, Right Claw, Pelt, Collar
+
+static bool IsEskhandarPiece(uint32 itemId)
+{
+    return std::find(std::begin(ESKHANDAR_PIECES), std::end(ESKHANDAR_PIECES), itemId) != std::end(ESKHANDAR_PIECES);
+}
+
+// Whether this bot is collecting Eskhandar's set and the piece is one it is missing. Two of the four
+// are the claws, one in each hand, so a bot that tanks behind a shield or cannot dual wield can
+// never wear the set and is no collector whatever it holds: Grav carries a Collar he replaced
+// within the hour, and would have rolled against Sinner for every claw. Every bot in the roll asks
+// this of every other and has to reach the same answer, so a collector with no bag room is not one.
+static bool IsEskhandarCollector(Player* pWho, ItemPrototype const* pProto)
+{
+    PartyBotAI const* pAI = pWho && pWho->AI() ? dynamic_cast<PartyBotAI const*>(pWho->AI()) : nullptr;
+    if (!pAI || pAI->GetRole() == ROLE_TANK || !pWho->CanDualWield())
+        return false;
+    if (pWho->GetItemCount(pProto->ItemId, true) > 0 || pWho->CanUseItem(pProto) != EQUIP_ERR_OK)
+        return false;
+
+    bool holdsOne = false;
+    for (uint32 const itemId : ESKHANDAR_PIECES)
+        holdsOne = holdsOne || pWho->GetItemCount(itemId, true) > 0;
+    if (!holdsOne)
+        return false;
+
+    ItemPosCountVec dest;
+    return pWho->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, pProto->ItemId, 1) == EQUIP_ERR_OK;
+}
+
 RollVote PartyBotAI::DecideLootRoll(Roll const* pRoll) const
 {
     ItemPrototype const* pProto = sObjectMgr.GetItemPrototype(pRoll->itemid);
@@ -21411,6 +21443,34 @@ RollVote PartyBotAI::DecideLootRoll(Roll const* pRoll) const
         }
         default:
             break;
+    }
+
+    // Eskhandar's set: the bots collecting it need, upgrade or not, and the dice choose between them.
+    // Ahead of the main tank's priority below, which would take the Pelt on its stamina. With no
+    // collector missing this piece it goes by the ordinary rules, like any other drop.
+    if (IsEskhandarPiece(pProto->ItemId))
+    {
+        Player const* pCollector = nullptr;
+        bool mine = false;
+        for (auto const& vote : pRoll->playerVote)
+        {
+            Player* pOther = ObjectAccessor::FindPlayer(vote.first);
+            if (!pOther || vote.second == ROLL_PASS || pOther->GetMap() != me->GetMap() ||
+                !IsEskhandarCollector(pOther, pProto))
+                continue;
+            if (!pCollector)
+                pCollector = pOther;
+            mine = mine || pOther == me;
+        }
+        if (pCollector)
+        {
+            if (IsCombatLogged())
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BotCombat] roll bot='%s' %s '%s' (%u): "
+                         "Eskhandar's set, for those already collecting it ('%s')", me->GetName(),
+                         mine ? "needs" : "passes on", pProto->Name1, pProto->ItemId,
+                         mine ? me->GetName() : pCollector->GetName());
+            return mine ? ROLL_NEED : ROLL_PASS;
+        }
     }
 
     // A spell book this bot can read and does not yet know is greed, never need. That is how a
