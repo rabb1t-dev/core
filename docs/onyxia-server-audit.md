@@ -97,8 +97,8 @@ Server database, `srv-20261229-249-130`, fights 7 (wipe) and 13 (kill).
 whole speed ranking, and 5 wipes. 5,306 s of air phase, median 89 s (ours 62 to 81 s). A move is a gap of more
 than 6.5 s between Fireballs. The one known breath was the control for the spell searches.
 
-**Engulfing Flames (server difference, open).** `spell_effect_mod` changes Fireball (18392) from about
-1,700 to 2,300 damage to 400 to 1,200, and makes it trigger 20019: 250 a second for six seconds to the
+**Engulfing Flames (corrected 2026-12-29, migration 20261229000000).** `spell_effect_mod` changed Fireball (18392) from about
+1,700 to 2,300 damage to 400 to 1,200, and made it trigger 20019: 250 a second for six seconds to the
 target and to everybody within five yards. The row's comment dates it to patch 1.2, and the 1.3.0 patch
 notes on warcraft.wiki.gg (read as a summary) drop the effect and raise the impact damage. In Era: 2,504
 Fireball hits, 5th to 95th percentile 1,696 to 2,328, and no Engulfing Flames.
